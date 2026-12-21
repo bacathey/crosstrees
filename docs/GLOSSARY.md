@@ -1,0 +1,41 @@
+# Crosstrees — Glossary
+
+One home per term. Nautical-flavored names are intentional; definitions are not.
+
+## People & roles
+
+- **Crosstrees** — (1) the application; (2) the spars high in the rigging where the lookout stands — metaphorically, the operator's vantage point over the whole fleet. See ADR 0004 for the naming history.
+- **Operator** — the human using the app: approves plans, assigns work, handles checkpoints.
+- **Agent** — an AI worker that executes a run: a goal-bounded tool-calling loop, either Crosstrees-native or an external CLI agent.
+
+## Fleet
+
+- **Node** — any registerable executor endpoint: a local machine, a peer Crosstrees instance, or a cloud adapter. Nodes have capabilities and a heartbeat.
+- **Peer node** — another Crosstrees instance running in headless mode, paired with this one.
+- **Cloud node** — an adapter that translates run assignments into a cloud provider's agent API.
+- **Capability** — an advertised node attribute (models available, tools enabled, GPU present, network locality, trust level).
+- **Pairing** — the authenticated handshake that admits a node to a fleet (code-based on LAN, token-based on WAN).
+- **Lease** — a time-bounded assignment; expired leases are reclaimed and re-dispatched.
+
+## Work
+
+- **Project** — a container for plans, work orders, repositories, and settings.
+- **Plan** — a structured, versioned, approvable document: goals, task breakdown, dependencies, acceptance criteria. Plans generate work orders.
+- **Work order** — a unit of dispatched work derived from a plan (or a trigger). Carries state, priority, dependencies, and assignment.
+- **Run** — one agent's execution of a work order on one node: transcript, tool calls, artifacts, checkpoints.
+- **Checkpoint** — a policy-defined pause requiring operator approval to proceed.
+
+## Control plane
+
+- **Orchestrator** — the component that schedules ready work orders onto nodes per policy.
+- **Dispatch policy** — a rule mapping work-order requirements to eligible nodes (capability, cost, locality, load).
+- **Trigger** — an event source (git ref, plan approval, timer, webhook) that creates or advances work.
+- **Dispatch log** — append-only audit of every scheduling decision with the policy that produced it.
+- **Harness** — the subsystem managing models/providers and agent-process lifecycles (supervision, health, budgets).
+- **Provider** — a model source behind the `ModelProvider` trait: cloud API or local engine endpoint.
+
+## Mechanics
+
+- **Worktree** — a dedicated git worktree per run; agents never touch the operator's working tree.
+- **Run events** — the streamed record of an agent run (transcript deltas, tool calls, artifacts).
+- **Telemetry fidelity** — how much of an external agent's internal state we can honestly observe; labeled in the UI.

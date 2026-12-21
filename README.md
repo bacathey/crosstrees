@@ -1,0 +1,50 @@
+# Crosstrees
+
+> A desktop control plane for agentic coding. Stop chatting with agents — start managing them.
+
+Crosstrees is a Rust/Tauri desktop application that treats AI coding agents as a **fleet you command**, not a chat window you talk to. Planning, tasking, and orchestration are the primary interfaces; chat is a secondary surface used to inspect and intervene.
+
+The name references the **crosstrees** — the spars high in a ship's rigging where the lookout stands: the highest vantage point aboard, from which the whole deck is visible and orders are signaled down to the crew. That is the posture this app is built for — command from above, with full visibility, not buried in the work itself.
+
+## Why
+
+Existing AI harnesses (Unsloth Studio, and most agentic IDEs/CLIs) put the user in a chat loop: you prompt, watch, correct, repeat. That works for one agent on one task. It does not scale to:
+
+- **Many tasks in parallel** across multiple repositories.
+- **Distributed execution** — agents running on other machines, other Crosstrees instances, or cloud providers.
+- **Plans as artifacts** — the difference between "an agent did stuff" and "we shipped a reviewed, traced plan."
+
+Crosstrees flips the model: the developer acts as the lookout-commander, assigning watches, dispatching work orders, and reviewing results on a board — while agents execute below.
+
+## Core pillars
+
+1. **Project management first.** Boards, work orders (tasks), and progress are the home screen, not an afterthought.
+2. **Planning as a first-class artifact.** Plans are structured, versioned, reviewable documents that agents execute against and humans approve.
+3. **Automation & orchestration.** Triggers, policies, and schedulers dispatch work automatically; humans intervene at checkpoints.
+4. **Distributed agents, first class.** Local agents, other Crosstrees instances on your network, and cloud provider agents all register into one fleet with a uniform protocol.
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | Vision, product definition, pillars, non-goals |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: shell, core, harness, protocol, fleet |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
+| [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
+| [docs/adr/](docs/adr/) | Architecture decision records |
+
+## Reference project
+
+The model-harness layer draws patterns from [Unsloth Studio](https://github.com/unslothai/unsloth/tree/main/studio) (Tauri shell + managed backend + engine lifecycle + MCP). Crosstrees reuses those *patterns* in native Rust and repurposes the surrounding product from "AI studio" to "agent control plane." See [ARCHITECTURE.md § Model Harness](docs/ARCHITECTURE.md#model-harness).
+
+## Naming
+
+Crosstrees was chosen after a documented search: several prior candidates (Bosun, Muster, Binnacle, "Bosun'sWhip") collided with existing companies or products in this exact space. The full evidence and reasoning live in [ADR 0004](docs/adr/0004-project-name.md) — please read it before proposing a rename.
+
+## Status
+
+🚧 Early planning. No code yet — see [docs/ROADMAP.md](docs/ROADMAP.md) Phase 0.
+
+## License
+
+TBD.

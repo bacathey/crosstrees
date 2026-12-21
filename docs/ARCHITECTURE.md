@@ -1,0 +1,153 @@
+# Crosstrees — Architecture
+
+Status: Draft v0.1 · Last updated: 2026-12-21
+
+## 1. Shape of the system
+
+Crosstrees is a Tauri v2 desktop application. Unlike the Unsloth Studio reference (Tauri shell → spawned Python backend → React frontend), Crosstrees's backend logic is **native Rust inside the Tauri process**, with a clear crate split so the orchestrator and protocol can later run headless on a server if needed.
+
+```
+┌────────────────────────────────────────────────────────────┐
+│  Frontend (webview: React/Svelte/Leptos — TBD)             │
+│  Fleet · Board · Plan workspace · Run console · Dispatch log│
+└──────────────▲──────────────────────────┬──────────────────┘
+               │ events (Tauri events)    │ commands (IPC)
+┌──────────────┴──────────────────────────▼──────────────────┐
+│  Tauri Shell (src-tauri)                                   │
+│  ┌────────────┐ ┌────────────┐ ┌────────────┐              │
+│  │ Orchestrator│ │  Harness   │ │ Fleet/Gateway│           │
+│  │ (scheduler, │ │ (models,   │ │ (node reg,  │            │
+│  │  policies,  │ │  providers,│ │  discovery, │            │
+│  │  triggers,  │ │  budgets)  │ │  wire proto)│            │
+│  │  checkpoints)│ └────────────┘ └────────────┘            │
+│  └────────────┘                                            │
+│  ┌──────────────────────────────────────────────┐          │
+│  │ Store (SQLite): projects, plans, work orders, │         │
+│  │ runs, events, node registry, audit log        │         │
+│  └──────────────────────────────────────────────┘          │
+└───────┬──────────────────┬─────────────────────┬───────────┘
+        │ spawn/attach     │ wire protocol       │ provider APIs
+   ┌────▼─────┐      ┌─────▼──────┐       ┌──────▼──────┐
+   │ Local    │      │ Peer Crosstrees │       │ Cloud agent │
+   │ agents   │      │ instances  │       │ adapters    │
+   │ (CLI/    │      │ (headless  │       │ (providers  │
+   │  native) │      │  mode)     │       │  TBD)       │
+   └──────────┘      └────────────┘       └─────────────┘
+```
+
+## 2. Workspace layout (Cargo workspace)
+
+| Crate | Role |
+|---|---|
+| `crosstrees-shell` | Tauri app: window, tray, IPC commands, event fan-out. Thin. |
+| `crosstrees-core` | Orchestrator: scheduler, dispatch policies, triggers, checkpoints, run state machine. |
+| `crosstrees-harness` | Model/agent harness: provider abstraction, local engine management, budgets. |
+| `crosstrees-fleet` | Node registry, discovery (LAN mDNS + manual pairing), peer connections. |
+| `crosstrees-protocol` | Wire types and versioned protocol shared by orchestrator, nodes, and cloud adapters. |
+| `crosstrees-store` | SQLite (via `sqlx`/`diesel`) schema, migrations, event log. |
+| `crosstrees-node` | Agent-runtime entrypoint: lets a Crosstrees instance run **headless as a peer node** (this is what makes "another instance of the app" a first-class executor). |
+| `crosstrees-agents-*` | Per-executor adapters (e.g. `crosstrees-agents-cli` wrapping Claude Code/Codex, `crosstrees-agents-native` for Crosstrees's own loop). |
+
+Design rule: `crosstrees-core`, `crosstrees-fleet`, `crosstrees-protocol`, and `crosstrees-store` must not depend on Tauri. The shell is a skin; the control plane can run without a GUI.
+
+## 3. Model harness
+
+Reference study: [Unsloth Studio](https://github.com/unslothai/unsloth/tree/main/studio). Patterns worth borrowing, re-implemented natively in Rust:
+
+| Unsloth pattern | Crosstrees adaptation |
+|---|---|
+| Tauri shell spawns and supervises a Python backend with health watchdog | Harness supervises **inference engines and agent processes** as managed children: spawn, health-probe, restart, graceful shutdown. Same watchdog discipline, in Rust (`tokio` supervisor tasks). |
+| Engine catalog + prebuilt installers (`install_*_prebuilt.py`) | **Provider registry**: built-in adapters for cloud APIs (Anthropic, OpenAI, etc.) and local engines (Ollama, llama.cpp server, LM Studio-style OpenAI-compatible endpoints). Crosstrees does not ship engine binaries in v1; it manages and probes engines it is pointed at. |
+| Local desktop auth (ephemeral token between webview and backend) | Same trick for webview↔core IPC auth, plus token-based pairing for peer nodes. |
+| MCP server & client support | Crosstrees is **both**: an MCP client for tools available to its native agent loop, and (later) an MCP server so external tools can query the fleet. |
+| Preflight checks and port arbitration before startup | Preflight on launch: store migration, port availability, orphaned agent-process cleanup. |
+
+Key differences from the Unsloth harness:
+1. **No training/export subsystem.** Inference and tool-calling only.
+2. **Models are pool resources**, not the product. The harness's job is to expose `completion/tool-call` endpoints behind one provider-agnostic interface, track per-provider budgets and rate limits, and let the scheduler bind a model to a work order by policy (cost, capability, locality/privacy).
+3. **Agents are the first-class workload**, not chats. A "run" is an agent loop with a goal, tool access, budget, and termination conditions — not a message thread.
+
+### Provider abstraction (v1 sketch)
+
+```rust
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    fn id(&self) -> ProviderId;
+    async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+    async fn complete(&self, req: CompletionRequest) -> Result<CompletionStream>;
+    async fn health(&self) -> Health;
+}
+```
+
+Agent executors sit beside this, not under it: a `ModelProvider` powers Crosstrees-native agent loops; external CLI agents (Claude Code, Codex) are `AgentExecutor`s that may bring their own models.
+
+## 4. Orchestrator
+
+Core state machines:
+
+- **Work order**: `draft → planned → approved → dispatched → running → review → done | failed | cancelled`
+- **Run**: `pending → assigned → starting → active → checkpoint | finished | failed → (retry|reassigned)`
+- **Plan**: `draft → in-review → approved → executing → completed | amended`
+
+Components:
+
+- **Scheduler** — consumes the ready-queue of work orders, applies dispatch policies, assigns runs to nodes via the fleet gateway.
+- **Policy engine** — declarative rules: capability matching, cost caps, "never send file X to cloud nodes", load balancing, affinity. Every assignment records the policy that fired (audit).
+- **Trigger bus** — watches events (git refs, plan approval, timers, webhooks) and emits work orders or run transitions.
+- **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI.
+- **Dispatch log** — append-only event log in the store; every scheduling decision, assignment, intervention, and result is recorded with provenance.
+
+## 5. Distributed agents (the fleet)
+
+### 5.1 Node kinds
+
+1. **Local executor** — child process on the host machine. Two flavors:
+   - *Native*: Crosstrees's own agent loop (`crosstrees-agents-native`), full telemetry.
+   - *External*: wraps a third-party CLI agent; telemetry is whatever the CLI exposes (transcript tee, exit status, artifacts). Fidelity varies; the UI shows fidelity.
+2. **Peer node** — another Crosstrees instance started in headless/node mode (`crosstrees-node`). Peers register, advertise capabilities (GPUs, models, tools, network locality), and accept assignments over the wire protocol. A peer can itself host executors and even downstream peers (tree topology allowed, depth policy TBD).
+3. **Cloud node** — adapter translating the orchestrator's run assignments into a provider's agent API. Same interface; different transport.
+
+### 5.2 Discovery & pairing
+
+- **LAN**: mDNS advertisement + discovery; pairing via short interactive code typed in both instances (out-of-band trust).
+- **WAN**: manual endpoint + token pairing in v1; relay/NAT-traversal service is a later, optional concern.
+
+### 5.3 Wire protocol (direction, pending ADR)
+
+- Transport: WebSocket with JSON-RPC 2.0 (or gRPC — ADR pending).
+- Message classes: registration/hello, capability update, assignment, run-event stream (server→controller), control (pause/resume/kill), heartbeat, lease renewal.
+- **Leases**: assignments carry a lease TTL; an unresponsive node's run is reclaimed and re-dispatched.
+- Security: mTLS or token+noise-style encryption for peers; all traffic authenticated; no anonymous nodes.
+
+### 5.4 Isolation & workspace handling
+
+Every agent run works in a dedicated **git worktree** (local) or provisioned workspace (remote/cloud), never on the user's working tree. Runs produce artifacts (branches, diffs, logs) bound to the work order.
+
+## 6. Persistence
+
+SQLite single-file store per installation (via `sqlx`, with migrations):
+
+- `projects`, `work_orders`, `plans`, `plan_revisions`
+- `runs`, `run_events` (transcript/tool-call stream), `checkpoints`
+- `nodes`, `capabilities`, `leases`
+- `audit_log` (dispatch provenance, append-only)
+- `settings`, `budgets`
+
+Event-sourcing lite: the audit log and run events are append-only; entity tables are derived state that can be rebuilt for debugging.
+
+## 7. Frontend
+
+TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, board/graph views, transcript streams with virtualization. Leading candidates: React + TypeScript (ecosystem, diff libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
+
+## 8. Security & trust model
+
+- Local-first: no Crosstrees-operated cloud in v1. Peer connections are user-paired and authenticated.
+- Policy firewall: sensitive-path rules enforced in the scheduler before any payload leaves a trusted node.
+- External CLI agents run with the user's normal permissions but inside managed workspaces; destructive-operation checkpoints are policy-driven.
+- Secrets (API keys) in the OS keychain, never in the store.
+
+## 9. Unsloth reference — what we deliberately do *not* copy
+
+- The spawned-Python-backend architecture (we are native Rust).
+- Model install/training/export pipelines and their large prebuilt-install surface.
+- Chat as the primary surface; media generation of any kind.
