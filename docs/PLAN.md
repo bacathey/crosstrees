@@ -1,6 +1,6 @@
 # Crosstrees — Project Plan
 
-Status: Draft v0.1 · Last updated: 2026-12-21
+Status: Draft v0.2 · Last updated: 2026-12-21
 
 ## 1. Vision
 
@@ -45,6 +45,12 @@ The **orchestrator agent** owns the work pipeline end to end (ADR 0008):
 - **Clarification requests**: when intent is ambiguous, the orchestrator asks the operator — clarification is a first-class UI event, and work blocks safely on it.
 - **Re-evaluation**: a dedicated orchestrator agent reviews outcomes at every phase completion. New information — a slice that needs further breakdown, a bug that demands rework — feeds plan amendments and re-dispatch instead of grinding on through a stale plan (ADR 0005).
 - **Reviewed landing**: all work happens in feature branches; merging requires a pull request, and the review policy prefers dissimilar models for adversarial review (ADR 0006).
+- **Resource-requirement awareness**: every work order declares the resources it needs — hardware, local resources, project-shared resources, network access. Unsatisfiable needs surface as `resource wait` blockers on the bird's-eye view instead of mid-run failures (ADR 0010).
+- **Blast-aware continuation**: a blocker localizes. The orchestrator keeps dispatching work that is outside the blocked item's blast radius and assessed as low collision risk — a clarification request never halts the whole project (ADR 0013).
+- **Model-backed judgment, bounded by policy**: the orchestrator's judgment calls (decomposition, re-evaluation, collision risk, risk reckoning) are made by a model, inside deterministic guardrails — budgets, PR gating, and security rules are enforced by code, never overridable by a model (ADR 0014).
+- **Periodic stocktaking**: the orchestrator takes stock of the project on a cadence — event-driven and periodic — and reports status indicators proactively rather than waiting to be asked (ADR 0014).
+- **Delivery observability**: an honest reckoning of outstanding effort vs. actual results — burn-down charts, project risk levels with evidence, and overall worker performance — derived from the dispatch log and available at any time (ADR 0012).
+- **Quality gates**: tests are required for features; code *and* tests are reviewed by models dissimilar from the author's; tests are reviewed for coverage, efficacy, and gaps, and test gaps generate **Defects** — top-level project-management items tracked to resolution (ADR 0017).
 
 ### 3.4 Distributed agents, first class
 Every executor is a **node** speaking one protocol:
@@ -53,6 +59,11 @@ Every executor is a **node** speaking one protocol:
 - **Cloud node** — an adapter over a provider's agent API.
 
 Nodes register, advertise capabilities, accept work assignments, stream status, and report results. The orchestrator does not care which kind it is talking to.
+
+Two non-negotiables govern this layer:
+
+- **Transport security is mandatory** (ADR 0016): every fleet channel is encrypted and mutually authenticated; pairing establishes revocable node identities; no plaintext mode, no anonymous nodes, LAN or WAN alike.
+- **Local-first posture, cloud-capable** (ADR 0015): local engines are the default execution target. Cloud providers are first-class — including for cross-model review — using operator-owned accounts: credentials live in the OS keychain, each configuration is labeled with its account identity for cost attribution, and per-provider KYC requirements are documented honestly. Crosstrees never brokers accounts or billing.
 
 ## 4. Target users
 
@@ -70,13 +81,14 @@ Nodes register, advertise capabilities, accept work assignments, stream status, 
 
 ## 6. Key user surfaces
 
-1. **Kanban / sprint board** (home) — work orders as cards by state, dependency graph view, plan binding, PR status.
+1. **Kanban / sprint board** (home) — work orders *and tracked Defects* as cards by state, dependency graph view, plan binding, PR status.
 2. **Orchestrator conversation** — the operator's directive channel: ask for status, issue directives, answer clarification requests, receive re-evaluation verdicts and approval requests. Directives never go straight to workers; they flow through the chain of command (ADR 0007).
 3. **Pipeline & bird's-eye view** — all in-flight work across phases, milestones, spikes, and tasks, with **blockers visible at a glance**; steering and clarification are primary functions here (ADR 0008).
 4. **Fleet view** — nodes (local, peers, cloud), their status, current load, capabilities, and cost burn.
 5. **Plan workspace** — authoring, diffing, approving plans; drafting with agent assistance.
 6. **Run console & spectate view** — per-run detail: live reasoning/thinking stream, tool calls, diffs produced, checkpoints. Pause/kill are immediate operator powers; redirect/reassign requests go through the orchestrator.
 7. **Dispatch log** — the "ship's log": an append-only audit of what was assigned, when, to whom, and why (policy provenance).
+8. **Delivery observability** — burn-down, estimates-vs-actuals, project risk levels, and worker performance; a standing view reachable from anywhere, never a generated report (ADR 0012).
 
 ## 7. Success criteria (v1)
 
@@ -84,12 +96,19 @@ Nodes register, advertise capabilities, accept work assignments, stream status, 
 - Killing or pausing a run has immediate, visible effect.
 - The dispatch log answers "why did this task go to that agent?" for every assignment.
 - When execution discovers rework, the orchestrator re-evaluates: the plan is amended or rework work orders appear — without losing plan↔execution traceability.
-- No work order reaches a protected branch except through a PR reviewed by a model dissimilar from the implementer's.
+- No work order reaches a protected branch except through a PR reviewed by a model dissimilar from the implementer's — and features land with tests that a dissimilar model has reviewed for coverage, efficacy, and gaps; any test gap is a tracked Defect, not a comment.
+- When a work order blocks on a clarification or resource wait, unaffected low-collision-risk work continues around it, visibly, on the bird's-eye view.
+- At any moment the operator can see an honest reckoning: outstanding estimated effort vs. delivered actuals, project risk with its evidence, and worker track records.
 
 ## 8. Open questions
 
-- [ ] Wire protocol for node↔orchestrator: JSON-RPC over WebSocket vs. gRPC vs. MCP-extensions. (Tracked as an ADR.)
+- [ ] Wire protocol for node↔orchestrator: JSON-RPC over WebSocket vs. gRPC. (Grilling Round 1, Q1 — also settles the ADR 0016 crypto mechanism.)
+- [ ] Frontend framework choice (React vs. Svelte vs. Leptos). (Grilling Round 1, Q2.)
+- [ ] Resource-requirement enforcement model: hard gate vs. advisory. (ADR 0010 open item; Grilling Q4.)
+- [ ] Multi-project concurrency default: single active project vs. parallel lanes. (ADR 0011 open item; Grilling Q5.)
+- [ ] Estimation methodology: effort-hours vs. story points. (ADR 0012 open item; Grilling Q6.)
+- [ ] Orchestrator model configuration and degradation policy defaults. (ADR 0014; Grilling Q7.)
 - [ ] How much of an agent's context do we persist vs. tee out to external CLI agents we don't control?
-- [ ] Auth model for peer nodes: pairing codes vs. invite tokens vs. provider-issued identity.
 - [ ] Licensing (AGPL? MIT/Apache? — note the Unsloth reference codebase is AGPL-3.0; we must not link its code if we ship under a permissive license).
-- [ ] Frontend framework choice (React vs. Svelte vs. Leptos) — see ADR template in docs/adr/.
+
+Settled since v0.1: peer-node authentication is mandatory mutual authentication via pairing-established node identities (ADR 0016); local-first posture with operator-owned cloud accounts (ADR 0015); per-project operational data scoping (ADR 0011).

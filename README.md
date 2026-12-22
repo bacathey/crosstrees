@@ -22,7 +22,9 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 2. **Planning as a first-class artifact.** Plans are structured, versioned, reviewable documents that agents execute against and humans approve.
 3. **Automation & orchestration.** An orchestrator agent runs the work pipeline — system documents decomposed into phases, milestones, spikes, and tasks — routes work by worker strengths, re-evaluates at every phase completion, and coordinates reviews, merges, and closeout. Humans steer, clarify, and unblock from a bird's-eye view.
 4. **Distributed agents, first class.** Local agents, other Crosstrees instances on your network, and cloud provider agents all register into one fleet with a uniform protocol.
-5. **Reviewed landing, always.** Every run works on a feature branch; nothing merges except through a pull request, reviewed adversarially by a dissimilar model.
+5. **Reviewed landing, always.** Every run works on a feature branch; nothing merges except through a pull request, reviewed adversarially by a dissimilar model. Tests are required, reviewed separately for coverage/efficacy/gaps, and test gaps become tracked **Defects** — top-level project items, not review comments.
+6. **Honest reckoning, always available.** The orchestrator keeps estimates of outstanding work juxtaposed against actual results — burn-down, project risk levels with evidence, worker performance — derived from the audit log, viewable at any time.
+7. **Security by construction.** Fleet communication is encrypted and mutually authenticated with no plaintext mode; work orders declare resource requirements up front; cloud credentials live in the OS keychain and cloud egress is always an explicit, logged policy outcome.
 
 ## Documentation
 
@@ -32,7 +34,8 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: shell, core, harness, protocol, fleet |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
-| [docs/adr/](docs/adr/) | Architecture decision records |
+| [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
+| [docs/adr/](docs/adr/) | Architecture decision records (0000–0017) |
 
 ## Reference project
 
@@ -44,7 +47,7 @@ Crosstrees was chosen after a documented search: several prior candidates (Bosun
 
 ## Status
 
-🚧 Early planning. No code yet — see [docs/ROADMAP.md](docs/ROADMAP.md) Phase 0.
+🚧 Early planning. No code yet — the project is in the **grilling phase** (ADR 0009): systematic interrogation of the base architecture before skeleton build-out. See [docs/ROADMAP.md](docs/ROADMAP.md) Phase 0.
 
 ## License
 
