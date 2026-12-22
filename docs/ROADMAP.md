@@ -71,5 +71,6 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - Relay/NAT-traversal service for WAN pairing.
 - Multi-user / team coordination on one fleet.
-- Mobile companion for checkpoint approvals.
+- **Connectivity/notification mechanism**: push operator-actionable events — checkpoints, clarification requests, resource waits, approval requests — to delivery channels so the operator can be prompted to unblock work away from the keyboard. Desktop notifications first; mobile companion, email, or webhook channels later. (Future feature; day-one requirement: all operator-actionable events are emitted as structured notification events, decoupled from any channel.)
+- Mobile companion for checkpoint approvals (first candidate external channel for the notification mechanism above).
 - Plugin SDK for custom dispatch policies and node types.

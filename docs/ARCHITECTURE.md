@@ -99,7 +99,7 @@ Components:
 - **Trigger bus** — watches events (git refs, plan approval, timers, webhooks) and emits work orders or run transitions.
 - **Pipeline manager** — decomposes approved system documents and plans into phases, milestones, spikes, and work orders; grooms the backlog; releases work orders to the scheduler when dependencies and readiness gates pass; coordinates review/merge gating and closeout (ADR 0008).
 - **Re-evaluation loop (orchestrator agent)** — a planning-focused agent, distinct from executors, that consumes run events, produced diffs, and verification results at phase boundaries and emits re-evaluation decisions (continue / redecompose / rework / amend). Every decision is logged with its evidence.
-- **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI.
+- **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI. Every operator-actionable event (checkpoint, clarification request, resource wait, approval) is emitted as a **structured notification event**, independent of delivery channel — in-app UI first; external channels (desktop notifications, later mobile/email/webhook) subscribe to the same stream (roadmap backlog: connectivity/notification mechanism).
 - **Dispatch log** — append-only event log in the store; every scheduling decision, assignment, intervention, and result is recorded with provenance.
 - **Delivery observability** — derives outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and worker performance from the dispatch log and run events; standing UI function, available at any time (ADR 0012).
 
