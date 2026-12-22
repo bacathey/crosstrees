@@ -49,6 +49,10 @@ The three decisions above. Record outcomes back into DEPENDENCIES.md.
 - Dependency inventory exists, covers every roadmap phase, no unresolved TBDs for Phase 0, reviewed.
 - Skeleton verifies blocker-free before feature fleshing-out begins (orchestrator-driven Kanban workflow thereafter).
 
+## Reference source (operator note, 2026-12-21)
+
+- Unsloth Studio source is available locally at `/home/brad/source/unsloth-main` for pattern review when building the agent/model harness (Phase 1; ARCHITECTURE §3).
+
 ## Environment notes (host, 2026-12-21)
 
 - Installed: Rust 1.100.1, Node 18.19.1, git 2.43.
