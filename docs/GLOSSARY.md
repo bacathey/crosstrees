@@ -45,6 +45,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Clarification request** — a question from the orchestrator to the operator; runs block safely on it until answered (ADR 0008).
 - **Closeout** — the terminal step of a work order: acceptance criteria met, evidence attached, PR merged, item closed.
 - **Dispatch policy** — a rule mapping work-order requirements to eligible nodes (capability, cost, locality, load).
+- **Operator override** — an explicit operator bypass of a hard dispatch gate (e.g. a resource-requirement gate); always logged with provenance and visible on the bird's-eye view (ADR 0010).
 - **Trigger** — an event source (git ref, plan approval, timer, webhook) that creates or advances work.
 - **Dispatch log** — append-only audit of every scheduling decision with the policy that produced it.
 - **Delivery observability** — the orchestrator-derived reckoning of the project: outstanding-effort estimates vs. actual results, burn-down, project risk levels, and worker performance — available at any time, never hand-entered (ADR 0012).

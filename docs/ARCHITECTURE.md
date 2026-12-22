@@ -145,7 +145,7 @@ Degradation: when the orchestrator model is unavailable, the deterministic layer
 ### 5.2 Discovery & pairing
 
 - **LAN**: mDNS advertisement + discovery; pairing via short interactive code typed in both instances (out-of-band trust).
-- **WAN**: manual endpoint + token pairing in v1; relay/NAT-traversal service is a later, optional concern.
+- **WAN**: manual endpoint + token pairing in v1; relay/NAT-traversal service is a later, optional concern. *(Confirmed by operator, grilling Q3: no Crosstrees-operated relay in v1; revisit if WAN pairing proves painful in practice at Phase 3.)*
 
 ### 5.3 Wire protocol (ADR 0020)
 

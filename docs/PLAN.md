@@ -102,11 +102,10 @@ Two non-negotiables govern this layer:
 
 ## 8. Open questions
 
-- [ ] Resource-requirement enforcement model: hard gate vs. advisory. (ADR 0010 open item; Grilling Q4.)
 - [ ] Multi-project concurrency default: single active project vs. parallel lanes. (ADR 0011 open item; Grilling Q5.)
 - [ ] Estimation methodology: effort-hours vs. story points. (ADR 0012 open item; Grilling Q6.)
 - [ ] Orchestrator model configuration and degradation policy defaults. (ADR 0014; Grilling Q7.)
 - [ ] How much of an agent's context do we persist vs. tee out to external CLI agents we don't control?
 - [ ] Licensing (AGPL? MIT/Apache? — note the Unsloth reference codebase is AGPL-3.0; we must not link its code if we ship under a permissive license).
 
-Settled since v0.1: peer-node authentication is mandatory mutual authentication via pairing-established node identities (ADR 0016); local-first posture with operator-owned cloud accounts (ADR 0015); per-project operational data scoping (ADR 0011); frontend framework — React + TypeScript (ADR 0019); wire protocol — WebSocket + JSON-RPC 2.0 with TLS + node-identity challenge-response (ADR 0020).
+Settled since v0.1: peer-node authentication is mandatory mutual authentication via pairing-established node identities (ADR 0016); local-first posture with operator-owned cloud accounts (ADR 0015); per-project operational data scoping (ADR 0011); frontend framework — React + TypeScript (ADR 0019); wire protocol — WebSocket + JSON-RPC 2.0 with TLS + node-identity challenge-response (ADR 0020); resource-requirement enforcement — hard gate with logged operator override (ADR 0010, ratified Q4); WAN pairing — manual endpoint+token with no relay service in v1 (Q3).

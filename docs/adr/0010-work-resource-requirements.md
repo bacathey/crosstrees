@@ -1,6 +1,6 @@
 # 10. Work resource requirements and orchestrator awareness
 
-- **Status:** Accepted (captured from operator during grilling; enforcement model settled in grilling rounds)
+- **Status:** Accepted (enforcement model ratified — operator decision, grilling Round 1 Q4, 2026-12-21)
 - **Date:** 2026-12-21
 - **Deciders:** Brad
 
@@ -14,6 +14,10 @@ Capability-based routing (ADR 0008) answers "which worker is best suited?" but n
 2. **The orchestrator folds requirements into readiness.** Work orders are released to the scheduler only when their requirements are satisfiable. Unsatisfiable requirements surface as a `resource wait` **blocker** on the bird's-eye view (ADR 0008) — not as a mid-run failure.
 3. **Requirements participate in routing.** The policy engine matches requirements against node capabilities alongside capability profiles, cost, and locality; the deciding signals are recorded in the dispatch log.
 4. **Workers receive their requirements.** The work packet delivered to a worker states what resources are available and what the run may use; workers never guess.
+
+## Ratification (grilling Q4)
+
+The open enforcement question is settled: **hard dispatch gate by default**. The scheduler refuses to dispatch a work order whose declared resource requirements are unsatisfiable; the condition surfaces as a `resource wait` blocker (ADR 0008). The operator may **explicitly override** a hard gate; overrides are logged with provenance in the dispatch log like every dispatch decision, and the override itself is visible on the bird's-eye view. Advisory-only dispatch is rejected: it converts orchestration failures into wasted runs.
 
 ## Consequences
 
