@@ -9,7 +9,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [x] ADRs: Tauri/workspace/SQLite (0001–0003), frontend (0019), wire protocol (0020).
 - [x] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node` (execution plan: [docs/SKELETON.md](SKELETON.md)).
 - [x] Tauri v2 app boots with an empty shell UI; build verified on Linux (CI build matrix for Windows/macOS/Linux deferred — operator directive, 2026-12-21; see [docs/SKELETON.md](SKELETON.md)).
-- [ ] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018).
+- [x] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018) — in-repo `scripts/check_boundaries.py` + self-tests, run by `scripts/verify.sh` (CI deferred by operator directive).
 - [x] Store schema v1 + migrations tooling.
 - [ ] **Dependency & tooling inventory** (`docs/DEPENDENCIES.md`): record every required tool, library, framework, host connection, and security prerequisite for the skeleton and for all subsequent phases; reviewed at each phase gate (operator directive, 2026-12-21).
 

@@ -4,28 +4,29 @@ Status: Seed v0.1 · **Phase 0 gate artifact** (ROADMAP: this inventory must exi
 
 Purpose: record every tool, library, framework, host connection, and security prerequisite required to build and run Crosstrees, organized so the orchestrator and operator can review them at each phase gate. Items marked **TBD** are pending grilling-phase decisions (see PLAN.md §8) and must be resolved before the phase that needs them begins.
 
-Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** — markdown registry for v1; when skeleton CI exists, add a check that pinned versions here match `Cargo.toml`/lockfiles, dogfooding Crosstrees's own pipeline on that work.
+Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** — markdown registry for v1; when skeleton CI exists, add a check that pinned versions here match `Cargo.toml`/lockfiles, dogfooding Crosstrees's own pipeline on that work. *(CI deferred per operator directive 2026-12-21 — the version-match check is deferred with it; pins below were recorded manually at skeleton closeout.)*
 
 ## 1. Toolchain (all phases)
 
 | Item | Version/pin | Required by | Notes |
 |---|---|---|---|
-| Rust (stable) | TBD at skeleton | All | Workspace toolchain; pin via `rust-toolchain.toml` |
+| Rust (stable) | 1.100.1 | All | Pinned in `rust-toolchain.toml` |
 | Cargo workspace | — | All | Crates per ARCHITECTURE §2 |
-| Node.js + pnpm | TBD at skeleton | Phase 0 | Confirmed: React frontend chosen (ADR 0019) |
-| Tauri CLI v2 | 2.x | Phase 0 | App scaffolding, bundling |
-| CI (host TBD) | — | Deferred | Operator directive 2026-12-21: no GitHub Actions for skeleton; Linux-only local build gate; revisit when CI is introduced |
-| Test runner: `cargo nextest` + coverage (`cargo-llvm-cov` or `tarpaulin`) | TBD | Phase 0+ | Tests required for features (ADR 0017); coverage is a derived metric, not the gate |
-| Boundary-enforcement lint (`cargo-deny` or workspace dep-direction check) | TBD | Phase 0 | Enforces clean-architecture crate boundaries (ADR 0018); violation fails CI |
+| Node.js + pnpm | Node 18.19.1 (host) · pnpm 9.15.9 | Phase 0 | React frontend chosen (ADR 0019); pnpm installed at user level (`~/.npm-global`) |
+| Tauri CLI v2 | 2.13.1 | Phase 0 | `@tauri-apps/cli` devDependency in `crates/crosstrees-shell` (no global install) |
+| CI (host TBD) | — | Deferred | Operator directive 2026-12-21: no GitHub Actions for skeleton; Linux-only local build gate (`scripts/verify.sh`); revisit when CI is introduced |
+| Test runner | `cargo test --workspace` + `vitest` (skeleton) | Phase 0+ | Decision at skeleton: plain cargo test for Phase 0; introduce `cargo nextest` + coverage (`cargo-llvm-cov`) with Phase 1 test fleshing-out. Coverage is a derived metric, not the gate (ADR 0017) |
+| Boundary-enforcement lint | in-repo `scripts/check_boundaries.py` (+ self-tests) | Phase 0 | Decision at skeleton (SKELETON.md): workspace dep-direction check over `cargo-deny` bans; run by `scripts/verify.sh`; violation fails the gate like a test failure (ADR 0018) |
 
 ## 2. Core libraries (by phase)
 
 | Crate/library | Purpose | Phase | Status |
 |---|---|---|---|
-| `tauri` v2 | Desktop shell | 0 | Confirmed (ADR 0001) |
-| `sqlx` (SQLite) | Store + migrations | 0 | Confirmed (ADR 0003); alternative `diesel` — settle at skeleton |
-| `tokio` | Async runtime, supervision tasks | 0–1 | Harness process watchdogs ride on this |
-| `serde` / `serde_json` | Wire + store serialization | 0 | All phases |
+| `tauri` 2.13.1 | Desktop shell | 0 | Confirmed (ADR 0001); landed |
+| `sqlx` 0.8.6 (SQLite) | Store + migrations | 0 | **Settled at skeleton: sqlx chosen over diesel** (SKELETON.md); ADR 0003; landed |
+| `tokio` 1.55.0 | Async runtime, supervision tasks | 0–1 | Harness process watchdogs ride on this |
+| `serde` 1.0.230 / `serde_json` | Wire + store serialization | 0 | All phases |
+| `thiserror` 2.0.21 | Error types | 0 | Landed with store |
 | `tokio-tungstenite` + `serde_json` | Peer/cloud transport (WebSocket + JSON-RPC 2.0) | 3 | Confirmed (ADR 0020) |
 | `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed + ratified (Q9); app-layer challenge-response on node identity keys |
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
@@ -33,9 +34,9 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | mDNS discovery lib | LAN peer discovery | 3 | e.g. `mdns-sd`; candidate, verify at Phase 3 |
 | Git tooling | Worktree/branch management for runs | 1 | `git2` (libgit2) vs shelling out to `git`; decide at Phase 1 — shelling out is more honest for worktree semantics |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
-| React + TypeScript (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019) |
-| Vite | Webview bundling | 0 | Confirmed + ratified (Q10); Tauri-standard choice |
-| Vitest + React Testing Library | Frontend tests | 0 | Confirmed + ratified (Q10); tests required for features (ADR 0017) |
+| React 18.3 + TypeScript 5.9 (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed |
+| Vite 5.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed |
+| Vitest 2.1 + React Testing Library 16 + jsdom 24 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. **jsdom pinned to 24**: ≥25 requires a newer Node than the 18.x host |
 | recharts | Delivery observability charts (ADR 0012) | 2 | Confirmed + ratified (Q10) for v1; visx if a specific widget demands it |
 
 ## 3. Host connections (external dependencies at runtime)
@@ -64,3 +65,9 @@ Each phase may not close until:
 2. Every host connection it uses is listed with auth method.
 3. No **TBD** remains that the phase depended on.
 4. Reviewer sign-off recorded (per ADR 0017's review discipline — dogfooding begins with the skeleton phase itself).
+
+## Phase 0 closeout record (2026-12-21)
+
+- Items 1–3: **met** — skeleton landed; pins recorded above; Phase 0 TBDs resolved (sqlx over diesel; in-repo boundary check; cargo test for skeleton with nextest/coverage deferred to Phase 1; CI deferred by operator directive).
+- Gate run: `scripts/verify.sh` — **PASSED** (fmt, clippy `-D warnings`, workspace build + tests, boundary check + self-tests, frontend build + Vitest) on Linux.
+- Item 4: orchestrator review pass recorded; **operator sign-off pending**.

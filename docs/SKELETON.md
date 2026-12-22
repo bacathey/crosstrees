@@ -18,27 +18,27 @@ Ratified skeleton decisions:
 ### Step 1 — Decisions settled ✅
 The three decisions above. Record outcomes back into DEPENDENCIES.md.
 
-### Step 2 — Workspace scaffold
+### Step 2 — Workspace scaffold ✅ (done 2026-12-21)
 - Cargo workspace with the seven crates from ARCHITECTURE §2: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`. Stub `lib.rs`/`main.rs` only — no logic yet.
 - Shared workspace dependencies in the root `Cargo.toml`; one-line crate doc comments stating each crate's job.
 - `LICENSE` — Apache-2.0 (ADR 0022); promised to land with the skeleton.
 - `rust-toolchain.toml` pin.
 
-### Step 3 — Tauri v2 shell boots
+### Step 3 — Tauri v2 shell boots ✅ (done 2026-12-21; window verified on Linux)
 - `crosstrees-shell` hosts the window; only crate allowed to depend on Tauri (ADR 0002/0018).
 - Frontend scaffold: Vite + React + TypeScript (strict); empty placeholder page.
 - Verify `cargo tauri dev` opens a window (Linux host first).
 
-### Step 4 — Store schema v1 + migrations
+### Step 4 — Store schema v1 + migrations ✅ (done 2026-12-21; 5 tests green)
 - `crosstrees-store` with `sqlx` migrations creating the ARCHITECTURE §6 tables: `projects`, `work_orders`, `plans`, `plan_revisions`, `runs`, `run_events`, `checkpoints`, `nodes`, `capabilities`, `leases`, `audit_log`, `settings`, `budgets`.
 - Migration tooling wired; test proves fresh-migrate → query round-trip.
 
-### Step 5 — CI + gates
+### Step 5 — CI + gates ✅ (done 2026-12-21; `scripts/verify.sh` = the gate, GATE PASSED)
 - **No GitHub Actions** (operator directive, 2026-12-21): a Linux build is sufficient for now; Windows/macOS coverage deferred. Gate = local verification on Linux: `cargo build`, `cargo nextest`, frontend build + Vitest.
 - Boundary check (ADR 0018) as a scripted check run locally (and wired to run in CI once CI exists); violation fails like a test failure.
 - DEPENDENCIES.md version check: pinned inventory versions match `Cargo.toml`/lockfiles (grilling Q8).
 
-### Step 6 — Phase 0 gate closeout
+### Step 6 — Phase 0 gate closeout (in progress — awaiting operator sign-off)
 - Fill every "TBD at skeleton" in DEPENDENCIES.md with actual pins.
 - Update ROADMAP Phase 0 checkboxes; record reviewer sign-off per DEPENDENCIES §5.
 
