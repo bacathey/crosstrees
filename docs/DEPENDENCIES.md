@@ -27,16 +27,16 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | `tokio` | Async runtime, supervision tasks | 0–1 | Harness process watchdogs ride on this |
 | `serde` / `serde_json` | Wire + store serialization | 0 | All phases |
 | `tokio-tungstenite` + `serde_json` | Peer/cloud transport (WebSocket + JSON-RPC 2.0) | 3 | Confirmed (ADR 0020) |
-| `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed pending ratification; app-layer challenge-response on node identity keys |
+| `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed + ratified (Q9); app-layer challenge-response on node identity keys |
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
 | Provider SDKs (Anthropic, OpenAI, …) | First adapters | 1 | Or hand-rolled over `reqwest`; decide at Phase 1 kickoff |
 | mDNS discovery lib | LAN peer discovery | 3 | e.g. `mdns-sd`; candidate, verify at Phase 3 |
 | Git tooling | Worktree/branch management for runs | 1 | `git2` (libgit2) vs shelling out to `git`; decide at Phase 1 — shelling out is more honest for worktree semantics |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
 | React + TypeScript (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019) |
-| Frontend build tool (Vite recommended) | Webview bundling | 0 | TBD at skeleton; Tauri-standard choice |
-| Frontend test runner (Vitest + React Testing Library recommended) | Frontend tests | 0 | Tests required for features (ADR 0017) |
-| Charts lib (recharts or visx — recommend recharts for v1) | Delivery observability (ADR 0012) | 2 | Within React ecosystem (ADR 0019) |
+| Vite | Webview bundling | 0 | Confirmed + ratified (Q10); Tauri-standard choice |
+| Vitest + React Testing Library | Frontend tests | 0 | Confirmed + ratified (Q10); tests required for features (ADR 0017) |
+| recharts | Delivery observability charts (ADR 0012) | 2 | Confirmed + ratified (Q10) for v1; visx if a specific widget demands it |
 
 ## 3. Host connections (external dependencies at runtime)
 

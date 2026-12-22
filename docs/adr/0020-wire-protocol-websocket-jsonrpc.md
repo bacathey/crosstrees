@@ -1,6 +1,6 @@
 # 20. Wire protocol: WebSocket + JSON-RPC 2.0
 
-- **Status:** Accepted (operator decision, grilling Round 1 Q1; crypto mechanism is an agent decision pending ratification — see §Decision 3)
+- **Status:** Accepted (operator decisions: transport Q1, grilling Round 1; crypto mechanism ratified, grilling Round 2 Q9)
 - **Date:** 2026-12-21
 - **Deciders:** Brad
 

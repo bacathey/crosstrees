@@ -5,7 +5,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 ## Phase 0 — Foundations (planning & skeleton)
 
 - [x] Vision and plan documents (this folder).
-- [ ] **Grilling phase** (ADR 0009, in progress): design-tree interview rounds over the base architecture — technology, deployment demands, and operator assumptions questioned until the frontier is empty. Skeleton build-out starts only after the grilling concludes.
+- [x] **Grilling phase** (ADR 0009, concluded 2026-12-21): design-tree interview rounds completed — Round 1 (Q1–Q8) and Round 2 (Q9–Q13); frontier empty, all ADRs ratified. Skeleton build-out is unblocked.
 - [x] ADRs: Tauri/workspace/SQLite (0001–0003), frontend (0019), wire protocol (0020).
 - [ ] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`.
 - [ ] Tauri v2 app boots with an empty shell UI; CI builds Windows/macOS/Linux.

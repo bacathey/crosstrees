@@ -35,7 +35,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
-| [docs/adr/](docs/adr/) | Architecture decision records (0000–0017) |
+| [docs/adr/](docs/adr/) | Architecture decision records (0000–0022) |
 
 ## Reference project
 
@@ -51,4 +51,4 @@ Crosstrees was chosen after a documented search: several prior candidates (Bosun
 
 ## License
 
-TBD.
+**Apache-2.0** (ADR 0022) — permissive, with an explicit patent grant. The LICENSE file lands with the skeleton build-out; no AGPL-licensed dependency may enter the runtime tree.
