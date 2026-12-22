@@ -27,7 +27,8 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Checkpoint** — a policy-defined pause requiring operator approval to proceed.
 - **Notification event** — a structured emission of any operator-actionable condition (checkpoint, clarification request, resource wait, approval) that delivery channels can subscribe to; the channel is pluggable, the event is the contract (roadmap backlog: connectivity/notification mechanism).
 - **Resource requirements** — the resources a work order needs to complete: hardware access, local resources, project-shared resources, and network access class. Gates readiness and participates in routing (ADR 0010).
-- **Defect** — a gap found by review (missing or inadequate tests, uncovered behavior), managed as a top-level project-management item with its own lifecycle until resolved (ADR 0017).
+- **Defect** — a gap found before landing: missing or inadequate tests, uncovered behavior, review findings. Managed as a top-level project-management item with its own lifecycle until resolved (ADR 0017).
+- **Bug** — a Defect that **escaped** the feature branch and subsequent merge: not caught by code review, test run, or test review. Escapes are the honest failure signal of the review gate; bugs are tracked as top-level items and drive rework work orders via re-evaluation (ADR 0005). Escape rate feeds delivery observability (ADR 0012).
 - **Test review** — review of a PR's tests for coverage, efficacy, and gaps by a model dissimilar from the test's author, alongside code review (ADR 0017).
 
 ## Control plane
