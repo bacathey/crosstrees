@@ -1,6 +1,6 @@
 # 11. Multi-project operation and per-project operational data
 
-- **Status:** Accepted (concurrency policy is an explicit TBD on the grilling frontier)
+- **Status:** Accepted (concurrency default ratified — operator decision, grilling Round 1 Q5, 2026-12-21)
 - **Date:** 2026-12-21
 - **Deciders:** Brad
 
@@ -13,6 +13,8 @@ Crosstrees manages more than one project at a time. All project-management opera
 1. **Backing store is mandatory.** Each installation has a backing database (SQLite, ADR 0003) holding all project-management operational data, scoped per project: projects, plans, work orders, runs, events, checkpoints, and audit logs.
 2. **Multiple projects coexist.** Any number of projects may exist in one installation simultaneously; board, pipeline, and bird's-eye views are project-scoped with cross-project rollup at the top.
 3. **Concurrency is policy, not architecture.** Whether multiple projects dispatch work concurrently is governed by scheduler policy (per-project lanes and global resource ceilings — ADR 0010 requirements are the contention mechanism). The architecture must not assume one-project-at-a-time, but v1 may choose to run projects serially as a default policy.
+
+   **Ratified default (grilling Q5): v1 ships with a single active project.** Exactly one project dispatches work at a time; others are parked and switchable. Enabling parallel lanes is a policy change backed by real evidence once the fleet machinery is proven (revisit at Phase 3), not an architectural change.
 
 ## Consequences
 

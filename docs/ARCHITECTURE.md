@@ -164,7 +164,7 @@ The gate covers **code and tests** (ADR 0017): tests are required for features, 
 
 ## 6. Persistence
 
-SQLite single-file store per installation (via `sqlx`, with migrations), scoped per **project** — any number of projects coexist; concurrency across them is scheduler policy, not architecture (ADR 0011):
+SQLite single-file store per installation (via `sqlx`, with migrations), scoped per **project** — any number of projects coexist; concurrency across them is scheduler policy, not architecture (ADR 0011). **v1 default (ratified, Q5): a single active project** — exactly one project dispatches at a time; others park and switch; parallel lanes are a later policy flip:
 
 - `projects`, `work_orders`, `plans`, `plan_revisions`
 - `runs`, `run_events` (transcript/tool-call stream), `checkpoints`

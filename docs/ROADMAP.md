@@ -35,7 +35,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] Bird's-eye pipeline view: all in-flight work with blockers front and center.
 - [ ] Delivery observability: honest outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and overall worker performance — derived from the dispatch log, available at any time (ADR 0012).
 - [ ] Resource-requirement awareness: work orders declare hardware/local-resource/shared-resource/network needs; `resource wait` blockers gate dispatch (ADR 0010).
-- [ ] Multi-project scoping: all operational data scoped per project; concurrency policy per ADR 0011 (default TBD via grilling).
+- [ ] Multi-project scoping: all operational data scoped per project; v1 default is a **single active project** (ADR 0011, ratified Q5) — parallel lanes are a later policy flip.
 - [ ] Review/merge coordination + closeout: work items close only with acceptance criteria met and evidence attached.
 - [ ] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders.
 - [ ] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only).
