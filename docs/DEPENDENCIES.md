@@ -14,7 +14,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | Cargo workspace | — | All | Crates per ARCHITECTURE §2 |
 | Node.js + pnpm | TBD at skeleton | Phase 0 | Confirmed: React frontend chosen (ADR 0019) |
 | Tauri CLI v2 | 2.x | Phase 0 | App scaffolding, bundling |
-| CI: GitHub Actions (assumed) | — | Phase 0 | Windows/macOS/Linux build matrix |
+| CI (host TBD) | — | Deferred | Operator directive 2026-12-21: no GitHub Actions for skeleton; Linux-only local build gate; revisit when CI is introduced |
 | Test runner: `cargo nextest` + coverage (`cargo-llvm-cov` or `tarpaulin`) | TBD | Phase 0+ | Tests required for features (ADR 0017); coverage is a derived metric, not the gate |
 | Boundary-enforcement lint (`cargo-deny` or workspace dep-direction check) | TBD | Phase 0 | Enforces clean-architecture crate boundaries (ADR 0018); violation fails CI |
 

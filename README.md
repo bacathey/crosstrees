@@ -33,6 +33,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/PLAN.md](docs/PLAN.md) | Vision, product definition, pillars, non-goals |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: shell, core, harness, protocol, fleet |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
+| [docs/SKELETON.md](docs/SKELETON.md) | Phase 0 skeleton build-out plan |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
 | [docs/adr/](docs/adr/) | Architecture decision records (0000–0022) |
