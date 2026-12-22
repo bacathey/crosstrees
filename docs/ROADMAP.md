@@ -6,7 +6,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - [x] Vision and plan documents (this folder).
 - [ ] **Grilling phase** (ADR 0009, in progress): design-tree interview rounds over the base architecture — technology, deployment demands, and operator assumptions questioned until the frontier is empty. Skeleton build-out starts only after the grilling concludes.
-- [ ] ADR for: wire protocol (frontend ratified — ADR 0019; Tauri/workspace/SQLite ratified — ADRs 0001–0003).
+- [x] ADRs: Tauri/workspace/SQLite (0001–0003), frontend (0019), wire protocol (0020).
 - [ ] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`.
 - [ ] Tauri v2 app boots with an empty shell UI; CI builds Windows/macOS/Linux.
 - [ ] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018).
@@ -50,7 +50,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 ## Phase 3 — The fleet (distributed agents)
 
-- [ ] Wire protocol v1 (hello/capabilities/assignment/run-events/control/heartbeat/lease).
+- [ ] Wire protocol v1 (hello/capabilities/assignment/run-events/control/heartbeat/lease) over WebSocket + JSON-RPC 2.0 (ADR 0020), TLS + identity challenge-response (ADR 0016/0020).
 - [ ] `crosstrees-node` headless mode: run a Crosstrees instance as a peer executor.
 - [ ] Pairing UX: LAN mDNS discovery + code pairing; manual WAN pairing with token.
 - [ ] Fleet view: nodes, load, capabilities, locality.

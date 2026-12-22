@@ -147,12 +147,12 @@ Degradation: when the orchestrator model is unavailable, the deterministic layer
 - **LAN**: mDNS advertisement + discovery; pairing via short interactive code typed in both instances (out-of-band trust).
 - **WAN**: manual endpoint + token pairing in v1; relay/NAT-traversal service is a later, optional concern.
 
-### 5.3 Wire protocol (direction, pending ADR)
+### 5.3 Wire protocol (ADR 0020)
 
-- Transport: WebSocket with JSON-RPC 2.0 (or gRPC — ADR pending).
+- Transport: **WebSocket + JSON-RPC 2.0** (ADR 0020); serde types in `crosstrees-protocol` are the single source of truth.
 - Message classes: registration/hello, capability update, assignment, run-event stream (server→controller), control (pause/resume/kill), heartbeat, lease renewal.
 - **Leases**: assignments carry a lease TTL; an unresponsive node's run is reclaimed and re-dispatched.
-- Security (**mandatory, ADR 0016**): every peer/cloud channel is encrypted and mutually authenticated — no plaintext mode, no anonymous nodes. Pairing establishes revocable node identity keys; mechanism (Noise-style vs mutual TLS) settled with the wire-protocol decision.
+- Security (**mandatory, ADR 0016/0020**): every peer/cloud channel is encrypted and mutually authenticated — no plaintext mode, no anonymous nodes. Mechanism: TLS (`rustls`) + application-layer challenge-response against pairing-established node identity keys; the controller's identity allowlist is the revocation mechanism.
 
 ### 5.4 Isolation, feature branches, and PR-gated landing
 

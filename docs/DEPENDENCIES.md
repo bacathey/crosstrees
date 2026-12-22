@@ -26,8 +26,8 @@ Format note: markdown registry for v1; when skeleton CI exists, add a check that
 | `sqlx` (SQLite) | Store + migrations | 0 | Confirmed (ADR 0003); alternative `diesel` — settle at skeleton |
 | `tokio` | Async runtime, supervision tasks | 0–1 | Harness process watchdogs ride on this |
 | `serde` / `serde_json` | Wire + store serialization | 0 | All phases |
-| Wire protocol lib | Peer/cloud transport | 3 | **TBD (Q1):** `tokio-tungstenite` + JSON-RPC 2.0 (recommended) vs gRPC stack (`tonic` + protobuf) |
-| Crypto/transport security lib | Mandatory fleet transport security (ADR 0016) | 3 | **TBD with Q1:** Noise-pattern framework vs mutual TLS (`rustls`) — requirement fixed, mechanism pending |
+| `tokio-tungstenite` + `serde_json` | Peer/cloud transport (WebSocket + JSON-RPC 2.0) | 3 | Confirmed (ADR 0020) |
+| `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed pending ratification; app-layer challenge-response on node identity keys |
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
 | Provider SDKs (Anthropic, OpenAI, …) | First adapters | 1 | Or hand-rolled over `reqwest`; decide at Phase 1 kickoff |
 | mDNS discovery lib | LAN peer discovery | 3 | e.g. `mdns-sd`; candidate, verify at Phase 3 |
