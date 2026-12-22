@@ -16,6 +16,7 @@ Format note: markdown registry for v1; when skeleton CI exists, add a check that
 | Tauri CLI v2 | 2.x | Phase 0 | App scaffolding, bundling |
 | CI: GitHub Actions (assumed) | — | Phase 0 | Windows/macOS/Linux build matrix |
 | Test runner: `cargo nextest` + coverage (`cargo-llvm-cov` or `tarpaulin`) | TBD | Phase 0+ | Tests required for features (ADR 0017); coverage is a derived metric, not the gate |
+| Boundary-enforcement lint (`cargo-deny` or workspace dep-direction check) | TBD | Phase 0 | Enforces clean-architecture crate boundaries (ADR 0018); violation fails CI |
 
 ## 2. Core libraries (by phase)
 

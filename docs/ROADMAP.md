@@ -9,6 +9,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] ADRs for: Tauri v2, Rust workspace split, SQLite store, wire protocol, frontend framework (wire protocol + frontend ratified by the grilling phase).
 - [ ] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`.
 - [ ] Tauri v2 app boots with an empty shell UI; CI builds Windows/macOS/Linux.
+- [ ] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018).
 - [ ] Store schema v1 + migrations tooling.
 - [ ] **Dependency & tooling inventory** (`docs/DEPENDENCIES.md`): record every required tool, library, framework, host connection, and security prerequisite for the skeleton and for all subsequent phases; reviewed at each phase gate (operator directive, 2026-12-21).
 

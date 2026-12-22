@@ -48,7 +48,7 @@ Crosstrees is a Tauri v2 desktop application. Unlike the Unsloth Studio referenc
 | `crosstrees-node` | Agent-runtime entrypoint: lets a Crosstrees instance run **headless as a peer node** (this is what makes "another instance of the app" a first-class executor). |
 | `crosstrees-agents-*` | Per-executor adapters (e.g. `crosstrees-agents-cli` wrapping Claude Code/Codex, `crosstrees-agents-native` for Crosstrees's own loop). |
 
-Design rule: `crosstrees-core`, `crosstrees-fleet`, `crosstrees-protocol`, and `crosstrees-store` must not depend on Tauri. The shell is a skin; the control plane can run without a GUI.
+Design rule: `crosstrees-core`, `crosstrees-fleet`, `crosstrees-protocol`, and `crosstrees-store` must not depend on Tauri. The shell is a skin; the control plane can run without a GUI. Boundaries are enforced by CI (dependency-direction checks), checked in adversarial review, and are a standing high priority (ADR 0018).
 
 ## 3. Model harness
 
