@@ -164,6 +164,8 @@ TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff r
 - Policy firewall: sensitive-path rules enforced in the scheduler before any payload leaves a trusted node.
 - External CLI agents run with the user's normal permissions but inside managed workspaces; destructive-operation checkpoints are policy-driven.
 - Secrets (API keys) in the OS keychain, never in the store.
+- **Local-first worker posture** (ADR 0015): local engines are the default execution target; cloud providers are first-class and policy-reachable (including for cross-model adversarial review), with cloud egress always an explicit, logged policy outcome.
+- **Provider identity/KYC** (ADR 0015): accounts belong to the operator; Crosstrees manages credentials (keychain), labels each provider configuration with its account identity (audit + cost attribution), monitors token health (expiry/credit/rate-limit failures surface as blockers), and documents per-provider KYC requirements honestly. No Crosstrees-brokered accounts or billing.
 
 ## 9. Unsloth reference — what we deliberately do *not* copy
 

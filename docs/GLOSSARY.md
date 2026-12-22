@@ -50,6 +50,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Collision risk** — the computed overlap between a candidate dispatch and in-flight work (files, branches, workspaces, dependency graph); low risk gates parallel continuation around blockers (ADR 0013).
 - **Harness** — the subsystem managing models/providers and agent-process lifecycles (supervision, health, budgets).
 - **Provider** — a model source behind the `ModelProvider` trait: cloud API or local engine endpoint.
+- **Provider account** — the operator's account with a cloud provider. Crosstrees stores its credentials (keychain) and labels each provider configuration with its account identity for audit and cost attribution; identity verification/KYC is the operator's responsibility (ADR 0015).
 
 ## Mechanics
 
