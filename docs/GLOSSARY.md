@@ -27,7 +27,11 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 
 ## Control plane
 
-- **Orchestrator** — the component that schedules ready work orders onto nodes per policy.
+- **Orchestrator** — the component that schedules ready work orders onto nodes per policy and drives the re-evaluation loop.
+- **Orchestrator agent** — the planning-focused agent that re-evaluates at each phase completion: continue, re-decompose, rework, or amend (ADR 0005).
+- **Re-evaluation** — the orchestrator agent's review of fresh outcomes at a phase boundary; may spawn rework or a plan amendment.
+- **Rework work order** — a work order created by re-evaluation to fix or redo prior work; inherits the plan binding so traceability survives re-planning.
+- **Chain of command** — operator directives flow through the orchestrator agent and land as plans, work orders, or dispatches — never straight to a worker. Pause/kill remain direct safety levers (ADR 0007).
 - **Dispatch policy** — a rule mapping work-order requirements to eligible nodes (capability, cost, locality, load).
 - **Trigger** — an event source (git ref, plan approval, timer, webhook) that creates or advances work.
 - **Dispatch log** — append-only audit of every scheduling decision with the policy that produced it.
@@ -37,5 +41,8 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 ## Mechanics
 
 - **Worktree** — a dedicated git worktree per run; agents never touch the operator's working tree.
+- **Feature branch policy** — every run commits to its own feature branch in a managed worktree; protected branches accept merges only via pull request (ADR 0006).
+- **Adversarial review** — PR review by a model dissimilar from the implementer's (different provider/family), run as its own budgeted run, to catch failure modes the authoring model is blind to (ADR 0006).
+- **Spectate view** — live observation of a worker agent's reasoning/thinking stream, tool calls, and diffs. Observation only; it carries no directive authority (ADR 0007).
 - **Run events** — the streamed record of an agent run (transcript deltas, tool calls, artifacts).
 - **Telemetry fidelity** — how much of an external agent's internal state we can honestly observe; labeled in the UI.

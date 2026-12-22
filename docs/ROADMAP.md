@@ -15,23 +15,26 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 ## Phase 1 — Single-node harness (make one agent trustworthy)
 
 - [ ] Provider abstraction + first adapters: one cloud (Anthropic or OpenAI) + one local (Ollama / OpenAI-compatible endpoint).
-- [ ] Native agent loop (`crosstrees-agents-native`): goal → tool-calling loop → termination; tool set: read/edit files, run commands, git (worktree-scoped).
+- [ ] Native agent loop (`crosstrees-agents-native`): goal → tool-calling loop → termination; tool set: read/edit files, run commands, git (dedicated feature branch per run, worktree-scoped).
 - [ ] Process supervision: spawn, health watchdog, restart, clean shutdown (the pattern borrowed from Unsloth's backend watchdog).
-- [ ] Run console in the UI: live transcript, tool calls, produced diffs; pause/kill works for real.
+- [ ] Run console & spectate view in the UI: live transcript including reasoning/thinking stream, tool calls, produced diffs; pause/kill works for real.
 - [ ] Budgets: per-provider and per-run token/cost caps that actually stop runs.
 
 **Exit criteria:** define a task in the UI; a Crosstrees-native agent executes it in a worktree; user watches, pauses, kills, and sees the diff.
 
 ## Phase 2 — Projects, plans, orchestration (the control plane)
 
-- [ ] Project board: work orders, states, dependencies, assignment.
+- [ ] Kanban / sprint board: work orders as cards — states, dependencies, assignment, PR status.
+- [ ] Orchestrator conversation surface: operator directives flow through the orchestrator agent (chain of command, ADR 0007); pause/kill remain direct.
 - [ ] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders.
 - [ ] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only).
 - [ ] Triggers: plan-approved dispatch, git-ref watch, timers.
 - [ ] Checkpoints: pre-PR and destructive-op review gates.
+- [ ] Orchestrator agent re-evaluation loop: continue / re-decompose / rework / amend at phase completion (ADR 0005).
+- [ ] PR-gated landing enforcement + adversarial cross-model review gate (ADR 0006).
 - [ ] Dispatch log with policy provenance ("why this agent?").
 
-**Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → N work orders → parallel local runs → reviewed diffs → logged decisions.
+**Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → N work orders → parallel local runs on the board → PRs reviewed by dissimilar models → logged decisions; and a discovered bug becomes a rework work order via re-evaluation without manual triage.
 
 ## Phase 3 — The fleet (distributed agents)
 

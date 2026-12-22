@@ -22,20 +22,25 @@ Crosstrees replaces the message router role with an actual scheduler, and replac
 ## 3. Product pillars
 
 ### 3.1 Project management first
-The default view is the project: work orders (tasks) with state, priority, dependencies, assignees (human or agent), and links to plans, commits, and runs. Progress is readable at a glance without opening a single transcript.
+The default view is a **kanban / sprint board** of work orders: state, priority, dependencies, assignees (human or agent), and links to plans, commits, runs, and PRs. Progress is readable at a glance without opening a single transcript.
+
+The operator's two primary surfaces are the **board** (state at a glance) and a **conversation with the orchestrator agent** (intent and directives). Individual worker agents are spectatable — their reasoning streams live — but commands flow through the chain of command, not around it (§6, ADR 0007).
 
 ### 3.2 Planning as a first-class artifact
 A **plan** is a structured document: goals, task breakdown, dependencies, acceptance criteria, and risk notes. Plans are:
 - authored or drafted *with* agent assistance,
 - versioned and diffable,
 - gated by human approval before dispatch,
-- bound to the work orders they generate, so execution traces back to approved intent.
+- bound to the work orders they generate, so execution traces back to approved intent,
+- **re-evaluated during execution** — when a phase completes and reality disagrees with the plan ("this slice needs further breakdown", "this bug requires rework"), the orchestrator agent re-assesses before more work is dispatched (§3.3, ADR 0005).
 
 ### 3.3 Automation & orchestration
 - **Dispatch policies**: rules that route work orders to eligible agents (by capability, cost, load, locality).
 - **Triggers**: events (git push, issue labeled, plan approved, timer) that create or advance work.
 - **Checkpoints**: automated pause points requiring human review (e.g., before opening a PR, before destructive operations).
 - **Recovery**: retry, reassign, or escalate stuck runs.
+- **Re-evaluation**: a dedicated orchestrator agent reviews outcomes at every phase completion. New information — a slice that needs further breakdown, a bug that demands rework — feeds plan amendments and re-dispatch instead of grinding on through a stale plan (ADR 0005).
+- **Reviewed landing**: all work happens in feature branches; merging requires a pull request, and the review policy prefers dissimilar models for adversarial review (ADR 0006).
 
 ### 3.4 Distributed agents, first class
 Every executor is a **node** speaking one protocol:
@@ -61,17 +66,20 @@ Nodes register, advertise capabilities, accept work assignments, stream status, 
 
 ## 6. Key user surfaces
 
-1. **Fleet view** — nodes (local, peers, cloud), their status, current load, capabilities, and cost burn.
-2. **Project board** — work orders by state, dependency graph view, plan binding.
-3. **Plan workspace** — authoring, diffing, approving plans; drafting with agent assistance.
-4. **Run console** — per-run detail: transcript stream, tool calls, diffs produced, checkpoints, interventions (pause/redirect/kill).
-5. **Dispatch log** — the "ship's log": an append-only audit of what was assigned, when, to whom, and why (policy provenance).
+1. **Kanban / sprint board** (home) — work orders as cards by state, dependency graph view, plan binding, PR status.
+2. **Orchestrator conversation** — the operator's directive channel: ask for status, issue directives, receive re-evaluation verdicts and approval requests. Directives never go straight to workers; they flow through the chain of command (ADR 0007).
+3. **Fleet view** — nodes (local, peers, cloud), their status, current load, capabilities, and cost burn.
+4. **Plan workspace** — authoring, diffing, approving plans; drafting with agent assistance.
+5. **Run console & spectate view** — per-run detail: live reasoning/thinking stream, tool calls, diffs produced, checkpoints. Pause/kill are immediate operator powers; redirect/reassign requests go through the orchestrator.
+6. **Dispatch log** — the "ship's log": an append-only audit of what was assigned, when, to whom, and why (policy provenance).
 
 ## 7. Success criteria (v1)
 
 - A developer can define a plan, have agents decompose it into work orders, approve, and watch N agents execute in parallel across at least one peer node — with all output traceable to the plan.
 - Killing or pausing a run has immediate, visible effect.
 - The dispatch log answers "why did this task go to that agent?" for every assignment.
+- When execution discovers rework, the orchestrator re-evaluates: the plan is amended or rework work orders appear — without losing plan↔execution traceability.
+- No work order reaches a protected branch except through a PR reviewed by a model dissimilar from the implementer's.
 
 ## 8. Open questions
 

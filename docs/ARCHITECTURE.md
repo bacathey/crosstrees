@@ -9,7 +9,7 @@ Crosstrees is a Tauri v2 desktop application. Unlike the Unsloth Studio referenc
 ```
 ┌────────────────────────────────────────────────────────────┐
 │  Frontend (webview: React/Svelte/Leptos — TBD)             │
-│  Fleet · Board · Plan workspace · Run console · Dispatch log│
+│  Board · Orchestrator · Plans · Fleet · Spectate · Log     │
 └──────────────▲──────────────────────────┬──────────────────┘
                │ events (Tauri events)    │ commands (IPC)
 ┌──────────────┴──────────────────────────▼──────────────────┐
@@ -89,13 +89,22 @@ Core state machines:
 - **Run**: `pending → assigned → starting → active → checkpoint | finished | failed → (retry|reassigned)`
 - **Plan**: `draft → in-review → approved → executing → completed | amended`
 
+Re-evaluation ties these together: at every phase/run completion, the orchestrator agent inspects outcomes and may emit `continue`, `redecompose` (split the work order further), `rework` (spawn rework work orders), or `amend` (propose a plan revision that re-enters `in-review`). Rework work orders inherit the plan binding, so traceability survives re-planning (ADR 0005).
+
 Components:
 
 - **Scheduler** — consumes the ready-queue of work orders, applies dispatch policies, assigns runs to nodes via the fleet gateway.
 - **Policy engine** — declarative rules: capability matching, cost caps, "never send file X to cloud nodes", load balancing, affinity. Every assignment records the policy that fired (audit).
 - **Trigger bus** — watches events (git refs, plan approval, timers, webhooks) and emits work orders or run transitions.
+- **Re-evaluation loop (orchestrator agent)** — a planning-focused agent, distinct from executors, that consumes run events, produced diffs, and verification results at phase boundaries and emits re-evaluation decisions (continue / redecompose / rework / amend). Every decision is logged with its evidence.
 - **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI.
 - **Dispatch log** — append-only event log in the store; every scheduling decision, assignment, intervention, and result is recorded with provenance.
+
+### 4.1 Chain of command (directive path)
+
+Operator directives — new work, changes, reprioritization, redirects — enter through the **orchestrator agent**, never straight to a worker. The orchestrator turns directives into plan amendments, work orders, and dispatches, and answers back through the same channel (status, re-evaluation verdicts, approval requests). Workers are **observable but not directly commandable**: the operator can spectate any run's reasoning/thinking stream live, but steering happens only via the orchestrator.
+
+Supervisory controls are the exception: **pause and kill are direct operator powers** (safety levers that bypass the chain), while redirect/reassign requests route through the orchestrator so the plan and dispatch log stay truthful (ADR 0007).
 
 ## 5. Distributed agents (the fleet)
 
@@ -119,9 +128,11 @@ Components:
 - **Leases**: assignments carry a lease TTL; an unresponsive node's run is reclaimed and re-dispatched.
 - Security: mTLS or token+noise-style encryption for peers; all traffic authenticated; no anonymous nodes.
 
-### 5.4 Isolation & workspace handling
+### 5.4 Isolation, feature branches, and PR-gated landing
 
-Every agent run works in a dedicated **git worktree** (local) or provisioned workspace (remote/cloud), never on the user's working tree. Runs produce artifacts (branches, diffs, logs) bound to the work order.
+Every agent run works in a dedicated **git worktree** (local) or provisioned workspace (remote/cloud), on its own **feature branch** — never on the user's working tree, and never committing directly to a protected branch.
+
+Landing is PR-only (ADR 0006): a finished run opens a pull request, and the review gate is assigned by policy. The default policy is **adversarial cross-model review** — the reviewing model is dissimilar (different provider or model family) from the implementing model — with human review available or required per project policy. Runs produce artifacts (branches, diffs, test evidence, logs) bound to the work order.
 
 ## 6. Persistence
 
@@ -137,7 +148,7 @@ Event-sourcing lite: the audit log and run events are append-only; entity tables
 
 ## 7. Frontend
 
-TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, board/graph views, transcript streams with virtualization. Leading candidates: React + TypeScript (ecosystem, diff libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
+TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, and transcript streams with virtualization. Leading candidates: React + TypeScript (ecosystem, diff/board libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
 
 ## 8. Security & trust model
 
