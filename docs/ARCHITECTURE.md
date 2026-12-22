@@ -142,6 +142,8 @@ Every agent run works in a dedicated **git worktree** (local) or provisioned wor
 
 Landing is PR-only (ADR 0006): a finished run opens a pull request, and the review gate is assigned by policy. The default policy is **adversarial cross-model review** — the reviewing model is dissimilar (different provider or model family) from the implementing model — with human review available or required per project policy. Runs produce artifacts (branches, diffs, test evidence, logs) bound to the work order.
 
+The gate covers **code and tests** (ADR 0017): tests are required for features, reviewed separately for coverage, efficacy, and gaps by a dissimilar model (the orchestrator may serve as reviewer in single/two-node setups), and test gaps generate **Defects** — top-level project-management items tracked to resolution.
+
 ## 6. Persistence
 
 SQLite single-file store per installation (via `sqlx`, with migrations), scoped per **project** — any number of projects coexist; concurrency across them is scheduler policy, not architecture (ADR 0011):

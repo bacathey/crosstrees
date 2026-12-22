@@ -26,6 +26,8 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Run** — one agent's execution of a work order on one node: transcript, tool calls, artifacts, checkpoints.
 - **Checkpoint** — a policy-defined pause requiring operator approval to proceed.
 - **Resource requirements** — the resources a work order needs to complete: hardware access, local resources, project-shared resources, and network access class. Gates readiness and participates in routing (ADR 0010).
+- **Defect** — a gap found by review (missing or inadequate tests, uncovered behavior), managed as a top-level project-management item with its own lifecycle until resolved (ADR 0017).
+- **Test review** — review of a PR's tests for coverage, efficacy, and gaps by a model dissimilar from the test's author, alongside code review (ADR 0017).
 
 ## Control plane
 

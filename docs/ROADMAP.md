@@ -42,6 +42,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] Checkpoints: pre-PR and destructive-op review gates.
 - [ ] Orchestrator agent re-evaluation loop: continue / re-decompose / rework / amend at phase completion (ADR 0005).
 - [ ] PR-gated landing enforcement + adversarial cross-model review gate (ADR 0006).
+- [ ] Mandatory tests + test review gate: code and test review by dissimilar models (orchestrator may review in small setups); test gaps generate tracked Defects (ADR 0017).
 - [ ] Dispatch log with policy provenance ("why this agent?").
 
 **Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → pipeline decomposes it → N work orders routed by strength → parallel local runs on the board → PRs reviewed by dissimilar models → items closed out with evidence; a discovered bug becomes a rework work order via re-evaluation without manual triage; and a blocked run shows its blocker (and clarification question) on the bird's-eye view until resolved.
