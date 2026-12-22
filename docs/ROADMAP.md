@@ -11,9 +11,11 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [x] Tauri v2 app boots with an empty shell UI; build verified on Linux (CI build matrix for Windows/macOS/Linux deferred — operator directive, 2026-12-21; see [docs/SKELETON.md](SKELETON.md)).
 - [x] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018) — in-repo `scripts/check_boundaries.py` + self-tests, run by `scripts/verify.sh` (CI deferred by operator directive).
 - [x] Store schema v1 + migrations tooling.
-- [ ] **Dependency & tooling inventory** (`docs/DEPENDENCIES.md`): record every required tool, library, framework, host connection, and security prerequisite for the skeleton and for all subsequent phases; reviewed at each phase gate (operator directive, 2026-12-21).
+- [x] **Dependency & tooling inventory** (`docs/DEPENDENCIES.md`): record every required tool, library, framework, host connection, and security prerequisite for the skeleton and for all subsequent phases; reviewed at each phase gate (operator directive, 2026-12-21).
 
 **Exit criteria:** `cargo build` produces a windowed app (Linux verified for skeleton; all-three-OS verification deferred to when CI exists); schema migrates cleanly; dependency inventory exists, covers every roadmap phase, and has been reviewed. Skeleton must verify blocker-free before feature fleshing-out begins (orchestrator-driven Kanban workflow thereafter).
+
+**Phase 0 status: CLOSED 2026-12-22** — operator sign-off on the dependency inventory recorded in DEPENDENCIES.md §5.
 
 ## Phase 1 — Single-node harness (make one agent trustworthy)
 

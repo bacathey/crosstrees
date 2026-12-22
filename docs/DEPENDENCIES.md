@@ -70,4 +70,4 @@ Each phase may not close until:
 
 - Items 1–3: **met** — skeleton landed; pins recorded above; Phase 0 TBDs resolved (sqlx over diesel; in-repo boundary check; cargo test for skeleton with nextest/coverage deferred to Phase 1; CI deferred by operator directive).
 - Gate run: `scripts/verify.sh` — **PASSED** (fmt, clippy `-D warnings`, workspace build + tests, boundary check + self-tests, frontend build + Vitest) on Linux.
-- Item 4: orchestrator review pass recorded; **operator sign-off pending**.
+- Item 4: orchestrator review pass recorded; **operator sign-off granted 2026-12-22** — Phase 0 closed.

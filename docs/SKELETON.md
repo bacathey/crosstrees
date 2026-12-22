@@ -38,7 +38,7 @@ The three decisions above. Record outcomes back into DEPENDENCIES.md.
 - Boundary check (ADR 0018) as a scripted check run locally (and wired to run in CI once CI exists); violation fails like a test failure.
 - DEPENDENCIES.md version check: pinned inventory versions match `Cargo.toml`/lockfiles (grilling Q8).
 
-### Step 6 — Phase 0 gate closeout (in progress — awaiting operator sign-off)
+### Step 6 — Phase 0 gate closeout ✅ (closed 2026-12-22; operator sign-off granted)
 - Fill every "TBD at skeleton" in DEPENDENCIES.md with actual pins.
 - Update ROADMAP Phase 0 checkboxes; record reviewer sign-off per DEPENDENCIES §5.
 
