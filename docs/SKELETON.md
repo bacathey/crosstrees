@@ -3,6 +3,10 @@
 Status: Ratified 2026-12-21 · Owner: operator + orchestrator
 Tracks execution of the ROADMAP **Phase 0** items; ROADMAP checkboxes remain the source of truth for completion status.
 
+Standing work agreements (operator directive, 2026-12-21):
+
+- **Commit and push to GitHub frequently** — after each meaningful step, not batched at phase end.
+
 Ratified skeleton decisions:
 
 - **Store: `sqlx`** (SQLite, async-native, built-in migrations) — settles the `sqlx` vs `diesel` open item in ARCHITECTURE §6 / DEPENDENCIES §2.
