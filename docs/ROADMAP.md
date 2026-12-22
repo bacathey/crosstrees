@@ -5,12 +5,14 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 ## Phase 0 — Foundations (planning & skeleton)
 
 - [x] Vision and plan documents (this folder).
-- [ ] ADRs for: Tauri v2, Rust workspace split, SQLite store, wire protocol, frontend framework.
+- [ ] **Grilling phase** (ADR 0009, in progress): design-tree interview rounds over the base architecture — technology, deployment demands, and operator assumptions questioned until the frontier is empty. Skeleton build-out starts only after the grilling concludes.
+- [ ] ADRs for: Tauri v2, Rust workspace split, SQLite store, wire protocol, frontend framework (wire protocol + frontend ratified by the grilling phase).
 - [ ] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`.
 - [ ] Tauri v2 app boots with an empty shell UI; CI builds Windows/macOS/Linux.
 - [ ] Store schema v1 + migrations tooling.
+- [ ] **Dependency & tooling inventory** (`docs/DEPENDENCIES.md`): record every required tool, library, framework, host connection, and security prerequisite for the skeleton and for all subsequent phases; reviewed at each phase gate (operator directive, 2026-12-21).
 
-**Exit criteria:** `cargo build` produces a windowed app on all three OSes; schema migrates cleanly.
+**Exit criteria:** `cargo build` produces a windowed app on all three OSes; schema migrates cleanly; dependency inventory exists, covers every roadmap phase, and has been reviewed. Skeleton must verify blocker-free before feature fleshing-out begins (orchestrator-driven Kanban workflow thereafter).
 
 ## Phase 1 — Single-node harness (make one agent trustworthy)
 
@@ -30,6 +32,9 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] Capability profiles + strength-based routing in dispatch policies.
 - [ ] Clarification request flow: orchestrator ↔ operator Q&A; runs block safely; blockers surfaced inline.
 - [ ] Bird's-eye pipeline view: all in-flight work with blockers front and center.
+- [ ] Delivery observability: honest outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and overall worker performance — derived from the dispatch log, available at any time (ADR 0012).
+- [ ] Resource-requirement awareness: work orders declare hardware/local-resource/shared-resource/network needs; `resource wait` blockers gate dispatch (ADR 0010).
+- [ ] Multi-project scoping: all operational data scoped per project; concurrency policy per ADR 0011 (default TBD via grilling).
 - [ ] Review/merge coordination + closeout: work items close only with acceptance criteria met and evidence attached.
 - [ ] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders.
 - [ ] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only).

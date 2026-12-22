@@ -24,12 +24,14 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Work order** — a unit of dispatched work derived from a plan (or a trigger). Carries state, priority, dependencies, and assignment.
 - **Run** — one agent's execution of a work order on one node: transcript, tool calls, artifacts, checkpoints.
 - **Checkpoint** — a policy-defined pause requiring operator approval to proceed.
+- **Resource requirements** — the resources a work order needs to complete: hardware access, local resources, project-shared resources, and network access class. Gates readiness and participates in routing (ADR 0010).
 
 ## Control plane
 
 - **Orchestrator** — the component that schedules ready work orders onto nodes per policy and drives the re-evaluation loop.
 - **Orchestrator agent** — the planning-focused agent that re-evaluates at each phase completion: continue, re-decompose, rework, or amend (ADR 0005).
 - **Re-evaluation** — the orchestrator agent's review of fresh outcomes at a phase boundary; may spawn rework or a plan amendment.
+- **Stocktaking** — the orchestrator's periodic, model-backed take-stock pass over the board, runs, blockers, estimates, and risk; updates status indicators and drives proactive reporting (ADR 0014).
 - **Rework work order** — a work order created by re-evaluation to fix or redo prior work; inherits the plan binding so traceability survives re-planning.
 - **Chain of command** — operator directives flow through the orchestrator agent and land as plans, work orders, or dispatches — never straight to a worker. Pause/kill remain direct safety levers (ADR 0007).
 - **Pipeline** — the orchestrator-maintained hierarchy: system documents → phases → milestones → spikes and work orders, groomed and released when dependencies and readiness gates pass (ADR 0008).
@@ -40,6 +42,12 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Dispatch policy** — a rule mapping work-order requirements to eligible nodes (capability, cost, locality, load).
 - **Trigger** — an event source (git ref, plan approval, timer, webhook) that creates or advances work.
 - **Dispatch log** — append-only audit of every scheduling decision with the policy that produced it.
+- **Delivery observability** — the orchestrator-derived reckoning of the project: outstanding-effort estimates vs. actual results, burn-down, project risk levels, and worker performance — available at any time, never hand-entered (ADR 0012).
+- **Risk level** — the orchestrator's computed, evidence-backed assessment of delivery risk for a project or phase; surfaced with its reasoning, not as a bare number (ADR 0012).
+- **Worker performance** — per-agent track record derived from run outcomes: success rate, rework rate, throughput, cost; feeds capability profiles (ADR 0008, ADR 0012).
+- **Dependency inventory** — the per-phase record of required tools, libraries, frameworks, host connections, and security prerequisites; a phase-gate artifact covering the skeleton and all subsequent phases.
+- **Blast radius** — the scope a blocker touches: work orders, files/workspaces, and pipeline segments affected by it. Work outside a blocker's blast radius, at low collision risk, continues (ADR 0013).
+- **Collision risk** — the computed overlap between a candidate dispatch and in-flight work (files, branches, workspaces, dependency graph); low risk gates parallel continuation around blockers (ADR 0013).
 - **Harness** — the subsystem managing models/providers and agent-process lifecycles (supervision, health, budgets).
 - **Provider** — a model source behind the `ModelProvider` trait: cloud API or local engine endpoint.
 

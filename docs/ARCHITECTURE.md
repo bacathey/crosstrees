@@ -100,6 +100,7 @@ Components:
 - **Re-evaluation loop (orchestrator agent)** — a planning-focused agent, distinct from executors, that consumes run events, produced diffs, and verification results at phase boundaries and emits re-evaluation decisions (continue / redecompose / rework / amend). Every decision is logged with its evidence.
 - **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI.
 - **Dispatch log** — append-only event log in the store; every scheduling decision, assignment, intervention, and result is recorded with provenance.
+- **Delivery observability** — derives outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and worker performance from the dispatch log and run events; standing UI function, available at any time (ADR 0012).
 
 ### 4.1 Chain of command (directive path)
 
@@ -143,7 +144,7 @@ Landing is PR-only (ADR 0006): a finished run opens a pull request, and the revi
 
 ## 6. Persistence
 
-SQLite single-file store per installation (via `sqlx`, with migrations):
+SQLite single-file store per installation (via `sqlx`, with migrations), scoped per **project** — any number of projects coexist; concurrency across them is scheduler policy, not architecture (ADR 0011):
 
 - `projects`, `work_orders`, `plans`, `plan_revisions`
 - `runs`, `run_events` (transcript/tool-call stream), `checkpoints`
@@ -155,7 +156,7 @@ Event-sourcing lite: the audit log and run events are append-only; entity tables
 
 ## 7. Frontend
 
-TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, and transcript streams with virtualization. Leading candidates: React + TypeScript (ecosystem, diff/board libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
+TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, transcript streams with virtualization, and **delivery-observability views** (burn-down, estimates-vs-actuals, risk, worker performance — ADR 0012). Leading candidates: React + TypeScript (ecosystem, diff/board libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
 
 ## 8. Security & trust model
 
