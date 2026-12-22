@@ -26,6 +26,11 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - [ ] Kanban / sprint board: work orders as cards — states, dependencies, assignment, PR status.
 - [ ] Orchestrator conversation surface: operator directives flow through the orchestrator agent (chain of command, ADR 0007); pause/kill remain direct.
+- [ ] Pipeline manager: system documents → phases/milestones/spikes/work orders; staged release on readiness gates (ADR 0008).
+- [ ] Capability profiles + strength-based routing in dispatch policies.
+- [ ] Clarification request flow: orchestrator ↔ operator Q&A; runs block safely; blockers surfaced inline.
+- [ ] Bird's-eye pipeline view: all in-flight work with blockers front and center.
+- [ ] Review/merge coordination + closeout: work items close only with acceptance criteria met and evidence attached.
 - [ ] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders.
 - [ ] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only).
 - [ ] Triggers: plan-approved dispatch, git-ref watch, timers.
@@ -34,7 +39,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] PR-gated landing enforcement + adversarial cross-model review gate (ADR 0006).
 - [ ] Dispatch log with policy provenance ("why this agent?").
 
-**Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → N work orders → parallel local runs on the board → PRs reviewed by dissimilar models → logged decisions; and a discovered bug becomes a rework work order via re-evaluation without manual triage.
+**Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → pipeline decomposes it → N work orders routed by strength → parallel local runs on the board → PRs reviewed by dissimilar models → items closed out with evidence; a discovered bug becomes a rework work order via re-evaluation without manual triage; and a blocked run shows its blocker (and clarification question) on the bird's-eye view until resolved.
 
 ## Phase 3 — The fleet (distributed agents)
 

@@ -9,7 +9,7 @@ Crosstrees is a Tauri v2 desktop application. Unlike the Unsloth Studio referenc
 ```
 ┌────────────────────────────────────────────────────────────┐
 │  Frontend (webview: React/Svelte/Leptos — TBD)             │
-│  Board · Orchestrator · Plans · Fleet · Spectate · Log     │
+│ Board·Orchestrator·Pipeline·Fleet·Spectate·Log·Plans       │
 └──────────────▲──────────────────────────┬──────────────────┘
                │ events (Tauri events)    │ commands (IPC)
 ┌──────────────┴──────────────────────────▼──────────────────┐
@@ -86,16 +86,17 @@ Agent executors sit beside this, not under it: a `ModelProvider` powers Crosstre
 Core state machines:
 
 - **Work order**: `draft → planned → approved → dispatched → running → review → done | failed | cancelled`
-- **Run**: `pending → assigned → starting → active → checkpoint | finished | failed → (retry|reassigned)`
+- **Run**: `pending → assigned → starting → active → checkpoint | blocked(clarification) | finished | failed → (retry|reassigned)`
 - **Plan**: `draft → in-review → approved → executing → completed | amended`
 
-Re-evaluation ties these together: at every phase/run completion, the orchestrator agent inspects outcomes and may emit `continue`, `redecompose` (split the work order further), `rework` (spawn rework work orders), or `amend` (propose a plan revision that re-enters `in-review`). Rework work orders inherit the plan binding, so traceability survives re-planning (ADR 0005).
+Re-evaluation ties these together: at every phase/run completion, the orchestrator agent inspects outcomes and may emit `continue`, `redecompose` (split the work order further), `rework` (spawn rework work orders), or `amend` (propose a plan revision that re-enters `in-review`). Rework work orders inherit the plan binding, so traceability survives re-planning (ADR 0005). Runs can also enter `blocked` waiting on an operator **clarification request**; the blocker — and the question itself — is surfaced on the bird's-eye view until answered (ADR 0008).
 
 Components:
 
 - **Scheduler** — consumes the ready-queue of work orders, applies dispatch policies, assigns runs to nodes via the fleet gateway.
-- **Policy engine** — declarative rules: capability matching, cost caps, "never send file X to cloud nodes", load balancing, affinity. Every assignment records the policy that fired (audit).
+- **Policy engine** — declarative rules: capability matching against worker **capability profiles** (advertised skills and demonstrated strengths), cost caps, "never send file X to cloud nodes", load balancing, affinity. Every assignment records the policy that fired (audit).
 - **Trigger bus** — watches events (git refs, plan approval, timers, webhooks) and emits work orders or run transitions.
+- **Pipeline manager** — decomposes approved system documents and plans into phases, milestones, spikes, and work orders; grooms the backlog; releases work orders to the scheduler when dependencies and readiness gates pass; coordinates review/merge gating and closeout (ADR 0008).
 - **Re-evaluation loop (orchestrator agent)** — a planning-focused agent, distinct from executors, that consumes run events, produced diffs, and verification results at phase boundaries and emits re-evaluation decisions (continue / redecompose / rework / amend). Every decision is logged with its evidence.
 - **Checkpoint broker** — pauses runs at policy-defined points and routes approval requests to the UI.
 - **Dispatch log** — append-only event log in the store; every scheduling decision, assignment, intervention, and result is recorded with provenance.
@@ -105,6 +106,12 @@ Components:
 Operator directives — new work, changes, reprioritization, redirects — enter through the **orchestrator agent**, never straight to a worker. The orchestrator turns directives into plan amendments, work orders, and dispatches, and answers back through the same channel (status, re-evaluation verdicts, approval requests). Workers are **observable but not directly commandable**: the operator can spectate any run's reasoning/thinking stream live, but steering happens only via the orchestrator.
 
 Supervisory controls are the exception: **pause and kill are direct operator powers** (safety levers that bypass the chain), while redirect/reassign requests route through the orchestrator so the plan and dispatch log stay truthful (ADR 0007).
+
+### 4.2 Work pipeline
+
+System documents (specs, requirements, vision docs) are decomposed by the orchestrator into **phases** and **milestones**; phases contain **spikes** (time-boxed exploration producing findings and decisions rather than merged code) and **work orders** (tasks). The pipeline manager grooms this hierarchy and releases work orders to the scheduler when dependencies and readiness gates pass — workers receive work at the appropriate time, not all at once.
+
+Review coordination, merge gating, and closeout are orchestrator-owned: a work order closes only when its acceptance criteria are met and evidence (diffs, test results, review verdict) is attached. Every stall produces a **blocker** — dependency wait, clarification request, failed check, or budget halt — surfaced on the bird's-eye view (ADR 0008).
 
 ## 5. Distributed agents (the fleet)
 

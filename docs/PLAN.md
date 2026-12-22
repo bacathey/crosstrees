@@ -35,10 +35,14 @@ A **plan** is a structured document: goals, task breakdown, dependencies, accept
 - **re-evaluated during execution** — when a phase completes and reality disagrees with the plan ("this slice needs further breakdown", "this bug requires rework"), the orchestrator agent re-assesses before more work is dispatched (§3.3, ADR 0005).
 
 ### 3.3 Automation & orchestration
-- **Dispatch policies**: rules that route work orders to eligible agents (by capability, cost, load, locality).
+The **orchestrator agent** owns the work pipeline end to end (ADR 0008):
+- **Pipeline management**: converts system documents (specs, requirements, vision docs) into phases, milestones, spikes, and tasks; grooms them and delivers work to workers at the appropriate time — when dependencies are satisfied and readiness gates pass.
+- **Capability-based routing**: dispatch policies route each work order to the worker best suited by capability profile and demonstrated strengths, constrained by cost, load, and locality.
 - **Triggers**: events (git push, issue labeled, plan approved, timer) that create or advance work.
 - **Checkpoints**: automated pause points requiring human review (e.g., before opening a PR, before destructive operations).
-- **Recovery**: retry, reassign, or escalate stuck runs.
+- **Review & closeout**: the orchestrator coordinates review assignment, merge gating, and closes out work items once acceptance criteria are met with evidence attached.
+- **Recovery**: retry, reassign, or escalate stuck runs; **blockers** are surfaced, not buried.
+- **Clarification requests**: when intent is ambiguous, the orchestrator asks the operator — clarification is a first-class UI event, and work blocks safely on it.
 - **Re-evaluation**: a dedicated orchestrator agent reviews outcomes at every phase completion. New information — a slice that needs further breakdown, a bug that demands rework — feeds plan amendments and re-dispatch instead of grinding on through a stale plan (ADR 0005).
 - **Reviewed landing**: all work happens in feature branches; merging requires a pull request, and the review policy prefers dissimilar models for adversarial review (ADR 0006).
 
@@ -67,11 +71,12 @@ Nodes register, advertise capabilities, accept work assignments, stream status, 
 ## 6. Key user surfaces
 
 1. **Kanban / sprint board** (home) — work orders as cards by state, dependency graph view, plan binding, PR status.
-2. **Orchestrator conversation** — the operator's directive channel: ask for status, issue directives, receive re-evaluation verdicts and approval requests. Directives never go straight to workers; they flow through the chain of command (ADR 0007).
-3. **Fleet view** — nodes (local, peers, cloud), their status, current load, capabilities, and cost burn.
-4. **Plan workspace** — authoring, diffing, approving plans; drafting with agent assistance.
-5. **Run console & spectate view** — per-run detail: live reasoning/thinking stream, tool calls, diffs produced, checkpoints. Pause/kill are immediate operator powers; redirect/reassign requests go through the orchestrator.
-6. **Dispatch log** — the "ship's log": an append-only audit of what was assigned, when, to whom, and why (policy provenance).
+2. **Orchestrator conversation** — the operator's directive channel: ask for status, issue directives, answer clarification requests, receive re-evaluation verdicts and approval requests. Directives never go straight to workers; they flow through the chain of command (ADR 0007).
+3. **Pipeline & bird's-eye view** — all in-flight work across phases, milestones, spikes, and tasks, with **blockers visible at a glance**; steering and clarification are primary functions here (ADR 0008).
+4. **Fleet view** — nodes (local, peers, cloud), their status, current load, capabilities, and cost burn.
+5. **Plan workspace** — authoring, diffing, approving plans; drafting with agent assistance.
+6. **Run console & spectate view** — per-run detail: live reasoning/thinking stream, tool calls, diffs produced, checkpoints. Pause/kill are immediate operator powers; redirect/reassign requests go through the orchestrator.
+7. **Dispatch log** — the "ship's log": an append-only audit of what was assigned, when, to whom, and why (policy provenance).
 
 ## 7. Success criteria (v1)
 

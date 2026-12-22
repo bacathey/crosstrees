@@ -32,6 +32,11 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Re-evaluation** — the orchestrator agent's review of fresh outcomes at a phase boundary; may spawn rework or a plan amendment.
 - **Rework work order** — a work order created by re-evaluation to fix or redo prior work; inherits the plan binding so traceability survives re-planning.
 - **Chain of command** — operator directives flow through the orchestrator agent and land as plans, work orders, or dispatches — never straight to a worker. Pause/kill remain direct safety levers (ADR 0007).
+- **Pipeline** — the orchestrator-maintained hierarchy: system documents → phases → milestones → spikes and work orders, groomed and released when dependencies and readiness gates pass (ADR 0008).
+- **Capability profile** — a worker's advertised skills and demonstrated strengths, used for strength-based routing.
+- **Blocker** — a surfaced condition preventing progress: dependency wait, clarification request, failed check, or budget halt. Blockers are visible on the bird's-eye view, never buried.
+- **Clarification request** — a question from the orchestrator to the operator; runs block safely on it until answered (ADR 0008).
+- **Closeout** — the terminal step of a work order: acceptance criteria met, evidence attached, PR merged, item closed.
 - **Dispatch policy** — a rule mapping work-order requirements to eligible nodes (capability, cost, locality, load).
 - **Trigger** — an event source (git ref, plan approval, timer, webhook) that creates or advances work.
 - **Dispatch log** — append-only audit of every scheduling decision with the policy that produced it.
@@ -40,6 +45,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 
 ## Mechanics
 
+- **Spike** — a time-boxed exploratory work order that produces findings and decisions rather than merged code (ADR 0008).
 - **Worktree** — a dedicated git worktree per run; agents never touch the operator's working tree.
 - **Feature branch policy** — every run commits to its own feature branch in a managed worktree; protected branches accept merges only via pull request (ADR 0006).
 - **Adversarial review** — PR review by a model dissimilar from the implementer's (different provider/family), run as its own budgeted run, to catch failure modes the authoring model is blind to (ADR 0006).

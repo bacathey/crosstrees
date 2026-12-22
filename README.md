@@ -20,7 +20,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 
 1. **Project management first.** Kanban and sprint boards of work orders are the home screen; the operator directs work through an orchestrator agent and spectates any worker's reasoning without breaking the chain of command.
 2. **Planning as a first-class artifact.** Plans are structured, versioned, reviewable documents that agents execute against and humans approve.
-3. **Automation & orchestration.** Triggers, policies, and schedulers dispatch work automatically; an orchestrator agent re-evaluates the plan at every phase completion; humans intervene at checkpoints.
+3. **Automation & orchestration.** An orchestrator agent runs the work pipeline — system documents decomposed into phases, milestones, spikes, and tasks — routes work by worker strengths, re-evaluates at every phase completion, and coordinates reviews, merges, and closeout. Humans steer, clarify, and unblock from a bird's-eye view.
 4. **Distributed agents, first class.** Local agents, other Crosstrees instances on your network, and cloud provider agents all register into one fleet with a uniform protocol.
 5. **Reviewed landing, always.** Every run works on a feature branch; nothing merges except through a pull request, reviewed adversarially by a dissimilar model.
 
