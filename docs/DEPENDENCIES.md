@@ -4,7 +4,7 @@ Status: Seed v0.1 · **Phase 0 gate artifact** (ROADMAP: this inventory must exi
 
 Purpose: record every tool, library, framework, host connection, and security prerequisite required to build and run Crosstrees, organized so the orchestrator and operator can review them at each phase gate. Items marked **TBD** are pending grilling-phase decisions (see PLAN.md §8) and must be resolved before the phase that needs them begins.
 
-Format note: markdown registry for v1; when skeleton CI exists, add a check that pinned versions here match `Cargo.toml`/lockfiles (grilling Q8 recommendation).
+Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** — markdown registry for v1; when skeleton CI exists, add a check that pinned versions here match `Cargo.toml`/lockfiles, dogfooding Crosstrees's own pipeline on that work.
 
 ## 1. Toolchain (all phases)
 
