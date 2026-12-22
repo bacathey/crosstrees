@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/crosstrees-shell",
+    "crates/crosstrees-core",
+    "crates/crosstrees-harness",
+    "crates/crosstrees-fleet",
+    "crates/crosstrees-protocol",
+    "crates/crosstrees-store",
+    "crates/crosstrees-node",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/bacathey/crosstrees"
+
+[workspace.dependencies]
