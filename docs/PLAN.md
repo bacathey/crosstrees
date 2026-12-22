@@ -103,7 +103,6 @@ Two non-negotiables govern this layer:
 ## 8. Open questions
 
 - [ ] Wire protocol for node↔orchestrator: JSON-RPC over WebSocket vs. gRPC. (Grilling Round 1, Q1 — also settles the ADR 0016 crypto mechanism.)
-- [ ] Frontend framework choice (React vs. Svelte vs. Leptos). (Grilling Round 1, Q2.)
 - [ ] Resource-requirement enforcement model: hard gate vs. advisory. (ADR 0010 open item; Grilling Q4.)
 - [ ] Multi-project concurrency default: single active project vs. parallel lanes. (ADR 0011 open item; Grilling Q5.)
 - [ ] Estimation methodology: effort-hours vs. story points. (ADR 0012 open item; Grilling Q6.)
@@ -111,4 +110,4 @@ Two non-negotiables govern this layer:
 - [ ] How much of an agent's context do we persist vs. tee out to external CLI agents we don't control?
 - [ ] Licensing (AGPL? MIT/Apache? — note the Unsloth reference codebase is AGPL-3.0; we must not link its code if we ship under a permissive license).
 
-Settled since v0.1: peer-node authentication is mandatory mutual authentication via pairing-established node identities (ADR 0016); local-first posture with operator-owned cloud accounts (ADR 0015); per-project operational data scoping (ADR 0011).
+Settled since v0.1: peer-node authentication is mandatory mutual authentication via pairing-established node identities (ADR 0016); local-first posture with operator-owned cloud accounts (ADR 0015); per-project operational data scoping (ADR 0011); frontend framework — React + TypeScript (ADR 0019).

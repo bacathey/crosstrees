@@ -12,7 +12,7 @@ Format note: markdown registry for v1; when skeleton CI exists, add a check that
 |---|---|---|---|
 | Rust (stable) | TBD at skeleton | All | Workspace toolchain; pin via `rust-toolchain.toml` |
 | Cargo workspace | — | All | Crates per ARCHITECTURE §2 |
-| Node.js + pnpm | TBD at skeleton | Frontend build | Required only if React/Svelte chosen (Q2); Leptos would drop this |
+| Node.js + pnpm | TBD at skeleton | Phase 0 | Confirmed: React frontend chosen (ADR 0019) |
 | Tauri CLI v2 | 2.x | Phase 0 | App scaffolding, bundling |
 | CI: GitHub Actions (assumed) | — | Phase 0 | Windows/macOS/Linux build matrix |
 | Test runner: `cargo nextest` + coverage (`cargo-llvm-cov` or `tarpaulin`) | TBD | Phase 0+ | Tests required for features (ADR 0017); coverage is a derived metric, not the gate |
@@ -33,8 +33,10 @@ Format note: markdown registry for v1; when skeleton CI exists, add a check that
 | mDNS discovery lib | LAN peer discovery | 3 | e.g. `mdns-sd`; candidate, verify at Phase 3 |
 | Git tooling | Worktree/branch management for runs | 1 | `git2` (libgit2) vs shelling out to `git`; decide at Phase 1 — shelling out is more honest for worktree semantics |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
-| Frontend framework | Board/diff/spectate/observability UI | 0 | **TBD (Q2):** React+TS (recommended) vs Svelte vs Leptos |
-| Charts lib (burn-down, etc.) | Delivery observability (ADR 0012) | 2 | Follows Q2 (visx/recharts if React; equivalent otherwise) |
+| React + TypeScript (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019) |
+| Frontend build tool (Vite recommended) | Webview bundling | 0 | TBD at skeleton; Tauri-standard choice |
+| Frontend test runner (Vitest + React Testing Library recommended) | Frontend tests | 0 | Tests required for features (ADR 0017) |
+| Charts lib (recharts or visx — recommend recharts for v1) | Delivery observability (ADR 0012) | 2 | Within React ecosystem (ADR 0019) |
 
 ## 3. Host connections (external dependencies at runtime)
 

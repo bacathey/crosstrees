@@ -6,7 +6,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - [x] Vision and plan documents (this folder).
 - [ ] **Grilling phase** (ADR 0009, in progress): design-tree interview rounds over the base architecture — technology, deployment demands, and operator assumptions questioned until the frontier is empty. Skeleton build-out starts only after the grilling concludes.
-- [ ] ADRs for: Tauri v2, Rust workspace split, SQLite store, wire protocol, frontend framework (wire protocol + frontend ratified by the grilling phase).
+- [ ] ADR for: wire protocol (frontend ratified — ADR 0019; Tauri/workspace/SQLite ratified — ADRs 0001–0003).
 - [ ] Cargo workspace skeleton: `crosstrees-shell`, `crosstrees-core`, `crosstrees-harness`, `crosstrees-fleet`, `crosstrees-protocol`, `crosstrees-store`, `crosstrees-node`.
 - [ ] Tauri v2 app boots with an empty shell UI; CI builds Windows/macOS/Linux.
 - [ ] CI boundary checks: crate dependency-direction lint enforcing the clean-architecture rule (ADR 0018).

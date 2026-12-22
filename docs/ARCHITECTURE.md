@@ -176,7 +176,7 @@ Event-sourcing lite: the audit log and run events are append-only; entity tables
 
 ## 7. Frontend
 
-TBD via ADR. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, transcript streams with virtualization, and **delivery-observability views** (burn-down, estimates-vs-actuals, risk, worker performance — ADR 0012). Leading candidates: React + TypeScript (ecosystem, diff/board libs), Svelte (smaller bundle), Leptos (all-Rust, slower ecosystem velocity for a v1).
+**React + TypeScript** (ADR 0019; companion tooling — build/test/chart libs — selected at skeleton, tracked in DEPENDENCIES.md). The webview is presentation only; all security-relevant logic lives in the Rust layers behind IPC. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, transcript streams with virtualization, and **delivery-observability views** (burn-down, estimates-vs-actuals, risk, worker performance — ADR 0012).
 
 ## 8. Security & trust model
 
