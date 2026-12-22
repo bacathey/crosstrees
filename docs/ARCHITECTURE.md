@@ -134,7 +134,7 @@ Review coordination, merge gating, and closeout are orchestrator-owned: a work o
 - Transport: WebSocket with JSON-RPC 2.0 (or gRPC — ADR pending).
 - Message classes: registration/hello, capability update, assignment, run-event stream (server→controller), control (pause/resume/kill), heartbeat, lease renewal.
 - **Leases**: assignments carry a lease TTL; an unresponsive node's run is reclaimed and re-dispatched.
-- Security: mTLS or token+noise-style encryption for peers; all traffic authenticated; no anonymous nodes.
+- Security (**mandatory, ADR 0016**): every peer/cloud channel is encrypted and mutually authenticated — no plaintext mode, no anonymous nodes. Pairing establishes revocable node identity keys; mechanism (Noise-style vs mutual TLS) settled with the wire-protocol decision.
 
 ### 5.4 Isolation, feature branches, and PR-gated landing
 

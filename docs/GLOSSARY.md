@@ -15,6 +15,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Cloud node** — an adapter that translates run assignments into a cloud provider's agent API.
 - **Capability** — an advertised node attribute (models available, tools enabled, GPU present, network locality, trust level).
 - **Pairing** — the authenticated handshake that admits a node to a fleet (code-based on LAN, token-based on WAN).
+- **Node identity** — the cryptographic keypair established at pairing; all fleet channels are encrypted and mutually authenticated against it, and it is revocable by unpairing (ADR 0016).
 - **Lease** — a time-bounded assignment; expired leases are reclaimed and re-dispatched.
 
 ## Work
