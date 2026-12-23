@@ -279,4 +279,60 @@ describe("RunConsole", () => {
       expect(screen.getByText(/--- a\/x\s*\+\+\+ b\/x/)).toBeTruthy(),
     );
   });
+
+  it("spectates an existing run by id without starting a new one", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      switch (cmd) {
+        case "run_events":
+          // First poll drains history; later polls return nothing more.
+          return (args.afterSeq as number) === 0
+            ? [
+                ev(1, "run_started", { goal: "peer goal", model: "peer-model" }),
+                ev(2, "content_delta", { text: "peer done" }),
+                ev(3, "run_finished", {
+                  outcome: { kind: "final_answer", content: "peer done" },
+                }),
+              ]
+            : [];
+        default:
+          return null;
+      }
+    });
+
+    render(<RunConsole />);
+    fireEvent.change(screen.getByTestId("spectate-run-id"), {
+      target: { value: "42" },
+    });
+    fireEvent.click(screen.getByTestId("spectate-go"));
+
+    await waitFor(() =>
+      expect(
+        invokeMock.mock.calls.some(
+          ([c, a]) => c === "run_events" && (a as { runId: number }).runId === 42,
+        ),
+      ).toBe(true),
+    );
+    // No new run was started.
+    expect(
+      invokeMock.mock.calls.some(([c]) => c === "start_run"),
+    ).toBe(false);
+    // The terminal event folds to the finished status and text.
+    await waitFor(() =>
+      expect(screen.getByTestId("status").textContent).toBe("finished"),
+    );
+    expect(screen.getByText("peer done")).toBeTruthy();
+  });
+
+  it("ignores non-numeric spectate input", async () => {
+    invokeMock.mockImplementation(async () => null);
+    render(<RunConsole />);
+    fireEvent.change(screen.getByTestId("spectate-run-id"), {
+      target: { value: "abc" },
+    });
+    fireEvent.click(screen.getByTestId("spectate-go"));
+    expect(screen.queryByTestId("status")).toBeNull();
+    expect(
+      invokeMock.mock.calls.some(([c]) => c === "run_events"),
+    ).toBe(false);
+  });
 });

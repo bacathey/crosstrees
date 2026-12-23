@@ -123,6 +123,7 @@ export default function RunConsole() {
   const [apiKey, setApiKey] = useState(() => loadRunSettings()?.apiKey ?? "");
   const [repoPath, setRepoPath] = useState(() => loadRunSettings()?.repoPath ?? "");
   const [runId, setRunId] = useState<number | null>(null);
+  const [spectateId, setSpectateId] = useState("");
   const [status, setStatus] = useState<RunStatus>("idle");
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<string | null>(null);
@@ -239,6 +240,20 @@ export default function RunConsole() {
     } catch (e) {
       setError(String(e));
     }
+  };
+
+  // Spectate any persisted run by id — including runs owned by a fleet
+  // peer (events are stored centrally) or a run started earlier in this
+  // session. The polling effect below streams live ones to completion.
+  const onSpectate = () => {
+    const id = Number(spectateId.trim());
+    if (!Number.isInteger(id) || id <= 0) return;
+    setRunId(id);
+    setEvents([]);
+    lastSeqRef.current = 0;
+    setDiff(null);
+    setError(null);
+    setStatus("running");
   };
 
   const onProbe = async () => {
@@ -396,6 +411,25 @@ export default function RunConsole() {
           Start run
         </button>
       </form>
+
+      <div className="row">
+        <input
+          data-testid="spectate-run-id"
+          value={spectateId}
+          onChange={(e) => setSpectateId(e.target.value)}
+          placeholder="Run # to spectate"
+          inputMode="numeric"
+          aria-label="Spectate run id"
+        />
+        <button
+          data-testid="spectate-go"
+          type="button"
+          onClick={onSpectate}
+          disabled={spectateId.trim() === ""}
+        >
+          Spectate run
+        </button>
+      </div>
 
       {runId !== null && (
         <div className="controls">
