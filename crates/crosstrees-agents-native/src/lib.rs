@@ -8,11 +8,13 @@
 pub mod agent_loop;
 pub mod control;
 pub mod events;
+pub mod orchestrator;
 pub mod tools;
 pub mod workspace;
 
 pub use agent_loop::{run_agent, AgentConfig, Budgets, RunSpec};
 pub use control::RunControl;
 pub use events::{AgentEvent, RunOutcome};
+pub use orchestrator::{Orchestrator, OrchestratorConfig};
 pub use tools::{default_tools, Tool, ToolContext, ToolError};
 pub use workspace::{RunWorkspace, WorkspaceError};

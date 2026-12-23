@@ -517,7 +517,9 @@ name = "crosstrees-agents-native"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "crosstrees-core",
  "crosstrees-harness",
+ "crosstrees-store",
  "futures",
  "serde",
  "serde_json",

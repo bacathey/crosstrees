@@ -125,6 +125,19 @@ impl Store {
         }))
     }
 
+    /// A run by id.
+    pub async fn run(&self, id: i64) -> Result<Option<Run>, StoreError> {
+        let row = sqlx::query("SELECT id, work_order_id, status FROM runs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| Run {
+            id: r.get("id"),
+            work_order_id: r.get("work_order_id"),
+            status: r.get("status"),
+        }))
+    }
+
     /// Create a pending run for a work order; marks the order `running`.
     pub async fn create_run(&self, work_order_id: i64) -> Result<Run, StoreError> {
         let mut tx = self.pool.begin().await?;

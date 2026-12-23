@@ -7,7 +7,9 @@ repository.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+crosstrees-core = { path = "../crosstrees-core" }
 crosstrees-harness = { path = "../crosstrees-harness" }
+crosstrees-store = { path = "../crosstrees-store" }
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
