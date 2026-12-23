@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+import RunConsole, { foldEvents } from "./RunConsole";
+import type { RunEvent } from "./api";
+
+function ev(seq: number, kind: string, payload: Record<string, unknown>): RunEvent {
+  return { id: seq, seq, kind, payload: JSON.stringify({ kind, ...payload }) };
+}
+
+describe("foldEvents", () => {
+  it("folds deltas, tool calls, and outcome", () => {
+    const { assistantText, reasoningText, lines, outcome } = foldEvents([
+      ev(1, "reasoning_delta", { text: "think " }),
+      ev(2, "reasoning_delta", { text: "hard" }),
+      ev(3, "content_delta", { text: "hello " }),
+      ev(4, "content_delta", { text: "world" }),
+      ev(5, "tool_call_requested", {
+        call_id: "c1",
+        name: "read_file",
+        arguments: { path: "a.txt" },
+      }),
+      ev(6, "tool_result", { call_id: "c1", name: "read_file", ok: true, output: "data" }),
+      ev(7, "run_finished", {
+        outcome: { kind: "final_answer", content: "done" },
+      }),
+    ]);
+    expect(assistantText).toBe("hello world");
+    expect(reasoningText).toBe("think hard");
+    expect(outcome).toBe("finished");
+    expect(lines.some((l) => l.text.includes("→ read_file"))).toBe(true);
+    expect(lines.some((l) => l.text.includes("← read_file: data"))).toBe(true);
+  });
+
+  it("maps non-final outcomes", () => {
+    expect(
+      foldEvents([ev(1, "run_finished", { outcome: { kind: "cancelled" } })]).outcome,
+    ).toBe("cancelled");
+    expect(
+      foldEvents([
+        ev(1, "run_finished", { outcome: { kind: "budget_exceeded", used: 10 } }),
+      ]).outcome,
+    ).toBe("failed");
+  });
+});
+
+describe("RunConsole", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("starts a run and polls events to completion", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      switch (cmd) {
+        case "start_run":
+          expect(args.goal).toBe("fix the bug");
+          return 7;
+        case "run_events":
+          return [
+            ev(1, "run_started", { goal: "fix the bug", model: "m" }),
+            ev(2, "content_delta", { text: "on it" }),
+            ev(3, "run_finished", {
+              outcome: { kind: "final_answer", content: "on it" },
+            }),
+          ];
+        default:
+          return null;
+      }
+    });
+
+    render(<RunConsole />);
+    fireEvent.change(screen.getByLabelText("Goal"), {
+      target: { value: "fix the bug" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "start_run")).toBe(true),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("status").textContent).toBe("finished"),
+    );
+    expect(screen.getByText("on it")).toBeTruthy();
+  });
+
+  it("pause and kill call the right commands", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "start_run") return 3;
+      if (cmd === "run_events") return [];
+      return null;
+    });
+
+    render(<RunConsole />);
+    fireEvent.change(screen.getByLabelText("Goal"), {
+      target: { value: "loop" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "pause_run")).toBe(true),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "resume_run")).toBe(true),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "cancel_run")).toBe(true),
+    );
+  });
+
+  it("shows the diff when requested", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "start_run") return 5;
+      if (cmd === "run_events") return [];
+      if (cmd === "run_diff") return "--- a/x\n+++ b/x";
+      return null;
+    });
+
+    render(<RunConsole />);
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "t" } });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Show diff" })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show diff" }));
+    await waitFor(() =>
+      expect(screen.getByText(/--- a\/x\s*\+\+\+ b\/x/)).toBeTruthy(),
+    );
+  });
+});

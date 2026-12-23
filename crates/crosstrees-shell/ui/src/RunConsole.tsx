@@ -1,0 +1,285 @@
+// Run console: start a run, watch the transcript live, pause/resume/kill,
+// and see the diff. Phase 1's spectate view (ROADMAP Phase 1).
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  cancelRun,
+  fetchDiff,
+  fetchEvents,
+  pauseRun,
+  resumeRun,
+  startRun,
+  type RunEvent,
+} from "./api";
+
+type RunStatus =
+  | "idle"
+  | "running"
+  | "paused"
+  | "finished"
+  | "failed"
+  | "cancelled";
+
+const TERMINAL: RunStatus[] = ["finished", "failed", "cancelled"];
+const POLL_MS = 600;
+
+interface TranscriptLine {
+  seq: number;
+  kind: string;
+  text: string;
+}
+
+/** Fold the event stream into display lines + accumulated text. */
+export function foldEvents(events: RunEvent[]): {
+  lines: TranscriptLine[];
+  assistantText: string;
+  reasoningText: string;
+  outcome: string | null;
+} {
+  const lines: TranscriptLine[] = [];
+  let assistantText = "";
+  let reasoningText = "";
+  let outcome: string | null = null;
+  for (const ev of events) {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(ev.payload);
+    } catch {
+      /* keep raw */
+    }
+    switch (ev.kind) {
+      case "content_delta":
+        assistantText += String(payload.text ?? "");
+        break;
+      case "reasoning_delta":
+        reasoningText += String(payload.text ?? "");
+        break;
+      case "tool_call_requested":
+        lines.push({
+          seq: ev.seq,
+          kind: "tool",
+          text: `→ ${String(payload.name ?? "?")} ${JSON.stringify(payload.arguments ?? {})}`,
+        });
+        break;
+      case "tool_result":
+        lines.push({
+          seq: ev.seq,
+          kind: payload.ok ? "ok" : "error",
+          text: `← ${String(payload.name ?? "?")}: ${String(payload.output ?? "")}`,
+        });
+        break;
+      case "turn_usage": {
+        const usage = payload.usage as
+          | { completion_tokens?: number; prompt_tokens?: number }
+          | undefined;
+        lines.push({
+          seq: ev.seq,
+          kind: "meta",
+          text: `tokens: turn ${String(usage?.completion_tokens ?? 0)} (total ${String(payload.total_tokens ?? 0)})`,
+        });
+        break;
+      }
+      case "run_finished": {
+        const o = payload.outcome as Record<string, unknown> | undefined;
+        const kind = String(o?.kind ?? "unknown");
+        outcome =
+          kind === "final_answer"
+            ? "finished"
+            : kind === "cancelled"
+              ? "cancelled"
+              : kind === "budget_exceeded"
+                ? "failed"
+                : kind === "max_iterations"
+                  ? "failed"
+                  : "failed";
+        lines.push({ seq: ev.seq, kind: "meta", text: `run ${outcome}` });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return { lines, assistantText, reasoningText, outcome };
+}
+
+export default function RunConsole() {
+  const [goal, setGoal] = useState("");
+  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
+  const [model, setModel] = useState("default");
+  const [repoPath, setRepoPath] = useState("");
+  const [runId, setRunId] = useState<number | null>(null);
+  const [status, setStatus] = useState<RunStatus>("idle");
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const [diff, setDiff] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const lastSeqRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const poll = useCallback(
+    async (id: number) => {
+      try {
+        const fresh = await fetchEvents(id, lastSeqRef.current);
+        if (fresh.length > 0) {
+          lastSeqRef.current = fresh[fresh.length - 1].seq;
+          setEvents((prev) => [...prev, ...fresh]);
+          const finished = fresh.find((e) => e.kind === "run_finished");
+          if (finished) {
+            stopPolling();
+            const { outcome } = foldEvents([finished]);
+            setStatus((outcome as RunStatus) ?? "finished");
+          }
+        }
+      } catch (e) {
+        setError(String(e));
+        stopPolling();
+      }
+    },
+    [stopPolling],
+  );
+
+  useEffect(() => {
+    if (runId === null || TERMINAL.includes(status)) return;
+    void poll(runId);
+    timerRef.current = setInterval(() => void poll(runId), POLL_MS);
+    return stopPolling;
+  }, [runId, status, poll, stopPolling]);
+
+  const onStart = async () => {
+    setError(null);
+    setDiff(null);
+    setEvents([]);
+    lastSeqRef.current = 0;
+    try {
+      const id = await startRun({
+        goal,
+        baseUrl,
+        model,
+        repoPath,
+        tokenBudget: null,
+      });
+      setRunId(id);
+      setStatus("running");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onPause = async () => {
+    if (runId === null) return;
+    await pauseRun(runId);
+    setStatus("paused");
+  };
+
+  const onResume = async () => {
+    if (runId === null) return;
+    await resumeRun(runId);
+    setStatus("running");
+  };
+
+  const onKill = async () => {
+    if (runId === null) return;
+    await cancelRun(runId);
+  };
+
+  const onDiff = async () => {
+    if (runId === null) return;
+    try {
+      setDiff(await fetchDiff(runId));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const { lines, assistantText, reasoningText } = foldEvents(events);
+  const active = runId !== null && !TERMINAL.includes(status);
+
+  return (
+    <section className="console">
+      <h2>Run console</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onStart();
+        }}
+      >
+        <label htmlFor="goal">Goal</label>
+        <textarea
+          id="goal"
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+          placeholder="What should the agent do?"
+        />
+        <label htmlFor="base-url">Provider endpoint</label>
+        <input
+          id="base-url"
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+        />
+        <label htmlFor="model">Model</label>
+        <input
+          id="model"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+        />
+        <label htmlFor="repo">Repository</label>
+        <input
+          id="repo"
+          value={repoPath}
+          onChange={(e) => setRepoPath(e.target.value)}
+          placeholder="/path/to/git/repo"
+        />
+        <button type="submit" disabled={!goal || runId !== null && !TERMINAL.includes(status)}>
+          Start run
+        </button>
+      </form>
+
+      {runId !== null && (
+        <div className="controls">
+          <span className="status" data-testid="status">
+            {status}
+          </span>
+          {status === "running" && (
+            <button onClick={() => void onPause()}>Pause</button>
+          )}
+          {status === "paused" && (
+            <button onClick={() => void onResume()}>Resume</button>
+          )}
+          {active && <button onClick={() => void onKill()}>Kill</button>}
+          <button onClick={() => void onDiff()}>Show diff</button>
+        </div>
+      )}
+
+      {error && <p className="error">{error}</p>}
+
+      {reasoningText && (
+        <details>
+          <summary>Reasoning</summary>
+          <pre className="reasoning">{reasoningText}</pre>
+        </details>
+      )}
+
+      {assistantText && <pre className="assistant">{assistantText}</pre>}
+
+      <ul className="transcript">
+        {lines.map((line) => (
+          <li key={line.seq} className={`line ${line.kind}`}>
+            {line.text}
+          </li>
+        ))}
+      </ul>
+
+      {diff !== null && (
+        <details open>
+          <summary>Diff</summary>
+          <pre className="diff">{diff || "(no changes)"}</pre>
+        </details>
+      )}
+    </section>
+  );
+}

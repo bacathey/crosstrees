@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => null),
+}));
+
 import App from "./App";
 
 describe("App", () => {
-  it("renders the empty-deck placeholder", () => {
+  it("renders the console", () => {
     render(<App />);
     expect(screen.getByRole("heading", { name: "Crosstrees" })).toBeTruthy();
-    expect(screen.getByText(/empty deck/i)).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: /run console/i }),
+    ).toBeTruthy();
   });
 });

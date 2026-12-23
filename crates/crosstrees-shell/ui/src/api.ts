@@ -1,0 +1,49 @@
+// Typed skin over the Tauri IPC commands exposed by crosstrees-shell.
+import { invoke } from "@tauri-apps/api/core";
+
+export interface RunEvent {
+  id: number;
+  seq: number;
+  kind: string;
+  payload: string; // JSON, tagged with "kind"
+}
+
+export interface StartRunArgs {
+  goal: string;
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+  repoPath: string;
+  tokenBudget?: number | null;
+}
+
+export function startRun(args: StartRunArgs): Promise<number> {
+  return invoke<number>("start_run", {
+    goal: args.goal,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+    repoPath: args.repoPath,
+    tokenBudget: args.tokenBudget ?? null,
+  });
+}
+
+export function pauseRun(runId: number): Promise<void> {
+  return invoke<void>("pause_run", { runId });
+}
+
+export function resumeRun(runId: number): Promise<void> {
+  return invoke<void>("resume_run", { runId });
+}
+
+export function cancelRun(runId: number): Promise<void> {
+  return invoke<void>("cancel_run", { runId });
+}
+
+export function fetchEvents(runId: number, afterSeq: number): Promise<RunEvent[]> {
+  return invoke<RunEvent[]>("run_events", { runId, afterSeq });
+}
+
+export function fetchDiff(runId: number): Promise<string> {
+  return invoke<string>("run_diff", { runId });
+}

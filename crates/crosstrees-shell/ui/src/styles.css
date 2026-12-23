@@ -27,3 +27,91 @@ h1 {
   color: #8b949e;
   font-size: 0.9rem;
 }
+.console {
+  width: min(720px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  text-align: left;
+}
+
+.console form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.console input,
+.console textarea {
+  background: #161b22;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+}
+
+.console textarea {
+  min-height: 4.5rem;
+  resize: vertical;
+}
+
+.console button {
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.45rem 0.9rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.console button:disabled {
+  background: #30363d;
+  cursor: default;
+}
+
+.controls {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.status {
+  font-family: monospace;
+  color: #8b949e;
+}
+
+.error {
+  color: #f85149;
+}
+
+.transcript {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-family: monospace;
+  font-size: 0.85rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.line.tool { color: #d2a8ff; }
+.line.ok { color: #3fb950; }
+.line.error { color: #f85149; }
+.line.meta { color: #8b949e; }
+
+.assistant,
+.reasoning,
+.diff {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.6rem;
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  max-height: 14rem;
+  overflow: auto;
+}
+
+.reasoning { color: #8b949e; }
