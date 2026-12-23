@@ -701,7 +701,11 @@ describe("ControlPlane", () => {
             endpoint: "ws://192.168.1.50:8711",
             status: "online",
             node_id: "ab".repeat(32),
-            capabilities: "{}",
+            capabilities: JSON.stringify({
+              models: ["qwen2.5-coder:7b"],
+              capabilities: ["refactor"],
+              locality: "same LAN",
+            }),
             last_heartbeat_at: "2026-12-23 10:00:00",
             created_at: "2026-12-22 09:00:00",
           },
@@ -736,6 +740,13 @@ describe("ControlPlane", () => {
       "active runs: 2",
     );
     expect(screen.getByTestId("fleet-status-4").textContent).toBe("paired");
+    // Advertised capabilities + locality render on the node row.
+    const caps = screen.getByTestId("fleet-caps-3").textContent;
+    expect(caps).toContain("qwen2.5-coder:7b");
+    expect(caps).toContain("refactor");
+    expect(caps).toContain("same LAN");
+    // An unadvertised node shows no capabilities span at all.
+    expect(screen.queryByTestId("fleet-caps-4")).toBeNull();
   });
 
   it("pairs a node from the fleet form", async () => {

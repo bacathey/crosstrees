@@ -192,6 +192,36 @@ function OrderDetails({
   );
 }
 
+// A peer's advertised capabilities, as persisted JSON. Unparseable or empty
+// advertises render as nothing — the row still shows status and load.
+interface NodeCaps {
+  capabilities: string[];
+  strengths: string[];
+  models: string[];
+  locality?: string | null;
+}
+
+function parseCapabilities(json: string): NodeCaps | null {
+  try {
+    const parsed = JSON.parse(json) as Partial<NodeCaps>;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const caps: NodeCaps = {
+      capabilities: parsed.capabilities ?? [],
+      strengths: parsed.strengths ?? [],
+      models: parsed.models ?? [],
+      locality: parsed.locality ?? null,
+    };
+    const empty =
+      caps.capabilities.length === 0 &&
+      caps.strengths.length === 0 &&
+      caps.models.length === 0 &&
+      (caps.locality === null || caps.locality === undefined || caps.locality === "");
+    return empty ? null : caps;
+  } catch {
+    return null;
+  }
+}
+
 // Kanban columns: lifecycle states grouped for a bird's-eye glance.
 const COLUMNS: { label: string; statuses: string[] }[] = [
   { label: "Draft", statuses: ["draft"] },
@@ -695,34 +725,48 @@ export default function ControlPlane() {
           <p>No paired nodes.</p>
         ) : (
           <ul className="fleet-list" data-testid="fleet-list">
-            {fleetNodes.map((n) => (
-              <li key={n.node.id} data-testid={`fleet-node-${n.node.id}`}>
-                <strong>{n.node.label}</strong>{" "}
-                <span
-                  className="badge"
-                  data-testid={`fleet-status-${n.node.id}`}
-                >
-                  {n.connected ? "online" : n.node.status}
-                </span>{" "}
-                {n.node.node_id !== null && (
-                  <code title={n.node.node_id}>
-                    {n.node.node_id.slice(0, 12)}…
-                  </code>
-                )}{" "}
-                <span data-testid={`fleet-active-${n.node.id}`}>
-                  active runs: {n.active_runs}
-                </span>{" "}
-                {n.node.node_id !== null && (
-                  <button
-                    onClick={() =>
-                      void onUnpairNode(n.node.node_id as string)
-                    }
+            {fleetNodes.map((n) => {
+              const caps = parseCapabilities(n.node.capabilities);
+              const capParts: string[] = [];
+              if (caps !== null) {
+                if (caps.models.length > 0) capParts.push(caps.models.join(", "));
+                if (caps.capabilities.length > 0) capParts.push(caps.capabilities.join(", "));
+                if (caps.locality) capParts.push(caps.locality);
+              }
+              return (
+                <li key={n.node.id} data-testid={`fleet-node-${n.node.id}`}>
+                  <strong>{n.node.label}</strong>{" "}
+                  <span
+                    className="badge"
+                    data-testid={`fleet-status-${n.node.id}`}
                   >
-                    Unpair
-                  </button>
-                )}
-              </li>
-            ))}
+                    {n.connected ? "online" : n.node.status}
+                  </span>{" "}
+                  {n.node.node_id !== null && (
+                    <code title={n.node.node_id}>
+                      {n.node.node_id.slice(0, 12)}…
+                    </code>
+                  )}{" "}
+                  <span data-testid={`fleet-active-${n.node.id}`}>
+                    active runs: {n.active_runs}
+                  </span>{" "}
+                  {capParts.length > 0 && (
+                    <span data-testid={`fleet-caps-${n.node.id}`}>
+                      ({capParts.join(" · ")})
+                    </span>
+                  )}{" "}
+                  {n.node.node_id !== null && (
+                    <button
+                      onClick={() =>
+                        void onUnpairNode(n.node.node_id as string)
+                      }
+                    >
+                      Unpair
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         <form

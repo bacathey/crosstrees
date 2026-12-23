@@ -29,11 +29,13 @@ fn main() -> ExitCode {
         identity_path,
         workspaces_dir,
         heartbeat_secs,
+        models,
+        locality,
     } = match parse_args(&args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("crosstrees-node: {message}");
-            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS]");
+            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] [--model ID]... [--locality HINT]");
             return ExitCode::FAILURE;
         }
     };
@@ -62,7 +64,11 @@ fn main() -> ExitCode {
         controller_url,
         node_name,
         identity,
-        capabilities: NodeCapabilities::default(),
+        capabilities: NodeCapabilities {
+            models,
+            locality,
+            ..NodeCapabilities::default()
+        },
         openai_base_url: base_url,
         openai_api_key: api_key,
         workspaces_dir,
@@ -85,6 +91,10 @@ struct Options {
     identity_path: PathBuf,
     workspaces_dir: PathBuf,
     heartbeat_secs: u64,
+    /// Models this node serves, advertised to the controller (repeatable).
+    models: Vec<String>,
+    /// Locality hint (e.g. "same LAN"), advertised as-is.
+    locality: Option<String>,
 }
 
 /// Minimal hand-rolled flag parser (the CLI surface is small and fixed).
@@ -96,6 +106,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut identity_path = None;
     let mut workspaces_dir = None;
     let mut heartbeat_secs = 5u64;
+    let mut models = Vec::new();
+    let mut locality = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -113,6 +125,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--api-key" => api_key = Some(value(flag)?),
             "--identity" => identity_path = Some(PathBuf::from(value(flag)?)),
             "--workspaces" => workspaces_dir = Some(PathBuf::from(value(flag)?)),
+            "--model" => models.push(value(flag)?),
+            "--locality" => locality = Some(value(flag)?),
             "--heartbeat" => {
                 heartbeat_secs = value(flag)?
                     .parse()
@@ -120,7 +134,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 return Err("--controller ws://HOST:PORT --name NAME --base-url URL \
-                     [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS]"
+                     [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] \
+                     [--model ID]... [--locality HINT]"
                     .to_string())
             }
             other => return Err(format!("unknown flag {other}")),
@@ -142,6 +157,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         workspaces_dir: workspaces_dir
             .unwrap_or_else(|| Path::new(&home).join(".crosstrees").join("node-workspaces")),
         heartbeat_secs: heartbeat_secs.max(1),
+        models,
+        locality,
     })
 }
 
