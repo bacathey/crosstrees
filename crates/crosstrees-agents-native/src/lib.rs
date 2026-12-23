@@ -5,10 +5,14 @@
 //! (ADR 0006); landing (push/PR) stays orchestrator-owned. Must not depend
 //! on Tauri (ADR 0018).
 
+pub mod agent_loop;
 pub mod control;
+pub mod events;
 pub mod tools;
 pub mod workspace;
 
+pub use agent_loop::{run_agent, AgentConfig, RunSpec};
 pub use control::RunControl;
+pub use events::{AgentEvent, RunOutcome};
 pub use tools::{default_tools, Tool, ToolContext, ToolError};
 pub use workspace::{RunWorkspace, WorkspaceError};
