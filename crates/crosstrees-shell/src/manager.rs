@@ -281,7 +281,7 @@ fn default_home() -> PathBuf {
         home
     } else {
         std::env::current_dir()
-            .map(|cwd| cwd.join(home))
+            .map(|cwd| cwd.join(&home))
             .unwrap_or(home)
     }
 }
