@@ -79,6 +79,8 @@ pub struct WorkerProfileRow {
     pub strengths: Vec<String>,
     /// Cost per million tokens; NULL: unmetered/local.
     pub cost_per_mtok: Option<f64>,
+    /// Resource supply (ADR 0010), raw JSON object: class → amount.
+    pub resources: String,
     /// Disabled workers are never picked.
     pub enabled: bool,
 }
@@ -453,13 +455,15 @@ impl Store {
 
     // ------------------------------------------------------- worker profiles
 
-    /// Insert or update (by name) a worker profile.
+    /// Insert or update (by name) a worker profile. `resources` is a JSON
+    /// object mapping resource class to supply amount (ADR 0010).
     pub async fn upsert_worker_profile(
         &self,
         name: &str,
         capabilities: &[String],
         strengths: &[String],
         cost_per_mtok: Option<f64>,
+        resources: &str,
         enabled: bool,
     ) -> Result<WorkerProfileRow, StoreError> {
         let caps = serde_json::to_string(capabilities)
@@ -467,23 +471,26 @@ impl Store {
         let strengths =
             serde_json::to_string(strengths).map_err(|e| StoreError::Serialize(e.to_string()))?;
         sqlx::query(
-            "INSERT INTO worker_profiles (name, capabilities, strengths, cost_per_mtok, enabled) \
-             VALUES (?, ?, ?, ?, ?) \
+            "INSERT INTO worker_profiles \
+               (name, capabilities, strengths, cost_per_mtok, resources, enabled) \
+             VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT (name) DO UPDATE SET \
                capabilities = excluded.capabilities, \
                strengths = excluded.strengths, \
                cost_per_mtok = excluded.cost_per_mtok, \
+               resources = excluded.resources, \
                enabled = excluded.enabled",
         )
         .bind(name)
         .bind(caps)
         .bind(strengths)
         .bind(cost_per_mtok)
+        .bind(resources)
         .bind(enabled as i64)
         .execute(&self.pool)
         .await?;
         let row = sqlx::query(
-            "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+            "SELECT id, name, capabilities, strengths, cost_per_mtok, resources, enabled \
              FROM worker_profiles WHERE name = ?",
         )
         .bind(name)
@@ -495,6 +502,7 @@ impl Store {
             capabilities: json_str_array(&row.get::<String, _>("capabilities")),
             strengths: json_str_array(&row.get::<String, _>("strengths")),
             cost_per_mtok: row.get("cost_per_mtok"),
+            resources: row.get("resources"),
             enabled: row.get::<i64, _>("enabled") != 0,
         })
     }
@@ -506,14 +514,14 @@ impl Store {
     ) -> Result<Vec<WorkerProfileRow>, StoreError> {
         let rows = if only_enabled {
             sqlx::query(
-                "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+                "SELECT id, name, capabilities, strengths, cost_per_mtok, resources, enabled \
                  FROM worker_profiles WHERE enabled = 1 ORDER BY name",
             )
             .fetch_all(&self.pool)
             .await?
         } else {
             sqlx::query(
-                "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+                "SELECT id, name, capabilities, strengths, cost_per_mtok, resources, enabled \
                  FROM worker_profiles ORDER BY name",
             )
             .fetch_all(&self.pool)
@@ -527,6 +535,7 @@ impl Store {
                 capabilities: json_str_array(&r.get::<String, _>("capabilities")),
                 strengths: json_str_array(&r.get::<String, _>("strengths")),
                 cost_per_mtok: r.get("cost_per_mtok"),
+                resources: r.get("resources"),
                 enabled: r.get::<i64, _>("enabled") != 0,
             })
             .collect())
@@ -981,21 +990,31 @@ mod tests {
                 &s(&["rust", "testing"]),
                 &s(&["rust"]),
                 Some(0.0),
+                r#"{"gpu": 1}"#,
                 true,
             )
             .await
             .unwrap();
         assert!(w.enabled);
         assert_eq!(w.capabilities, s(&["rust", "testing"]));
+        assert_eq!(w.resources, r#"{"gpu": 1}"#);
 
         // Upsert by name updates in place.
         let w2 = store
-            .upsert_worker_profile("qwen", &s(&["rust"]), &s(&["rust", "docs"]), None, false)
+            .upsert_worker_profile(
+                "qwen",
+                &s(&["rust"]),
+                &s(&["rust", "docs"]),
+                None,
+                "{}",
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(w.id, w2.id);
         assert!(!w2.enabled);
         assert_eq!(w2.cost_per_mtok, None);
+        assert_eq!(w2.resources, "{}");
 
         let all = store.list_workers(false).await.unwrap();
         let enabled = store.list_workers(true).await.unwrap();

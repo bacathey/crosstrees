@@ -74,6 +74,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     approve_plan: async () => null,
     dispatch_ready: async () => [],
     run_work_order: async () => 42,
+    override_resource_gate: async () => null,
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
@@ -157,6 +158,29 @@ describe("ControlPlane", () => {
     expect(
       invokeMock.mock.calls.some(([cmd]) => cmd === "run_work_order"),
     ).toBe(false);
+  });
+
+  it("overrides a resource-wait blocker", async () => {
+    defaultRoute({
+      blockers: async () => [
+        {
+          id: 21,
+          kind: "resource_wait",
+          work_order_id: 6,
+          run_id: null,
+          detail: "work order needs gpu×2",
+          resolved: false,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    expect(await screen.findByText("work order needs gpu×2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Override" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("override_resource_gate", {
+        workOrderId: 6,
+      }),
+    );
   });
 
   it("lists blockers and resolves them", async () => {

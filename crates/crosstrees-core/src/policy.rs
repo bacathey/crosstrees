@@ -20,8 +20,35 @@ pub struct WorkerProfile {
     pub strengths: Vec<String>,
     /// Cost per million tokens, when the worker is a metered model.
     pub cost_per_mtok: Option<f64>,
+    /// Resource supply (ADR 0010): class → amount this worker provides.
+    pub resources: Vec<(String, f64)>,
     /// Disabled workers are never picked.
     pub enabled: bool,
+}
+
+/// Parse a resource blob (ADR 0010): a JSON object mapping class to amount,
+/// e.g. `{"gpu": 1}`. Invalid or non-object input degrades to empty.
+pub fn parse_resource_map(blob: &str) -> Vec<(String, f64)> {
+    let v: serde_json::Value = match serde_json::from_str(blob) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    match v.as_object() {
+        Some(obj) => obj
+            .iter()
+            .filter_map(|(k, val)| val.as_f64().map(|n| (k.clone(), n)))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Does `supply` cover every requested `(class, amount)` pair?
+pub fn resources_satisfied(requested: &[(String, f64)], supply: &[(String, f64)]) -> bool {
+    requested.iter().all(|(class, amount)| {
+        supply
+            .iter()
+            .any(|(c, s)| c.eq_ignore_ascii_case(class) && *s >= *amount)
+    })
 }
 
 /// A work order sitting in the ready-queue.
@@ -35,6 +62,8 @@ pub struct ReadyOrder {
     pub required_capabilities: Vec<String>,
     /// Per-order cost cap, when the plan declares one.
     pub cost_cap_per_mtok: Option<f64>,
+    /// Resource requirements (ADR 0010): class → amount needed.
+    pub required_resources: Vec<(String, f64)>,
 }
 
 impl ReadyOrder {
@@ -55,11 +84,21 @@ impl ReadyOrder {
         let cost_cap_per_mtok = v
             .get("cost_cap_per_mtok")
             .and_then(serde_json::Value::as_f64);
+        let required_resources = v
+            .get("resources")
+            .and_then(serde_json::Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, val)| val.as_f64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default();
         ReadyOrder {
             id,
             title: title.to_string(),
             required_capabilities,
             cost_cap_per_mtok,
+            required_resources,
         }
     }
 }
@@ -150,6 +189,26 @@ pub fn decide(
                 );
                 return decision;
             }
+            // Resource-wait hard gate (ADR 0010): an order that declares
+            // resources is only assignable to a worker that supplies every
+            // requested class. Unsatisfiable → the caller surfaces a
+            // `resource_wait` blocker instead of a wasted run.
+            let capable = if order.required_resources.is_empty() {
+                capable
+            } else {
+                let with_resources: Vec<&&WorkerProfile> = capable
+                    .into_iter()
+                    .filter(|w| resources_satisfied(&order.required_resources, &w.resources))
+                    .collect();
+                if with_resources.is_empty() {
+                    decision.rationale = format!(
+                        "resource wait: no worker supplies {}",
+                        resource_list(&order.required_resources)
+                    );
+                    return decision;
+                }
+                with_resources
+            };
             // Cost ceiling (CostCap policy): hard filter.
             let within_cap: Vec<&&WorkerProfile> = capable
                 .into_iter()
@@ -220,6 +279,23 @@ pub fn decide(
     decision
 }
 
+fn resource_list(resources: &[(String, f64)]) -> String {
+    let items: Vec<String> = resources
+        .iter()
+        .map(|(c, n)| format!("{c}×{}", trim_num(*n)))
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// Compact display of a resource amount (1 stays "1", 0.5 stays "0.5").
+fn trim_num(n: f64) -> String {
+    if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
 fn fmt_cost(cost: f64) -> String {
     if cost == f64::MAX {
         "unmetered".into()
@@ -245,7 +321,20 @@ mod tests {
             capabilities: caps.iter().map(|s| s.to_string()).collect(),
             strengths: strengths.iter().map(|s| s.to_string()).collect(),
             cost_per_mtok: cost,
+            resources: Vec::new(),
             enabled: true,
+        }
+    }
+
+    fn worker_with_resources(
+        id: i64,
+        name: &str,
+        caps: &[&str],
+        resources: Vec<(String, f64)>,
+    ) -> WorkerProfile {
+        WorkerProfile {
+            resources,
+            ..worker(id, name, caps, &[], None)
         }
     }
 
@@ -255,7 +344,62 @@ mod tests {
             title: "t".into(),
             required_capabilities: caps.iter().map(|s| s.to_string()).collect(),
             cost_cap_per_mtok: cap,
+            required_resources: Vec::new(),
         }
+    }
+
+    #[test]
+    fn resource_wait_gate_refuses_unsatisfiable_orders() {
+        let mut o = order(&["rust"], None);
+        o.required_resources = vec![("gpu".into(), 1.0)];
+        let workers = [worker_with_resources(
+            1,
+            "cpu-only",
+            &["rust"],
+            vec![("gpu".into(), 0.5)],
+        )];
+        let d = decide(&o, &workers, DispatchPolicyKind::CapabilityMatch);
+        assert_eq!(d.worker, None);
+        assert!(d.rationale.contains("resource wait"), "{}", d.rationale);
+    }
+
+    #[test]
+    fn resource_gate_filters_to_supplying_workers() {
+        let mut o = order(&["rust"], None);
+        o.required_resources = vec![("gpu".into(), 1.0)];
+        let workers = [
+            worker_with_resources(1, "no-gpu", &["rust"], Vec::new()),
+            worker_with_resources(2, "gpu-box", &["rust"], vec![("gpu".into(), 2.0)]),
+        ];
+        let d = decide(&o, &workers, DispatchPolicyKind::CapabilityMatch);
+        let pick = d.worker.expect("resource-supplying worker picked");
+        assert_eq!(pick.name, "gpu-box");
+    }
+
+    #[test]
+    fn orders_without_resource_decls_are_ungated() {
+        let o = order(&["rust"], None);
+        let workers = [worker_with_resources(1, "w", &["rust"], Vec::new())];
+        let d = decide(&o, &workers, DispatchPolicyKind::CapabilityMatch);
+        assert!(d.worker.is_some());
+    }
+
+    #[test]
+    fn resource_blob_parsing_degrades_gracefully() {
+        assert!(parse_resource_map("not json").is_empty());
+        assert!(parse_resource_map("[1,2]").is_empty());
+        assert_eq!(
+            parse_resource_map(r#"{"gpu": 1}"#),
+            vec![("gpu".into(), 1.0)]
+        );
+        assert!(resources_satisfied(
+            &[("GPU".into(), 1.0)],
+            &[("gpu".into(), 2.0)]
+        ));
+        assert!(!resources_satisfied(
+            &[("gpu".into(), 3.0)],
+            &[("gpu".into(), 2.0)]
+        ));
     }
 
     #[test]

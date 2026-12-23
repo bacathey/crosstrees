@@ -10,7 +10,8 @@ pub mod states;
 
 pub use blockers::{Blocker, BlockerKind};
 pub use policy::{
-    decide, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerPick, WorkerProfile,
+    decide, parse_resource_map, resources_satisfied, DispatchDecision, DispatchPolicyKind,
+    ReadyOrder, WorkerPick, WorkerProfile,
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
 pub use states::{

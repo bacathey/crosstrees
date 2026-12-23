@@ -192,6 +192,15 @@ async fn resolve_blocker(manager: State<'_, RunManager>, id: i64) -> Result<(), 
     manager.resolve_blocker(id).await
 }
 
+/// Operator override of the resource-wait hard gate (ADR 0010).
+#[tauri::command]
+async fn override_resource_gate(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+) -> Result<(), String> {
+    manager.override_resource_gate(work_order_id).await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -271,6 +280,7 @@ pub fn run() {
             board,
             blockers,
             resolve_blocker,
+            override_resource_gate,
             plans,
             plan_body,
             approve_plan,

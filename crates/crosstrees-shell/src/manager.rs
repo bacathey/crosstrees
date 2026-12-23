@@ -429,6 +429,16 @@ impl RunManager {
             .await
             .map_err(fmt)?;
 
+        // Resource-wait hard gate (ADR 0010): a refused order with declared
+        // resources surfaces as a `resource_wait` blocker on the bird's-eye
+        // view instead of failing mid-run later.
+        if decision.worker.is_none()
+            && !matches!(policy, DispatchPolicyKind::ManualOnly)
+            && !ready_order.required_resources.is_empty()
+        {
+            self.raise_resource_wait_blocker(order).await?;
+        }
+
         if let Some(worker) = &decision.worker {
             let from = states::WorkOrderStatus::parse(&order.status).ok_or_else(|| {
                 format!(
@@ -457,6 +467,60 @@ impl RunManager {
                 .map_err(fmt)?;
         }
         Ok(Some(decision))
+    }
+
+    /// Surface a `resource_wait` blocker for an order the gate refused
+    /// (ADR 0010). Deduplicated: at most one open blocker per work order.
+    async fn raise_resource_wait_blocker(&self, order: &WorkOrderDetail) -> Result<(), String> {
+        let open = self.store.list_open_blockers().await.map_err(fmt)?;
+        let already = open
+            .iter()
+            .any(|b| b.kind == "resource_wait" && b.work_order_id == Some(order.id));
+        if already {
+            return Ok(());
+        }
+        let required = crosstrees_core::parse_resource_map(&order.resource_requirements);
+        let list: Vec<String> = required.iter().map(|(c, n)| format!("{c}×{n}")).collect();
+        self.store
+            .raise_blocker(
+                "resource_wait",
+                Some(order.id),
+                None,
+                &format!("work order needs {}", list.join(", ")),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Operator override of the resource-wait hard gate (ADR 0010): dispatch
+    /// an order the gate refused anyway. The override is logged with
+    /// provenance like every dispatch decision; the order becomes runnable
+    /// from the board.
+    pub async fn override_resource_gate(&self, work_order_id: i64) -> Result<(), String> {
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        states::transition(from, states::WorkOrderStatus::Dispatched)
+            .map_err(|e| format!("{e} — only gated (approved) orders override"))?;
+        self.store
+            .set_work_order_status(work_order_id, states::WorkOrderStatus::Dispatched.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "resource_gate_override",
+                &serde_json::json!({"work_order_id": work_order_id}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
     }
 
     // ---------------------------------------------------- control plane
@@ -802,6 +866,7 @@ fn worker_profile_from_row(w: WorkerProfileRow) -> WorkerProfile {
         capabilities: w.capabilities,
         strengths: w.strengths,
         cost_per_mtok: w.cost_per_mtok,
+        resources: crosstrees_core::parse_resource_map(&w.resources),
         enabled: w.enabled,
     }
 }
@@ -1227,7 +1292,14 @@ mod tests {
             .await
             .unwrap();
         store
-            .upsert_worker_profile("rusty", &caps(&["rust"]), &caps(&["rust"]), None, true)
+            .upsert_worker_profile(
+                "rusty",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                None,
+                "{}",
+                true,
+            )
             .await
             .unwrap();
 
@@ -1268,7 +1340,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .upsert_worker_profile("cheap", &caps(&["rust"]), &[], Some(5.0), true)
+            .upsert_worker_profile("cheap", &caps(&["rust"]), &[], Some(5.0), "{}", true)
             .await
             .unwrap();
         store
@@ -1277,6 +1349,7 @@ mod tests {
                 &caps(&["rust"]),
                 &caps(&["rust"]),
                 Some(1.0),
+                "{}",
                 true,
             )
             .await
@@ -1350,7 +1423,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .upsert_worker_profile("pricey", &caps(&["rust"]), &[], Some(5.0), true)
+            .upsert_worker_profile("pricey", &caps(&["rust"]), &[], Some(5.0), "{}", true)
             .await
             .unwrap();
         manager
@@ -1447,6 +1520,121 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn resource_gate_blocks_and_overrides() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "train the model",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"], "resources": {"gpu": 2}}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        // A capable worker without the GPU supply.
+        store
+            .upsert_worker_profile(
+                "cpu-only",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                None,
+                "{}",
+                true,
+            )
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        // Pass 1: the hard gate refuses; a resource_wait blocker surfaces.
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].worker, None);
+        assert!(decisions[0].rationale.contains("resource wait"));
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "approved", "gated order stays approved");
+        let blockers = manager.blockers().await.unwrap();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].kind, "resource_wait");
+        assert_eq!(blockers[0].work_order_id, Some(wo.id));
+
+        // Pass 2: the blocker is not duplicated.
+        manager.dispatch_ready().await.unwrap();
+        assert_eq!(manager.blockers().await.unwrap().len(), 1);
+
+        // Operator override (ADR 0010): dispatched anyway, with provenance.
+        manager.override_resource_gate(wo.id).await.unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "resource_gate_override" && e.actor == "operator"),
+            "override must be audited"
+        );
+
+        // A dispatched order can't be overridden again.
+        let err = manager.override_resource_gate(wo.id).await.unwrap_err();
+        assert!(err.contains("only gated"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn resource_gate_dispatches_to_supplying_worker() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "train the model",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"], "resources": {"gpu": 1}}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile(
+                "gpu-box",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                None,
+                r#"{"gpu": 2}"#,
+                true,
+            )
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions[0].worker.as_ref().unwrap().name, "gpu-box");
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+        assert!(manager.blockers().await.unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ import {
   fetchBoard,
   fetchOrchestratorSettings,
   fetchPlans,
+  overrideResourceGate,
   resolveBlocker,
   saveOrchestratorSettings,
   sendDirective,
@@ -82,6 +83,18 @@ export default function ControlPlane() {
   const onResolve = async (id: number) => {
     await resolveBlocker(id);
     await refresh();
+  };
+
+  // Operator override of a resource-wait gate (ADR 0010): dispatch the
+  // gated order anyway; the override is audited backend-side.
+  const onOverride = async (workOrderId: number) => {
+    setError(null);
+    try {
+      await overrideResourceGate(workOrderId);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const onApprove = async (id: number) => {
@@ -221,6 +234,11 @@ export default function ControlPlane() {
               <span className="badge">{b.kind}</span>{" "}
               {b.work_order_id !== null && <span>work order #{b.work_order_id}: </span>}
               {b.detail}{" "}
+              {b.kind === "resource_wait" && b.work_order_id !== null && (
+                <button onClick={() => void onOverride(b.work_order_id as number)}>
+                  Override
+                </button>
+              )}{" "}
               <button onClick={() => void onResolve(b.id)}>Resolve</button>
             </li>
           ))}

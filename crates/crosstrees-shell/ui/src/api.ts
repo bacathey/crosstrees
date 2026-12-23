@@ -141,6 +141,11 @@ export function resolveBlocker(id: number): Promise<void> {
   return invoke<void>("resolve_blocker", { id });
 }
 
+/** Operator override of the resource-wait hard gate (ADR 0010). */
+export function overrideResourceGate(workOrderId: number): Promise<void> {
+  return invoke<void>("override_resource_gate", { workOrderId });
+}
+
 export function fetchPlans(): Promise<PlanRow[]> {
   return invoke<PlanRow[]>("plans");
 }
