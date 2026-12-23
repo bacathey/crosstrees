@@ -79,6 +79,8 @@ pub trait ModelProvider: Send + Sync {
 }
 ```
 
+Implemented adapters (as of 2026-12-22): an **OpenAI-compatible** adapter (cloud OpenAI and local engines — Ollama `/v1`, llama.cpp server, LM Studio — by `base_url`) and a **native Anthropic Messages API** adapter. Provider kind is chosen per run; everything above the trait speaks only provider-agnostic `StreamEvent`s.
+
 Agent executors sit beside this, not under it: a `ModelProvider` powers Crosstrees-native agent loops; external CLI agents (Claude Code, Codex) are `AgentExecutor`s that may bring their own models.
 
 ## 4. Orchestrator

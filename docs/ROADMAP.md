@@ -19,7 +19,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 ## Phase 1 — Single-node harness (make one agent trustworthy)
 
-- [x] Provider abstraction + first adapters: `ModelProvider` trait + OpenAI-compatible streaming adapter (SSE) — covers cloud OpenAI **and** local engines (Ollama `/v1`, llama.cpp server, LM Studio) by `base_url`; one adapter, many endpoints. Anthropic-native adapter deferred (same role, different dialect).
+- [x] Provider abstraction + adapters: `ModelProvider` trait + two streaming adapters — an OpenAI-compatible one (covers cloud OpenAI **and** local engines: Ollama `/v1`, llama.cpp server, LM Studio, by `base_url`) and a **native Anthropic Messages API adapter** (added 2026-12-22: `x-api-key`/`anthropic-version` headers, system field, `tool_use`/`tool_result` blocks, `message_start`/`content_block_*`/`message_delta`/`message_stop` events). Provider kind is selected in the run console.
 - [x] Native agent loop (`crosstrees-agents-native`): goal → tool-calling loop → termination (final answer / cancel / budget / iteration cap); tool set: read/write files (sandboxed to the worktree), run commands (timeout + cancel), git (allowlist without push/worktree/clean); dedicated feature branch per run in a managed worktree (ADR 0006).
 - [x] Process supervision (`crosstrees-harness::supervise`): spawn, health watchdog (HTTP/TCP probes), bounded restart, clean shutdown — the Unsloth backend-watchdog pattern in Rust.
 - [x] Run console & spectate view in the UI: live transcript (content + reasoning deltas, tool calls/results, token accounting), pause/resume/kill via Tauri IPC over `RunControl`, diff panel (committed + dirty + untracked).
