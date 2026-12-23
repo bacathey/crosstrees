@@ -232,6 +232,24 @@ async fn estimate_work_order(
         .await
 }
 
+/// The operator's trigger settings (timer interval + watched repo).
+#[tauri::command]
+async fn get_trigger_settings(
+    manager: State<'_, RunManager>,
+) -> Result<manager::TriggerSettings, String> {
+    manager.trigger_settings().await
+}
+
+/// Save the operator's trigger settings.
+#[tauri::command]
+async fn set_trigger_settings(
+    manager: State<'_, RunManager>,
+    timer_secs: u64,
+    watch_repo: String,
+) -> Result<(), String> {
+    manager.set_trigger_settings(timer_secs, &watch_repo).await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -315,6 +333,8 @@ pub fn run() {
             answer_clarification,
             delivery_summary,
             estimate_work_order,
+            get_trigger_settings,
+            set_trigger_settings,
             plans,
             plan_body,
             approve_plan,
@@ -333,7 +353,15 @@ pub fn run() {
             }
             let store = tauri::async_runtime::block_on(crosstrees_store::Store::open(&store_path))
                 .map_err(|e| format!("store: {e}"))?;
-            app.manage(RunManager::new(store, config));
+            let manager = RunManager::new(store, config);
+            // The resident trigger bus (timers + git-ref watch): fires
+            // dispatch passes per the operator's trigger settings; it runs on
+            // its own store handle so it outlives any single request.
+            let trigger_store = manager.store().clone();
+            app.manage(manager);
+            tauri::async_runtime::spawn(async move {
+                manager::trigger_loop(trigger_store, manager::TRIGGER_TICK_SECS).await;
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

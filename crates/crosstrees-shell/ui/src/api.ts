@@ -184,6 +184,28 @@ export function fetchDelivery(): Promise<DeliverySummary> {
   return invoke<DeliverySummary>("delivery_summary");
 }
 
+/** The operator's trigger settings (timer + git-ref watch). */
+export interface TriggerSettings {
+  /** Timer interval in seconds; 0 = disabled. */
+  timer_secs: number;
+  /** Watched repository path; empty = watch disabled. */
+  watch_repo: string;
+}
+
+export function fetchTriggerSettings(): Promise<TriggerSettings> {
+  return invoke<TriggerSettings>("get_trigger_settings");
+}
+
+export function saveTriggerSettings(args: {
+  timerSecs: number;
+  watchRepo: string;
+}): Promise<void> {
+  return invoke<void>("set_trigger_settings", {
+    timerSecs: args.timerSecs,
+    watchRepo: args.watchRepo,
+  });
+}
+
 export function fetchPlans(): Promise<PlanRow[]> {
   return invoke<PlanRow[]>("plans");
 }

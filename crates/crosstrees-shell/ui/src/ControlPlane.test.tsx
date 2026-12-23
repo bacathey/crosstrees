@@ -100,6 +100,8 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     plans: async () => PLANS,
     delivery_summary: async () => DELIVERY_OK,
     get_orchestrator_settings: async () => null,
+    get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
+    set_trigger_settings: async () => null,
     resolve_blocker: async () => null,
     approve_plan: async () => null,
     dispatch_ready: async () => [],
@@ -170,6 +172,25 @@ describe("ControlPlane", () => {
     expect(effort.textContent).toContain("14.5h estimated");
     expect(effort.textContent).toContain("1 unestimated");
     expect(effort.textContent).toContain("2.3h actual run time");
+  });
+
+  it("saves trigger settings for the trigger bus", async () => {
+    render(<ControlPlane />);
+    await screen.findByTestId("board");
+    fireEvent.change(screen.getByLabelText("Timer interval seconds"), {
+      target: { value: "60" },
+    });
+    fireEvent.change(screen.getByLabelText("Watched repo"), {
+      target: { value: "/home/op/src/game" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save triggers" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_trigger_settings", {
+        timerSecs: 60,
+        watchRepo: "/home/op/src/game",
+      }),
+    );
+    expect(screen.getByRole("status").textContent).toContain("saved");
   });
 
   it("closes a work order that is in review", async () => {

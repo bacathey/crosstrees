@@ -10,6 +10,8 @@ import {
   fetchDelivery,
   fetchOrchestratorSettings,
   fetchPlans,
+  fetchTriggerSettings,
+  saveTriggerSettings,
   answerClarification,
   overrideResourceGate,
   resolveBlocker,
@@ -39,6 +41,10 @@ export default function ControlPlane() {
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Trigger bus settings (timer + git-ref watch).
+  const [timerSecs, setTimerSecs] = useState("0");
+  const [watchRepo, setWatchRepo] = useState("");
+  const [triggersMsg, setTriggersMsg] = useState<string | null>(null);
 
   // Orchestrator pane.
   const [provider, setProvider] = useState<ProviderKind>("openai");
@@ -84,6 +90,16 @@ export default function ControlPlane() {
         }
       } catch {
         /* settings pane stays at defaults */
+      }
+    })();
+    // Restore saved trigger settings, if any.
+    void (async () => {
+      try {
+        const t = await fetchTriggerSettings();
+        setTimerSecs(String(t.timer_secs));
+        setWatchRepo(t.watch_repo);
+      } catch {
+        /* trigger pane stays at defaults */
       }
     })();
   }, [refresh]);
@@ -206,6 +222,20 @@ export default function ControlPlane() {
     }
   };
 
+  const onSaveTriggers = async () => {
+    setTriggersMsg(null);
+    setError(null);
+    try {
+      await saveTriggerSettings({
+        timerSecs: Number(timerSecs) || 0,
+        watchRepo: watchRepo.trim(),
+      });
+      setTriggersMsg("saved");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   return (
     <section className="console control-plane">
       <h2>Control plane</h2>
@@ -220,6 +250,34 @@ export default function ControlPlane() {
         <button onClick={() => void refresh()}>Refresh</button>
         <button onClick={() => void onDispatch()}>Dispatch pass</button>
       </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onSaveTriggers();
+        }}
+        className="trigger-settings"
+      >
+        <label>
+          Timer (seconds, 0 = off)
+          <input
+            aria-label="Timer interval seconds"
+            value={timerSecs}
+            onChange={(e) => setTimerSecs(e.target.value)}
+          />
+        </label>
+        <label>
+          Watched repo (empty = off)
+          <input
+            aria-label="Watched repo"
+            value={watchRepo}
+            onChange={(e) => setWatchRepo(e.target.value)}
+            placeholder="/path/to/repo"
+          />
+        </label>
+        <button type="submit">Save triggers</button>
+        {triggersMsg !== null && <span role="status">{triggersMsg}</span>}
+      </form>
 
       <h3>Board</h3>
       <div className="board" data-testid="board">

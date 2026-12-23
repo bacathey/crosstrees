@@ -95,6 +95,12 @@ impl RunManager {
         }
     }
 
+    /// A handle to the manager's store, for background tasks (the trigger
+    /// bus runs on its own store clone so it outlives any single request).
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Start a run: create store records, a worktree, and the agent loop.
     /// Returns the run id.
     pub async fn start_run(&self, params: StartRunParams) -> Result<i64, String> {
@@ -350,16 +356,7 @@ impl RunManager {
     /// The operator's dispatch policy (settings key `dispatch_policy`);
     /// defaults to `manual_assign_only` until configured.
     pub async fn dispatch_policy(&self) -> Result<DispatchPolicyKind, String> {
-        match self
-            .store
-            .get_setting(DISPATCH_POLICY_KEY)
-            .await
-            .map_err(fmt)?
-        {
-            Some(s) => DispatchPolicyKind::parse(&s)
-                .ok_or_else(|| format!("unknown dispatch policy {s:?}")),
-            None => Ok(DispatchPolicyKind::ManualOnly),
-        }
+        current_dispatch_policy(&self.store).await
     }
 
     /// Set the operator's dispatch policy.
@@ -368,6 +365,29 @@ impl RunManager {
             .set_setting(DISPATCH_POLICY_KEY, kind.as_str())
             .await
             .map_err(fmt)
+    }
+
+    /// The operator's trigger settings (timer interval + watched repo).
+    pub async fn trigger_settings(&self) -> Result<TriggerSettings, String> {
+        trigger_config(&self.store).await
+    }
+
+    /// Save the operator's trigger settings: a 0 interval disables the timer,
+    /// an empty repo path disables the watch.
+    pub async fn set_trigger_settings(
+        &self,
+        timer_secs: u64,
+        watch_repo: &str,
+    ) -> Result<(), String> {
+        self.store
+            .set_setting(TRIGGER_TIMER_SECS_KEY, &timer_secs.to_string())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(TRIGGER_WATCH_REPO_KEY, watch_repo.trim())
+            .await
+            .map_err(fmt)?;
+        Ok(())
     }
 
     /// One dispatch pass: read the ready-queue for the active project, apply
@@ -379,118 +399,7 @@ impl RunManager {
     /// Actually launching the agent run for a dispatched order is the
     /// orchestrator's job (Phase 2 step 4); this pass is policy + log only.
     pub async fn dispatch_ready(&self) -> Result<Vec<DispatchDecision>, String> {
-        let project = match self.store.active_project().await.map_err(fmt)? {
-            Some(p) => p,
-            None => return Ok(Vec::new()),
-        };
-        let ready = self.store.ready_queue(project.id).await.map_err(fmt)?;
-        if ready.is_empty() {
-            return Ok(Vec::new());
-        }
-        let policy = self.dispatch_policy().await?;
-        let workers: Vec<WorkerProfile> = self
-            .store
-            .list_workers(true)
-            .await
-            .map_err(fmt)?
-            .into_iter()
-            .map(worker_profile_from_row)
-            .collect();
-
-        let mut decisions = Vec::new();
-        for order in &ready {
-            let decision = self
-                .dispatch_one(policy, order, &workers)
-                .await?
-                .ok_or_else(|| "dispatch vanished".to_string())?;
-            decisions.push(decision);
-        }
-        Ok(decisions)
-    }
-
-    /// Decide one ready order and persist its provenance (plus the
-    /// `approved → dispatched` transition when a worker was chosen).
-    async fn dispatch_one(
-        &self,
-        policy: DispatchPolicyKind,
-        order: &WorkOrderDetail,
-        workers: &[WorkerProfile],
-    ) -> Result<Option<DispatchDecision>, String> {
-        let ready_order =
-            ReadyOrder::from_requirements(order.id, &order.title, &order.resource_requirements);
-        let decision = decide(&ready_order, workers, policy);
-
-        self.store
-            .append_audit(
-                "scheduler",
-                "dispatch_decision",
-                &serde_json::to_value(&decision).unwrap_or_default(),
-            )
-            .await
-            .map_err(fmt)?;
-
-        // Resource-wait hard gate (ADR 0010): a refused order with declared
-        // resources surfaces as a `resource_wait` blocker on the bird's-eye
-        // view instead of failing mid-run later.
-        if decision.worker.is_none()
-            && !matches!(policy, DispatchPolicyKind::ManualOnly)
-            && !ready_order.required_resources.is_empty()
-        {
-            self.raise_resource_wait_blocker(order).await?;
-        }
-
-        if let Some(worker) = &decision.worker {
-            let from = states::WorkOrderStatus::parse(&order.status).ok_or_else(|| {
-                format!(
-                    "work order {} has unknown status {:?}",
-                    order.id, order.status
-                )
-            })?;
-            states::transition(from, states::WorkOrderStatus::Dispatched)
-                .map_err(|e| e.to_string())?;
-            self.store
-                .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
-                .await
-                .map_err(fmt)?;
-            self.store
-                .append_audit(
-                    "scheduler",
-                    "dispatched",
-                    &serde_json::json!({
-                        "work_order_id": order.id,
-                        "worker": worker,
-                        "policy": policy.as_str(),
-                        "rationale": decision.rationale,
-                    }),
-                )
-                .await
-                .map_err(fmt)?;
-        }
-        Ok(Some(decision))
-    }
-
-    /// Surface a `resource_wait` blocker for an order the gate refused
-    /// (ADR 0010). Deduplicated: at most one open blocker per work order.
-    async fn raise_resource_wait_blocker(&self, order: &WorkOrderDetail) -> Result<(), String> {
-        let open = self.store.list_open_blockers().await.map_err(fmt)?;
-        let already = open
-            .iter()
-            .any(|b| b.kind == "resource_wait" && b.work_order_id == Some(order.id));
-        if already {
-            return Ok(());
-        }
-        let required = crosstrees_core::parse_resource_map(&order.resource_requirements);
-        let list: Vec<String> = required.iter().map(|(c, n)| format!("{c}×{n}")).collect();
-        self.store
-            .raise_blocker(
-                "resource_wait",
-                Some(order.id),
-                None,
-                &format!("work order needs {}", list.join(", ")),
-            )
-            .await
-            .map_err(fmt)?;
-        Ok(())
+        dispatch_pass(&self.store).await
     }
 
     /// Operator override of the resource-wait hard gate (ADR 0010): dispatch
@@ -953,6 +862,292 @@ impl RunManager {
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch pass + trigger bus (ARCHITECTURE §6): store-level free functions,
+// shared by RunManager and the resident trigger loop so there is exactly one
+// dispatch implementation.
+// ---------------------------------------------------------------------------
+
+/// The operator's dispatch policy (settings key `dispatch_policy`);
+/// defaults to `manual_assign_only` until configured.
+async fn current_dispatch_policy(store: &Store) -> Result<DispatchPolicyKind, String> {
+    match store.get_setting(DISPATCH_POLICY_KEY).await.map_err(fmt)? {
+        Some(s) => {
+            DispatchPolicyKind::parse(&s).ok_or_else(|| format!("unknown dispatch policy {s:?}"))
+        }
+        None => Ok(DispatchPolicyKind::ManualOnly),
+    }
+}
+
+/// One dispatch pass: read the ready-queue for the active project, apply the
+/// current policy to each order, and append every decision to the audit log
+/// (dispatch provenance — "why this worker?"). When a policy picks a worker,
+/// the order transitions `approved → dispatched`, validated by the core state
+/// machine.
+pub async fn dispatch_pass(store: &Store) -> Result<Vec<DispatchDecision>, String> {
+    let project = match store.active_project().await.map_err(fmt)? {
+        Some(p) => p,
+        None => return Ok(Vec::new()),
+    };
+    let ready = store.ready_queue(project.id).await.map_err(fmt)?;
+    if ready.is_empty() {
+        return Ok(Vec::new());
+    }
+    let policy = current_dispatch_policy(store).await?;
+    let workers: Vec<WorkerProfile> = store
+        .list_workers(true)
+        .await
+        .map_err(fmt)?
+        .into_iter()
+        .map(worker_profile_from_row)
+        .collect();
+
+    let mut decisions = Vec::new();
+    for order in &ready {
+        let decision = dispatch_one(store, policy, order, &workers)
+            .await?
+            .ok_or_else(|| "dispatch vanished".to_string())?;
+        decisions.push(decision);
+    }
+    Ok(decisions)
+}
+
+/// Decide one ready order and persist its provenance (plus the
+/// `approved → dispatched` transition when a worker was chosen).
+async fn dispatch_one(
+    store: &Store,
+    policy: DispatchPolicyKind,
+    order: &WorkOrderDetail,
+    workers: &[WorkerProfile],
+) -> Result<Option<DispatchDecision>, String> {
+    let ready_order =
+        ReadyOrder::from_requirements(order.id, &order.title, &order.resource_requirements);
+    let decision = decide(&ready_order, workers, policy);
+
+    store
+        .append_audit(
+            "scheduler",
+            "dispatch_decision",
+            &serde_json::to_value(&decision).unwrap_or_default(),
+        )
+        .await
+        .map_err(fmt)?;
+
+    // Resource-wait hard gate (ADR 0010): a refused order with declared
+    // resources surfaces as a `resource_wait` blocker on the bird's-eye
+    // view instead of failing mid-run later.
+    if decision.worker.is_none()
+        && !matches!(policy, DispatchPolicyKind::ManualOnly)
+        && !ready_order.required_resources.is_empty()
+    {
+        raise_resource_wait_blocker(store, order).await?;
+    }
+
+    if let Some(worker) = &decision.worker {
+        let from = states::WorkOrderStatus::parse(&order.status).ok_or_else(|| {
+            format!(
+                "work order {} has unknown status {:?}",
+                order.id, order.status
+            )
+        })?;
+        states::transition(from, states::WorkOrderStatus::Dispatched).map_err(|e| e.to_string())?;
+        store
+            .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
+            .await
+            .map_err(fmt)?;
+        store
+            .append_audit(
+                "scheduler",
+                "dispatched",
+                &serde_json::json!({
+                    "work_order_id": order.id,
+                    "worker": worker,
+                    "policy": policy.as_str(),
+                    "rationale": decision.rationale,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+    }
+    Ok(Some(decision))
+}
+
+/// Surface a `resource_wait` blocker for an order the gate refused
+/// (ADR 0010). Deduplicated: at most one open blocker per work order.
+async fn raise_resource_wait_blocker(store: &Store, order: &WorkOrderDetail) -> Result<(), String> {
+    let open = store.list_open_blockers().await.map_err(fmt)?;
+    let already = open
+        .iter()
+        .any(|b| b.kind == "resource_wait" && b.work_order_id == Some(order.id));
+    if already {
+        return Ok(());
+    }
+    let required = crosstrees_core::parse_resource_map(&order.resource_requirements);
+    let list: Vec<String> = required.iter().map(|(c, n)| format!("{c}×{n}")).collect();
+    store
+        .raise_blocker(
+            "resource_wait",
+            Some(order.id),
+            None,
+            &format!("work order needs {}", list.join(", ")),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Trigger bus: timers + git-ref watch (ARCHITECTURE §6 — triggers create or
+// advance work). v1 fires dispatch passes; work-order creation from triggers
+// stays with the orchestrator.
+// ---------------------------------------------------------------------------
+
+/// Settings key: timer trigger interval in seconds; 0/absent = disabled.
+pub const TRIGGER_TIMER_SECS_KEY: &str = "trigger_timer_secs";
+/// Settings key: repository whose HEAD the watcher observes; empty = disabled.
+pub const TRIGGER_WATCH_REPO_KEY: &str = "trigger_watch_repo";
+/// Settings key (internal): the last observed HEAD of the watched repo.
+const TRIGGER_LAST_REF_KEY: &str = "trigger_last_ref";
+/// The resident trigger loop's polling cadence, in seconds.
+pub const TRIGGER_TICK_SECS: u64 = 5;
+
+/// The operator's trigger settings.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TriggerSettings {
+    /// Timer interval in seconds; 0 = timer disabled.
+    pub timer_secs: u64,
+    /// Watched repository path; empty = watch disabled.
+    pub watch_repo: String,
+}
+
+/// What one trigger tick did — observable, and every fired trigger is audited.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+pub struct TriggerTick {
+    /// Whether the timer fired a dispatch pass this tick.
+    pub timer_fired: bool,
+    /// `(old, new)` HEAD refs when the watched repo moved.
+    pub git_ref: Option<(String, String)>,
+    /// Dispatch decisions made across this tick's passes.
+    pub decisions: usize,
+}
+
+/// Read the trigger settings (absent/garbage values degrade to disabled).
+pub async fn trigger_config(store: &Store) -> Result<TriggerSettings, String> {
+    let timer_secs = store
+        .get_setting(TRIGGER_TIMER_SECS_KEY)
+        .await
+        .map_err(fmt)?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let watch_repo = store
+        .get_setting(TRIGGER_WATCH_REPO_KEY)
+        .await
+        .map_err(fmt)?
+        .unwrap_or_default();
+    Ok(TriggerSettings {
+        timer_secs,
+        watch_repo,
+    })
+}
+
+/// One trigger tick: fire the timer dispatch pass when due; check the watched
+/// repo's HEAD and dispatch on movement. Each fired trigger is audited with
+/// its provenance before the pass runs.
+pub async fn trigger_tick(store: &Store, timer_due: bool) -> Result<TriggerTick, String> {
+    let mut tick = TriggerTick::default();
+    if timer_due {
+        store
+            .append_audit("trigger", "trigger_timer", &serde_json::json!({}))
+            .await
+            .map_err(fmt)?;
+        tick.timer_fired = true;
+        tick.decisions += dispatch_pass(store).await?.len();
+    }
+    if let Some((old, new)) = watch_git_ref(store).await? {
+        let repo = store
+            .get_setting(TRIGGER_WATCH_REPO_KEY)
+            .await
+            .map_err(fmt)?
+            .unwrap_or_default();
+        store
+            .append_audit(
+                "trigger",
+                "trigger_git_ref",
+                &serde_json::json!({"repo": repo, "old": old, "new": new}),
+            )
+            .await
+            .map_err(fmt)?;
+        tick.git_ref = Some((old, new));
+        tick.decisions += dispatch_pass(store).await?.len();
+    }
+    Ok(tick)
+}
+
+/// If a repo is watched and its HEAD moved since the last observation, record
+/// the new ref and return `(old, new)`. The first observation only sets the
+/// baseline — a fresh watch does not fire on the repo's current state.
+async fn watch_git_ref(store: &Store) -> Result<Option<(String, String)>, String> {
+    let repo = store
+        .get_setting(TRIGGER_WATCH_REPO_KEY)
+        .await
+        .map_err(fmt)?
+        .filter(|s| !s.trim().is_empty());
+    let Some(repo) = repo else { return Ok(None) };
+    let out = tokio::process::Command::new("git")
+        .args(["-C", repo.trim(), "rev-parse", "HEAD"])
+        .output()
+        .await
+        .map_err(|e| format!("git watch: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git watch: rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let new = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let old = store.get_setting(TRIGGER_LAST_REF_KEY).await.map_err(fmt)?;
+    let Some(old) = old else {
+        // First observation: baseline only, no trigger.
+        store
+            .set_setting(TRIGGER_LAST_REF_KEY, &new)
+            .await
+            .map_err(fmt)?;
+        return Ok(None);
+    };
+    if old == new {
+        return Ok(None);
+    }
+    store
+        .set_setting(TRIGGER_LAST_REF_KEY, &new)
+        .await
+        .map_err(fmt)?;
+    Ok(Some((old, new)))
+}
+
+/// The resident trigger loop: ticks on a fixed cadence; the timer fires once
+/// its configured interval has elapsed since the last fire, and the watched
+/// repo's HEAD is checked every tick. Errors are tolerated — the bus must
+/// outlive bad ticks (a deleted watch repo must not kill the timer).
+pub async fn trigger_loop(store: Store, tick_secs: u64) {
+    let mut last_fire = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(tick_secs.max(1))).await;
+        let cfg = match trigger_config(&store).await {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let idle = cfg.timer_secs == 0 && cfg.watch_repo.trim().is_empty();
+        if idle {
+            continue;
+        }
+        let timer_due = cfg.timer_secs > 0 && last_fire.elapsed().as_secs() >= cfg.timer_secs;
+        if timer_due {
+            last_fire = std::time::Instant::now();
+        }
+        let _ = trigger_tick(&store, timer_due).await;
+    }
 }
 
 /// The agent goal for a work order: title, body, and acceptance criteria.
@@ -1909,6 +2104,131 @@ mod tests {
         assert_eq!(s.estimated_open_hours, 3.0);
         assert_eq!(s.unestimated_open_orders, 1);
         assert!(s.actual_run_hours >= 0.0);
+    }
+
+    #[tokio::test]
+    async fn trigger_timer_tick_dispatches_and_audits() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "rust work",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile("rusty", &caps(&["rust"]), &[], None, "{}", true)
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        // A due timer fires: audited, then a dispatch pass runs.
+        let tick = trigger_tick(&store, true).await.unwrap();
+        assert!(tick.timer_fired);
+        assert_eq!(tick.git_ref, None);
+        assert_eq!(tick.decisions, 1);
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "trigger_timer"));
+
+        // A tick with no timer due is inert.
+        let tick = trigger_tick(&store, false).await.unwrap();
+        assert!(!tick.timer_fired);
+        assert_eq!(tick.decisions, 0);
+    }
+
+    #[tokio::test]
+    async fn trigger_git_ref_watch_fires_once_on_movement() {
+        let (store, manager) = bare_manager().await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        manager
+            .set_trigger_settings(0, repo.to_str().unwrap())
+            .await
+            .unwrap();
+
+        let cfg = manager.trigger_settings().await.unwrap();
+        assert_eq!(cfg.timer_secs, 0);
+        assert!(!cfg.watch_repo.is_empty());
+
+        // An approved order waits in the ready-queue for the watch to fire on.
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "triggered work",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile("rusty", &caps(&["rust"]), &[], None, "{}", true)
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        // First observation: baseline only — a fresh watch does not fire.
+        let tick = trigger_tick(&store, false).await.unwrap();
+        assert_eq!(tick.git_ref, None);
+        // No movement: inert.
+        let tick = trigger_tick(&store, false).await.unwrap();
+        assert_eq!(tick.git_ref, None);
+
+        // HEAD moves: the watcher fires with old → new provenance + a pass.
+        tokio::fs::write(repo.join("README.md"), "# moved\n")
+            .await
+            .unwrap();
+        for args in [vec!["add", "-A"], vec!["commit", "-m", "move"]] {
+            tokio::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .output()
+                .await
+                .unwrap();
+        }
+        let tick = trigger_tick(&store, false).await.unwrap();
+        let (old, new) = tick.git_ref.expect("ref movement fires");
+        assert_ne!(old, new);
+        assert_eq!(tick.decisions, 1);
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+        let audit = store.list_audit(20).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "trigger_git_ref")
+            .expect("movement audited");
+        assert!(entry.payload.contains(&old) && entry.payload.contains(&new));
+
+        // Re-anchored after firing: quiet again until the next movement.
+        let tick = trigger_tick(&store, false).await.unwrap();
+        assert_eq!(tick.git_ref, None);
     }
 
     #[tokio::test]
