@@ -13,8 +13,8 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use crosstrees_harness::{
-    CompletionRequest, HarnessError, Message, ModelProvider, RunBudget, StreamEvent, ToolCall,
-    ToolSpec, Usage,
+    CompletionRequest, HarnessError, Message, ModelProvider, ProviderBudget, RunBudget,
+    StreamEvent, ToolCall, ToolSpec, Usage,
 };
 
 use crate::control::RunControl;
@@ -53,6 +53,25 @@ work with the tools (read files, run commands, check git status). When the goal 
 is complete, reply with a concise summary and stop calling tools. Never attempt \
 to push or touch branches outside this worktree.";
 
+/// Budgets charged against a run (ADR 0014 — both are code-enforced).
+#[derive(Debug)]
+pub struct Budgets {
+    /// Per-run cap; always present (use `None` cap for unlimited).
+    pub run: RunBudget,
+    /// Shared per-provider cap across runs; `None` disables the level.
+    pub provider: Option<Arc<ProviderBudget>>,
+}
+
+impl Budgets {
+    /// A budgets bundle with only a run budget.
+    pub fn run_only(run: RunBudget) -> Self {
+        Self {
+            run,
+            provider: None,
+        }
+    }
+}
+
 /// Everything the loop needs for one run.
 pub struct RunSpec {
     /// The goal, as the user stated it.
@@ -77,7 +96,7 @@ pub async fn run_agent(
     workspace: PathBuf,
     spec: RunSpec,
     control: RunControl,
-    budget: RunBudget,
+    budgets: Budgets,
     events: mpsc::UnboundedSender<AgentEvent>,
 ) -> RunOutcome {
     let emit = |ev: AgentEvent| {
@@ -132,17 +151,26 @@ pub async fn run_agent(
         };
 
         if turn.usage.total() > 0 {
-            match budget.record(turn.usage) {
+            // Charge the run level first, then the shared provider level;
+            // either cap stopping the run (ADR 0014).
+            let charged = budgets
+                .run
+                .record(turn.usage)
+                .and_then(|()| match &budgets.provider {
+                    Some(pb) => pb.record(turn.usage),
+                    None => Ok(()),
+                });
+            match charged {
                 Ok(()) => emit(AgentEvent::TurnUsage {
                     iteration,
                     usage: turn.usage,
-                    total_tokens: budget.used(),
+                    total_tokens: budgets.run.used(),
                 }),
                 Err(HarnessError::Budget(_)) => {
                     return finish(
                         &emit,
                         RunOutcome::BudgetExceeded {
-                            used: budget.used(),
+                            used: budgets.run.used(),
                         },
                     )
                 }
@@ -413,7 +441,7 @@ mod tests {
         tools: Vec<Arc<dyn Tool>>,
         spec: RunSpec,
         control: RunControl,
-        budget: RunBudget,
+        budgets: Budgets,
     ) -> (RunOutcome, Vec<AgentEvent>) {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -424,7 +452,7 @@ mod tests {
             dir.path().to_path_buf(),
             spec,
             control,
-            budget,
+            budgets,
             tx,
         )
         .await;
@@ -472,7 +500,7 @@ mod tests {
             default_tools(),
             spec("write and read a.txt", 5),
             RunControl::new(),
-            RunBudget::new(None),
+            Budgets::run_only(RunBudget::new(None)),
         )
         .await;
 
@@ -512,7 +540,7 @@ mod tests {
             default_tools(),
             spec("anything", 5),
             RunControl::new(),
-            RunBudget::new(Some(50)),
+            Budgets::run_only(RunBudget::new(Some(50))),
         )
         .await;
         assert!(
@@ -523,6 +551,31 @@ mod tests {
             events.last(),
             Some(AgentEvent::RunFinished { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn provider_budget_stops_run_even_when_run_budget_unlimited() {
+        let provider = Arc::new(ScriptedProvider::new(vec![vec![
+            usage_event(60, 20),
+            delta("work"),
+            Ok(StreamEvent::Done),
+        ]]));
+        let budgets = Budgets {
+            run: RunBudget::new(None),
+            provider: Some(Arc::new(ProviderBudget::new(Some(50)))),
+        };
+        let (outcome, _) = run(
+            provider,
+            default_tools(),
+            spec("anything", 5),
+            RunControl::new(),
+            budgets,
+        )
+        .await;
+        assert!(
+            matches!(outcome, RunOutcome::BudgetExceeded { used } if used == 80),
+            "{outcome:?}"
+        );
     }
 
     /// A tool that cancels the run mid-flight: subsequent tool calls must
@@ -584,7 +637,7 @@ mod tests {
             vec![tool],
             spec("stop me", 5),
             control,
-            RunBudget::new(None),
+            Budgets::run_only(RunBudget::new(None)),
         )
         .await;
         assert!(matches!(outcome, RunOutcome::Cancelled), "{outcome:?}");
@@ -630,7 +683,7 @@ mod tests {
             default_tools(),
             spec("loop forever", 3),
             RunControl::new(),
-            RunBudget::new(None),
+            Budgets::run_only(RunBudget::new(None)),
         )
         .await;
         assert!(
@@ -652,7 +705,7 @@ mod tests {
             default_tools(),
             spec("trigger error", 5),
             RunControl::new(),
-            RunBudget::new(None),
+            Budgets::run_only(RunBudget::new(None)),
         )
         .await;
         assert!(
@@ -681,7 +734,7 @@ mod tests {
                     dir.path().to_path_buf(),
                     spec("paused run", 5),
                     control,
-                    RunBudget::new(None),
+                    Budgets::run_only(RunBudget::new(None)),
                     tx,
                 )
                 .await

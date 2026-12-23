@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crosstrees_agents_native::{
-    default_tools, run_agent, AgentConfig, AgentEvent, RunControl, RunOutcome, RunSpec,
+    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunOutcome, RunSpec,
     RunWorkspace,
 };
-use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider, RunBudget};
+use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider, ProviderBudget, RunBudget};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -36,6 +36,9 @@ pub struct StartRunParams {
 pub struct ManagerConfig {
     /// Where run worktrees are created.
     pub worktrees_dir: PathBuf,
+    /// Shared per-provider token cap across runs on the same endpoint
+    /// (ADR 0014); `None` = unlimited.
+    pub provider_budget_cap: Option<u64>,
 }
 
 /// What a live run needs to stay controllable.
@@ -49,6 +52,7 @@ pub struct RunManager {
     store: Store,
     config: ManagerConfig,
     runs: Mutex<HashMap<i64, LiveRun>>,
+    provider_budgets: Mutex<HashMap<String, Arc<ProviderBudget>>>,
 }
 
 impl RunManager {
@@ -58,6 +62,7 @@ impl RunManager {
             store,
             config,
             runs: Mutex::new(HashMap::new()),
+            provider_budgets: Mutex::new(HashMap::new()),
         }
     }
 
@@ -101,6 +106,18 @@ impl RunManager {
             api_key: params.api_key.clone(),
         }));
         let budget = RunBudget::new(params.token_budget);
+        let provider_key = format!("{}|{}", params.base_url, params.model);
+        let provider_budget = {
+            let mut table = self.provider_budgets.lock().await;
+            table
+                .entry(provider_key)
+                .or_insert_with(|| Arc::new(ProviderBudget::new(self.config.provider_budget_cap)))
+                .clone()
+        };
+        let budgets = Budgets {
+            run: budget,
+            provider: Some(provider_budget),
+        };
         let control = RunControl::new();
 
         self.runs.lock().await.insert(
@@ -152,7 +169,7 @@ impl RunManager {
                 workspace_path,
                 spec,
                 control,
-                budget,
+                budgets,
                 tx,
             )
             .await;
@@ -222,6 +239,10 @@ pub fn default_config() -> ManagerConfig {
         .unwrap_or_else(|_| PathBuf::from(".crosstrees"));
     ManagerConfig {
         worktrees_dir: home.join("worktrees"),
+        // Provider cap configurable later via settings; unlimited for now.
+        provider_budget_cap: std::env::var("CROSSTREES_PROVIDER_TOKEN_CAP")
+            .ok()
+            .and_then(|v| v.parse().ok()),
     }
 }
 
@@ -320,6 +341,7 @@ mod tests {
             store.clone(),
             ManagerConfig {
                 worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
             },
         );
 
@@ -371,6 +393,7 @@ mod tests {
             store.clone(),
             ManagerConfig {
                 worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
             },
         );
 

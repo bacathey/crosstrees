@@ -11,7 +11,7 @@ pub mod events;
 pub mod tools;
 pub mod workspace;
 
-pub use agent_loop::{run_agent, AgentConfig, RunSpec};
+pub use agent_loop::{run_agent, AgentConfig, Budgets, RunSpec};
 pub use control::RunControl;
 pub use events::{AgentEvent, RunOutcome};
 pub use tools::{default_tools, Tool, ToolContext, ToolError};
