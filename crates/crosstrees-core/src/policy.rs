@@ -73,6 +73,39 @@ pub fn validate_estimate(hours: f64, confidence: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The model family of a model identifier (ADR 0006 diversity heuristic):
+/// the leading alphabetic run, lowercased. `qwen2.5-coder:7b` → `qwen`,
+/// `gpt-4o` → `gpt`, `claude-sonnet-4-5` → `claude`, `LLaMA3.2` → `llama`.
+/// Identifiers with no letters collapse to the whole trimmed string.
+pub fn model_family(model: &str) -> String {
+    let trimmed = model.trim();
+    let letters: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    if letters.is_empty() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        letters.to_ascii_lowercase()
+    }
+}
+
+/// Whether a reviewer model is *dissimilar* to the implementer's (ADR 0006):
+/// different provider dialect, or a different model family. Same-model
+/// self-review is weak by design — this is a heuristic for independence, not
+/// a proof; small setups may relax it via explicit operator setting.
+pub fn models_are_dissimilar(
+    implementer_provider: &str,
+    implementer_model: &str,
+    reviewer_provider: &str,
+    reviewer_model: &str,
+) -> bool {
+    if !implementer_provider.eq_ignore_ascii_case(reviewer_provider) {
+        return true;
+    }
+    model_family(implementer_model) != model_family(reviewer_model)
+}
+
 /// A work order sitting in the ready-queue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadyOrder {
@@ -536,6 +569,45 @@ mod tests {
         assert!(validate_estimate(4.0, "sure").is_err());
         assert!(validate_estimate(4.0, "").is_err());
         assert!(validate_estimate(4.0, "Medium").is_err());
+    }
+
+    #[test]
+    fn model_families_and_dissimilarity() {
+        assert_eq!(model_family("qwen2.5-coder:7b"), "qwen");
+        assert_eq!(model_family("gpt-4o"), "gpt");
+        assert_eq!(model_family("claude-sonnet-4-5"), "claude");
+        assert_eq!(model_family("  LLaMA3.2  "), "llama");
+        assert_eq!(model_family("7b"), "7b"); // no letters: whole string
+
+        // Different provider dialects are dissimilar regardless of model.
+        assert!(models_are_dissimilar(
+            "openai-compat",
+            "qwen2.5-coder:7b",
+            "anthropic",
+            "claude-x"
+        ));
+        // Same provider, different families: dissimilar.
+        assert!(models_are_dissimilar(
+            "openai-compat",
+            "qwen2.5-coder:7b",
+            "openai-compat",
+            "llama3.2"
+        ));
+        // Same provider, same family: similar — even across sizes/versions.
+        assert!(!models_are_dissimilar(
+            "openai-compat",
+            "qwen2.5-coder:7b",
+            "openai-compat",
+            "qwen2.5-coder:32b"
+        ));
+        // Unrecorded implementer (empty strings): a real reviewer is dissimilar.
+        assert!(models_are_dissimilar("", "", "openai-compat", "qwen2.5"));
+        assert!(!models_are_dissimilar(
+            "openai-compat",
+            "gpt-4o",
+            "openai-compat",
+            "gpt-4o"
+        ));
     }
 
     #[test]

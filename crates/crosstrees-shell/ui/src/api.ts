@@ -277,3 +277,29 @@ export function runWorkOrder(args: {
     tokenBudget: args.tokenBudget ?? null,
   });
 }
+
+/**
+ * Launch an adversarial review run for a work order in review (ADR 0006).
+ * The reviewer must be dissimilar from the implementer unless
+ * `allowSameModel` explicitly permits self-review for small setups.
+ */
+export function reviewWorkOrder(args: {
+  workOrderId: number;
+  provider?: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+  repoPath: string;
+  allowSameModel: boolean;
+}): Promise<number> {
+  return invoke<number>("launch_review_run", {
+    workOrderId: args.workOrderId,
+    provider: args.provider ?? "openai",
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+    repoPath: args.repoPath,
+    tokenBudget: null,
+    allowSameModel: args.allowSameModel,
+  });
+}

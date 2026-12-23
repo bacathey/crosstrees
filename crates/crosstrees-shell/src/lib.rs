@@ -75,6 +75,43 @@ async fn run_work_order(
         .await
 }
 
+/// Launch an adversarial review run for a work order in `review`
+/// (ADR 0006). The reviewer must be dissimilar from the implementer unless
+/// `allow_same_model` explicitly permits self-review for small setups.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn launch_review_run(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    repo_path: String,
+    token_budget: Option<u64>,
+    allow_same_model: bool,
+) -> Result<i64, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
+    manager
+        .launch_review_run(
+            work_order_id,
+            WorkOrderRunParams {
+                provider: kind,
+                base_url,
+                api_key,
+                model,
+                repo_path: std::path::PathBuf::from(repo_path),
+                token_budget,
+            },
+            allow_same_model,
+        )
+        .await
+}
+
 /// Probe a provider endpoint: reachable + key OK?
 #[tauri::command]
 async fn provider_health(
@@ -330,6 +367,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_run,
             run_work_order,
+            launch_review_run,
             provider_health,
             provider_models,
             pause_run,

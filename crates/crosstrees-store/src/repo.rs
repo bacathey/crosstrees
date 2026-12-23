@@ -40,6 +40,13 @@ pub struct Run {
     pub work_order_id: i64,
     /// Lifecycle status (`pending`, `running`, `paused`, `finished`, `failed`, `cancelled`).
     pub status: String,
+    /// Provider dialect that ran it (empty when unrecorded, e.g. legacy rows).
+    pub provider_kind: String,
+    /// Model identifier that ran it (empty when unrecorded).
+    pub model: String,
+    /// Run role: `implement` (executes the work order) or `review`
+    /// (adversarial cross-model review, ADR 0006).
+    pub kind: String,
 }
 
 /// One persisted run event.
@@ -127,15 +134,24 @@ impl Store {
 
     /// A run by id.
     pub async fn run(&self, id: i64) -> Result<Option<Run>, StoreError> {
-        let row = sqlx::query("SELECT id, work_order_id, status FROM runs WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|r| Run {
+        let row = sqlx::query(
+            "SELECT id, work_order_id, status, provider_kind, model, kind FROM runs WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| Self::run_from_row(&r)))
+    }
+
+    fn run_from_row(r: &sqlx::sqlite::SqliteRow) -> Run {
+        Run {
             id: r.get("id"),
             work_order_id: r.get("work_order_id"),
             status: r.get("status"),
-        }))
+            provider_kind: r.get("provider_kind"),
+            model: r.get("model"),
+            kind: r.get("kind"),
+        }
     }
 
     /// Create a pending run for a work order; marks the order `running`.
@@ -157,7 +173,60 @@ impl Store {
             id,
             work_order_id,
             status: "pending".into(),
+            provider_kind: String::new(),
+            model: String::new(),
+            kind: "implement".into(),
         })
+    }
+
+    /// Create a pending run with its attribution recorded up front (provider
+    /// kind, model, and role kind `implement`/`review`). Does NOT touch the
+    /// work order status — review runs must not move an order in `review`
+    /// back to `running`.
+    pub async fn create_run_with_meta(
+        &self,
+        work_order_id: i64,
+        provider_kind: &str,
+        model: &str,
+        kind: &str,
+    ) -> Result<Run, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO runs (work_order_id, provider_kind, model, kind) VALUES (?, ?, ?, ?) \
+             RETURNING id",
+        )
+        .bind(work_order_id)
+        .bind(provider_kind)
+        .bind(model)
+        .bind(kind)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        Ok(Run {
+            id,
+            work_order_id,
+            status: "pending".into(),
+            provider_kind: provider_kind.to_string(),
+            model: model.to_string(),
+            kind: kind.to_string(),
+        })
+    }
+
+    /// The most recent run of a given role for a work order (newest first),
+    /// used to find the implementing run behind a review (ADR 0006).
+    pub async fn latest_run_for_work_order(
+        &self,
+        work_order_id: i64,
+        kind: &str,
+    ) -> Result<Option<Run>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, work_order_id, status, provider_kind, model, kind FROM runs \
+             WHERE work_order_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(work_order_id)
+        .bind(kind)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(Self::run_from_row))
     }
 
     /// Update a run's status; sets `finished_at` for terminal statuses.

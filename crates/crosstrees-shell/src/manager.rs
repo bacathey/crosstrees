@@ -123,7 +123,8 @@ impl RunManager {
             .create_work_order(project.id, &title)
             .await
             .map_err(fmt)?;
-        self.launch_run(params, work_order.id).await
+        self.launch_run(params, work_order.id, "implement", None)
+            .await
     }
 
     /// Execute a work order that the dispatch pass selected: the work order
@@ -163,7 +164,10 @@ impl RunManager {
             repo_path: params.repo_path,
             token_budget: params.token_budget,
         };
-        match self.launch_run(start, work_order_id).await {
+        match self
+            .launch_run(start, work_order_id, "implement", None)
+            .await
+        {
             Ok(run_id) => {
                 self.store
                     .append_audit(
@@ -190,22 +194,153 @@ impl RunManager {
         }
     }
 
+    /// Launch an adversarial review run for a work order in `review`
+    /// (ADR 0006): the reviewer must be a *dissimilar* model (different
+    /// provider dialect or model family) from the run that implemented the
+    /// order — same-model self-review is refused unless the operator
+    /// explicitly allows it for small setups (the allowance is audited). The
+    /// review run branches from the implementer's feature branch, records
+    /// its attribution (`kind = review`), and leaves the order in `review`.
+    pub async fn launch_review_run(
+        &self,
+        work_order_id: i64,
+        params: WorkOrderRunParams,
+        allow_same_model: bool,
+    ) -> Result<i64, String> {
+        validate_repo_path(&params.repo_path).await?;
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        if from != states::WorkOrderStatus::Review {
+            return Err(format!(
+                "only work orders in review get an adversarial review run (this one is `{}`)",
+                wo.status
+            ));
+        }
+        let implementer = self
+            .store
+            .latest_run_for_work_order(work_order_id, "implement")
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| {
+                format!("no implementing run recorded for work order {work_order_id}")
+            })?;
+        let dissimilar = crosstrees_core::models_are_dissimilar(
+            &implementer.provider_kind,
+            &implementer.model,
+            params.provider.key(),
+            &params.model,
+        );
+        if !dissimilar {
+            if !allow_same_model {
+                return Err(format!(
+                    "review gate (ADR 0006): reviewer `{}` is not dissimilar from implementer `{}` — pick a different provider or model family, or allow same-model review explicitly for small setups",
+                    params.model, implementer.model
+                ));
+            }
+            self.store
+                .append_audit(
+                    "operator",
+                    "review_same_model_override",
+                    &serde_json::json!({
+                        "work_order_id": work_order_id,
+                        "reviewer_model": params.model,
+                        "implementer_model": implementer.model,
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        let base_ref = format!("crosstrees/run-{}", implementer.id);
+        let start = StartRunParams {
+            goal: review_goal(&wo, &base_ref),
+            provider: params.provider,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            model: params.model.clone(),
+            repo_path: params.repo_path,
+            token_budget: params.token_budget,
+        };
+        let run_id = self
+            .launch_run(start, work_order_id, "review", Some(&base_ref))
+            .await?;
+        self.store
+            .append_audit(
+                "operator",
+                "review_run_started",
+                &serde_json::json!({
+                    "work_order_id": work_order_id,
+                    "run_id": run_id,
+                    "reviewer_model": params.model,
+                    "reviewer_provider": params.provider.key(),
+                    "implementer_model": implementer.model,
+                    "implementer_provider": implementer.provider_kind,
+                    "base_ref": base_ref,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(run_id)
+    }
+
     /// Create the run row, worktree, provider, and agent loop for an
-    /// existing work order. The repo path is assumed validated.
-    async fn launch_run(&self, params: StartRunParams, work_order_id: i64) -> Result<i64, String> {
-        let run = self.store.create_run(work_order_id).await.map_err(fmt)?;
+    /// existing work order. The repo path is assumed validated. `role` is the
+    /// run kind (`implement` or `review`, ADR 0006); `base_ref`, when set,
+    /// is the git ref the worktree branches from (review runs branch from
+    /// the implementer's feature branch). Implement runs record their
+    /// provider/model and advance the order to `running`; review runs record
+    /// attribution but never move the order's status.
+    async fn launch_run(
+        &self,
+        params: StartRunParams,
+        work_order_id: i64,
+        role: &str,
+        base_ref: Option<&str>,
+    ) -> Result<i64, String> {
+        let run = self
+            .store
+            .create_run_with_meta(work_order_id, params.provider.key(), &params.model, role)
+            .await
+            .map_err(fmt)?;
+        if role == "implement" {
+            // Implement runs advance the order's lifecycle (this is what
+            // `create_run` did transactionally before run attribution).
+            self.store
+                .set_work_order_status(work_order_id, states::WorkOrderStatus::Running.as_str())
+                .await
+                .map_err(fmt)?;
+        }
         self.store
             .set_run_status(run.id, "running")
             .await
             .map_err(fmt)?;
 
-        // Dedicated worktree on a feature branch (ADR 0006).
-        let workspace = RunWorkspace::create(
-            &params.repo_path,
-            &self.config.worktrees_dir,
-            &run.id.to_string(),
-        )
-        .await
+        // Dedicated worktree on a feature branch (ADR 0006); review runs
+        // branch from the implementer's branch so the reviewer sees the diff.
+        let workspace = match base_ref {
+            Some(r) => {
+                RunWorkspace::create_from(
+                    &params.repo_path,
+                    &self.config.worktrees_dir,
+                    &run.id.to_string(),
+                    r,
+                )
+                .await
+            }
+            None => {
+                RunWorkspace::create(
+                    &params.repo_path,
+                    &self.config.worktrees_dir,
+                    &run.id.to_string(),
+                )
+                .await
+            }
+        }
         .map_err(|e| format!("worktree: {e}"))?;
 
         // Provider + budget + controls.
@@ -257,6 +392,17 @@ impl RunManager {
                     // Advance the kanban lifecycle: the work order that
                     // produced this run moves running → review/failed/cancelled.
                     let _ = stamp_work_order_lifecycle(&store, run.id, outcome_kind).await;
+                    // Adversarial review runs (ADR 0006) stamp their verdict:
+                    // LGTM attaches review evidence, findings file a defect.
+                    if let Ok(Some(run_row)) = store.run(run.id).await {
+                        if run_row.kind == "review" {
+                            let summary = match outcome {
+                                RunOutcome::FinalAnswer { content } => content.clone(),
+                                other => format!("run ended: {other:?}"),
+                            };
+                            let _ = stamp_review_verdict(&store, run.id, &summary).await;
+                        }
+                    }
                     // Re-evaluation at completion (ADR 0005): with the
                     // orchestrator configured, its verdict drives rework /
                     // amendment; a broken provider still falls through to the
@@ -1301,6 +1447,84 @@ async fn stamp_work_order_lifecycle(
     Ok(())
 }
 
+/// The adversarial-reviewer goal (ADR 0006): the work order's own shape plus
+/// the review protocol — inspect the implementer's branch, end with an exact
+/// verdict line the drainer can parse honestly.
+fn review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
+    format!(
+        "{work}\n\nYou are an adversarial code reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Review for correctness, security, missing tests, and the acceptance criteria above. End your final answer with a verdict line: exactly `REVIEW: LGTM` when you find no blocking issues, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of findings.",
+        work = work_order_goal(wo),
+    )
+}
+
+/// Stamp the verdict of a finished review run (ADR 0006): LGTM attaches the
+/// review as closeout evidence; CHANGES REQUESTED files an open defect from
+/// the findings; anything else is honestly recorded as `unclear`. Every
+/// verdict is audited — the operator still decides the review gate.
+async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Result<(), String> {
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let upper = summary.to_uppercase();
+    let verdict = if upper.contains("REVIEW: LGTM") {
+        "lgtm"
+    } else if upper.contains("CHANGES REQUESTED") {
+        "changes_requested"
+    } else {
+        "unclear"
+    };
+    let wo = store
+        .work_order_detail(run.work_order_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no work order {}", run.work_order_id))?;
+    let mut defect_id = None;
+    match verdict {
+        "lgtm" => {
+            store
+                .attach_evidence(
+                    wo.id,
+                    "review",
+                    &format!("adversarial review ({})", run.model),
+                    summary,
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        "changes_requested" => {
+            let defect = store
+                .report_defect(
+                    wo.project_id,
+                    Some(run.id),
+                    &format!("review findings on #{}: {}", wo.id, wo.title),
+                    summary,
+                    "unknown",
+                )
+                .await
+                .map_err(fmt)?;
+            defect_id = Some(defect.id);
+        }
+        _ => {}
+    }
+    store
+        .append_audit(
+            "reviewer",
+            "review_verdict",
+            &serde_json::json!({
+                "run_id": run.id,
+                "work_order_id": wo.id,
+                "verdict": verdict,
+                "reviewer_model": run.model,
+                "defect_id": defect_id,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
 /// Per-worker delivery record, derived from the dispatch log (ADR 0012).
 /// Small samples are honest but weak evidence — the counts say so.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -2161,6 +2385,165 @@ mod tests {
         let gates = store.open_review_gates(wo.id).await.unwrap();
         assert_eq!(gates.len(), 1);
         assert_eq!(gates[0].run_id, Some(run.id));
+    }
+
+    fn review_params(repo: &Path, model: &str) -> WorkOrderRunParams {
+        WorkOrderRunParams {
+            provider: ProviderKind::OpenAi,
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            api_key: None,
+            model: model.to_string(),
+            repo_path: repo.to_path_buf(),
+            token_budget: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn review_run_requires_review_status_and_dissimilar_model() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        // Isolated worktrees dir: run ids restart at 1 for every in-memory
+        // store, and a shared dir would collide across tests.
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Not in review: refused.
+        let err = manager
+            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("only work orders in review"), "{err}");
+
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+
+        // No implementing run recorded: nothing to review against.
+        let err = manager
+            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("no implementing run"), "{err}");
+
+        // Record the implementer (qwen via the openai-compatible dialect).
+        let impl_run = store
+            .create_run_with_meta(wo.id, "openai-compat", "qwen2.5-coder:7b", "implement")
+            .await
+            .unwrap();
+        // The implementer's branch must exist for the review worktree to fork.
+        let status = std::process::Command::new("git")
+            .args([
+                "-C",
+                repo.to_str().unwrap(),
+                "branch",
+                &format!("crosstrees/run-{}", impl_run.id),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // Same family, same dialect: refused without explicit allowance.
+        let err = manager
+            .launch_review_run(wo.id, review_params(&repo, "qwen2.5-coder:32b"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not dissimilar"), "{err}");
+
+        // Small-setup allowance: audited override, review run launches.
+        let run_id = manager
+            .launch_review_run(wo.id, review_params(&repo, "qwen2.5-coder:32b"), true)
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "review");
+        assert_eq!(run.model, "qwen2.5-coder:32b");
+        // Review runs never move the order out of review.
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "review");
+
+        // A genuinely dissimilar reviewer needs no allowance.
+        let run2 = manager
+            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .await
+            .unwrap();
+        let run2 = store.run(run2).await.unwrap().unwrap();
+        assert_eq!(run2.kind, "review");
+
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "review_same_model_override"));
+        assert!(
+            audit
+                .iter()
+                .filter(|e| e.kind == "review_run_started")
+                .count()
+                >= 2
+        );
+    }
+
+    #[tokio::test]
+    async fn review_verdicts_stamp_evidence_or_defects() {
+        let (store, _manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // LGTM: the review rides on as closeout evidence.
+        let run = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "review")
+            .await
+            .unwrap();
+        stamp_review_verdict(&store, run.id, "Solid work.\nREVIEW: LGTM")
+            .await
+            .unwrap();
+        let ev = store.list_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "review");
+        assert!(ev[0].label.contains("claude-sonnet-4-5"), "{}", ev[0].label);
+
+        // Changes requested: the findings file an open defect.
+        let run2 = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "review")
+            .await
+            .unwrap();
+        stamp_review_verdict(
+            &store,
+            run2.id,
+            "1. no tests for the error path\nREVIEW: CHANGES REQUESTED",
+        )
+        .await
+        .unwrap();
+        let defects = store.list_defects(project.id, true).await.unwrap();
+        assert_eq!(defects.len(), 1);
+        assert!(
+            defects[0].title.contains("review findings"),
+            "{}",
+            defects[0].title
+        );
+        assert_eq!(defects[0].source_run_id, Some(run2.id));
+
+        let audit = store.list_audit(10).await.unwrap();
+        let verdicts: Vec<_> = audit
+            .iter()
+            .filter(|e| e.kind == "review_verdict")
+            .collect();
+        assert_eq!(verdicts.len(), 2);
+        assert!(verdicts.iter().any(|e| e.payload.contains("lgtm")));
+        assert!(verdicts
+            .iter()
+            .any(|e| e.payload.contains("changes_requested")));
     }
 
     #[tokio::test]

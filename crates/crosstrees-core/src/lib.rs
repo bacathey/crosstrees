@@ -10,8 +10,9 @@ pub mod states;
 
 pub use blockers::{Blocker, BlockerKind};
 pub use policy::{
-    decide, parse_resource_map, resources_satisfied, validate_estimate, DispatchDecision,
-    DispatchPolicyKind, ReadyOrder, WorkerPick, WorkerProfile, ESTIMATE_CONFIDENCES,
+    decide, model_family, models_are_dissimilar, parse_resource_map, resources_satisfied,
+    validate_estimate, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerPick, WorkerProfile,
+    ESTIMATE_CONFIDENCES,
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
 pub use states::{

@@ -16,6 +16,7 @@ import {
   overrideResourceGate,
   resolveBlocker,
   reviewGateDecision,
+  reviewWorkOrder,
   saveOrchestratorSettings,
   sendDirective,
   type BlockerRow,
@@ -55,6 +56,8 @@ export default function ControlPlane() {
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   // Per-blocker answer drafts (clarification Q&A, ADR 0013).
   const [answers, setAnswers] = useState<Record<number, string>>({});
+  // Explicit allowance for same-model review (ADR 0006, small setups).
+  const [allowSameModel, setAllowSameModel] = useState(false);
   const [directive, setDirective] = useState("");
   const [answer, setAnswer] = useState<string | null>(null);
   const [chatting, setChatting] = useState(false);
@@ -228,6 +231,40 @@ export default function ControlPlane() {
     }
   };
 
+  // Adversarial review (ADR 0006): the reviewer is the orchestrator's
+  // configured model (dissimilar from the implementer by construction in most
+  // setups); the repository comes from the shared run settings.
+  const onReview = async (id: number) => {
+    setError(null);
+    if (model.trim() === "") {
+      setError(
+        "No reviewer model — set the orchestrator (reviewer) model in Orchestrator settings first.",
+      );
+      return;
+    }
+    const s = loadRunSettings();
+    if (s === null || s.repoPath.trim() === "") {
+      setError(
+        "No run settings yet — configure the repository and endpoint in the Run tab first.",
+      );
+      return;
+    }
+    try {
+      await reviewWorkOrder({
+        workOrderId: id,
+        provider,
+        baseUrl,
+        apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
+        model: model.trim(),
+        repoPath: s.repoPath,
+        allowSameModel,
+      });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const onDispatch = async () => {
     try {
       await dispatchReady();
@@ -264,6 +301,14 @@ export default function ControlPlane() {
       <div className="board-toolbar">
         <button onClick={() => void refresh()}>Refresh</button>
         <button onClick={() => void onDispatch()}>Dispatch pass</button>
+        <label>
+          <input
+            type="checkbox"
+            checked={allowSameModel}
+            onChange={(e) => setAllowSameModel(e.target.checked)}
+          />{" "}
+          Allow same-model review (small setups)
+        </label>
       </div>
 
       <form
@@ -316,7 +361,10 @@ export default function ControlPlane() {
                     <button onClick={() => void onRunOrder(o.id)}>Run</button>
                   )}
                   {o.status === "review" && (
-                    <button onClick={() => void onClose(o.id)}>Close</button>
+                    <>
+                      <button onClick={() => void onReview(o.id)}>Review</button>{" "}
+                      <button onClick={() => void onClose(o.id)}>Close</button>
+                    </>
                   )}
                 </article>
               ))}

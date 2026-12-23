@@ -63,6 +63,19 @@ impl RunWorkspace {
         parent_dir: &Path,
         run_id: &str,
     ) -> Result<Self, WorkspaceError> {
+        Self::create_from(repo, parent_dir, run_id, "HEAD").await
+    }
+
+    /// Create a worktree branching from an arbitrary base ref instead of
+    /// `HEAD` — used by adversarial review runs (ADR 0006), which branch from
+    /// the implementer's feature branch so the reviewer sees the changes
+    /// under review.
+    pub async fn create_from(
+        repo: &Path,
+        parent_dir: &Path,
+        run_id: &str,
+        base_ref: &str,
+    ) -> Result<Self, WorkspaceError> {
         let repo = repo.canonicalize()?;
         let toplevel = git(&["rev-parse", "--show-toplevel"], Some(&repo))
             .await?
@@ -78,7 +91,7 @@ impl RunWorkspace {
         let branch = format!("crosstrees/run-{run_id}");
         let worktree = parent_dir.join(format!("run-{run_id}"));
 
-        let base_commit = git(&["rev-parse", "HEAD"], Some(&repo)).await?;
+        let base_commit = git(&["rev-parse", base_ref], Some(&repo)).await?;
         let base_commit = base_commit.trim().to_string();
 
         git(

@@ -109,6 +109,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     override_resource_gate: async () => null,
     answer_clarification: async () => null,
     review_gate_decision: async () => null,
+    launch_review_run: async () => 77,
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
@@ -237,6 +238,60 @@ describe("ControlPlane", () => {
       ),
     );
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("launches an adversarial review with the orchestrator's settings", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => ({
+        provider: "anthropic",
+        base_url: "",
+        api_key: null,
+        model: "claude-sonnet-4-5",
+      }),
+    });
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+      }),
+    );
+    render(<ControlPlane />);
+    const board = await screen.findByTestId("board");
+    const review = board.querySelector('[data-column="Review"]');
+    fireEvent.click(
+      within(review as HTMLElement).getByRole("button", { name: "Review" }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "launch_review_run",
+        expect.objectContaining({
+          workOrderId: 4,
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          repoPath: "/home/op/src/game",
+          allowSameModel: false,
+        }),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses to review without a configured reviewer model", async () => {
+    render(<ControlPlane />);
+    const board = await screen.findByTestId("board");
+    const review = board.querySelector('[data-column="Review"]');
+    fireEvent.click(
+      within(review as HTMLElement).getByRole("button", { name: "Review" }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("No reviewer model");
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "launch_review_run"),
+    ).toBe(false);
   });
 
   it("refuses to run a work order without run settings", async () => {
