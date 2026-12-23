@@ -201,6 +201,16 @@ async fn override_resource_gate(
     manager.override_resource_gate(work_order_id).await
 }
 
+/// The operator answers a clarification question (ADR 0013).
+#[tauri::command]
+async fn answer_clarification(
+    manager: State<'_, RunManager>,
+    blocker_id: i64,
+    answer: String,
+) -> Result<(), String> {
+    manager.answer_clarification(blocker_id, &answer).await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -281,6 +291,7 @@ pub fn run() {
             blockers,
             resolve_blocker,
             override_resource_gate,
+            answer_clarification,
             plans,
             plan_body,
             approve_plan,

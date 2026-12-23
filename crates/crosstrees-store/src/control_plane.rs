@@ -412,8 +412,10 @@ impl Store {
     }
 
     /// The ready-queue: `approved` work orders whose plan (if any) is
-    /// approved-or-executing and whose dependencies are all `done`. Ordered by
-    /// priority (desc), then creation order.
+    /// approved-or-executing, whose dependencies are all `done`, and which
+    /// have no open clarification question (ADR 0013: work blocks safely
+    /// until the operator answers). Ordered by priority (desc), then
+    /// creation order.
     pub async fn ready_queue(&self, project_id: i64) -> Result<Vec<WorkOrderDetail>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
@@ -435,6 +437,19 @@ impl Store {
                 None => true,
             };
             if !plan_ok {
+                continue;
+            }
+            // Clarification gate (ADR 0013): an open question blocks the
+            // order until the operator answers it.
+            let open_question = sqlx::query(
+                "SELECT 1 FROM checkpoints \
+                 WHERE work_order_id = ? AND kind = 'clarification' AND resolved_at IS NULL \
+                 LIMIT 1",
+            )
+            .bind(order.id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if open_question.is_some() {
                 continue;
             }
             // Dependency gate: every dependency must be `done`.
@@ -724,6 +739,18 @@ impl Store {
         })
     }
 
+    /// One blocker by id, when it exists.
+    pub async fn blocker(&self, id: i64) -> Result<Option<BlockerRow>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, run_id, work_order_id, kind, payload, resolved_at FROM checkpoints \
+             WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(blocker_from_row))
+    }
+
     /// Resolve a blocker (stamps `resolved_at`, sets status `resolved`).
     pub async fn resolve_blocker(&self, id: i64) -> Result<(), StoreError> {
         sqlx::query(
@@ -957,6 +984,39 @@ mod tests {
         let q = store.ready_queue(pid).await.unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].id, dep.id);
+    }
+
+    #[tokio::test]
+    async fn ready_queue_gates_on_open_clarification() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "ask me", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        assert_eq!(store.ready_queue(pid).await.unwrap().len(), 1);
+
+        // An open clarification question blocks the order (ADR 0013).
+        let q = store
+            .raise_blocker("clarification", Some(wo.id), None, "Which target OS?")
+            .await
+            .unwrap();
+        assert!(store.ready_queue(pid).await.unwrap().is_empty());
+
+        // Other kinds do not block.
+        store
+            .raise_blocker("resource_wait", Some(wo.id), None, "needs gpu")
+            .await
+            .unwrap();
+        assert!(store.ready_queue(pid).await.unwrap().is_empty());
+
+        // Answering (resolving) unblocks.
+        store.resolve_blocker(q.id).await.unwrap();
+        assert_eq!(store.ready_queue(pid).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

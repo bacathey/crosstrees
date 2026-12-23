@@ -75,6 +75,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     dispatch_ready: async () => [],
     run_work_order: async () => 42,
     override_resource_gate: async () => null,
+    answer_clarification: async () => null,
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
@@ -158,6 +159,19 @@ describe("ControlPlane", () => {
     expect(
       invokeMock.mock.calls.some(([cmd]) => cmd === "run_work_order"),
     ).toBe(false);
+  });
+
+  it("answers a clarification question", async () => {
+    render(<ControlPlane />);
+    const input = await screen.findByLabelText("Answer to question 11");
+    fireEvent.change(input, { target: { value: "Linux only" } });
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("answer_clarification", {
+        blockerId: 11,
+        answer: "Linux only",
+      }),
+    );
   });
 
   it("overrides a resource-wait blocker", async () => {

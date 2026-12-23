@@ -146,6 +146,11 @@ export function overrideResourceGate(workOrderId: number): Promise<void> {
   return invoke<void>("override_resource_gate", { workOrderId });
 }
 
+/** The operator answers a clarification question (ADR 0013). */
+export function answerClarification(blockerId: number, answer: string): Promise<void> {
+  return invoke<void>("answer_clarification", { blockerId, answer });
+}
+
 export function fetchPlans(): Promise<PlanRow[]> {
   return invoke<PlanRow[]>("plans");
 }

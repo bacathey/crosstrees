@@ -543,6 +543,44 @@ impl RunManager {
         self.store.resolve_blocker(id).await.map_err(fmt)
     }
 
+    /// The operator answers a clarification question (ADR 0013): the blocker
+    /// resolves and the answer lands on the audit log. Work that was blocked
+    /// on the question becomes dispatchable again.
+    pub async fn answer_clarification(&self, blocker_id: i64, answer: &str) -> Result<(), String> {
+        if answer.trim().is_empty() {
+            return Err("answer is empty".into());
+        }
+        let b = self
+            .store
+            .blocker(blocker_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no blocker {blocker_id}"))?;
+        if b.kind != "clarification" {
+            return Err(format!(
+                "blocker {blocker_id} is a {}, not a clarification",
+                b.kind
+            ));
+        }
+        if b.resolved {
+            return Err(format!("blocker {blocker_id} is already resolved"));
+        }
+        self.store.resolve_blocker(blocker_id).await.map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "clarification_answered",
+                &serde_json::json!({
+                    "blocker_id": blocker_id,
+                    "work_order_id": b.work_order_id,
+                    "answer": answer,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// All plans of the active project.
     pub async fn plans(&self) -> Result<Vec<Plan>, String> {
         match self.store.active_project().await.map_err(fmt)? {
@@ -1525,6 +1563,54 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn clarification_answer_unblocks_and_audits() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ask me", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        let q = store
+            .raise_blocker("clarification", Some(wo.id), None, "Which target OS?")
+            .await
+            .unwrap();
+
+        // Wrong kind / empty answer are rejected.
+        let err = manager.answer_clarification(q.id, "  ").await.unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+        let err = manager
+            .answer_clarification(q.id + 999, "x")
+            .await
+            .unwrap_err();
+        assert!(err.contains("no blocker"), "{err}");
+
+        // Answering resolves the question and records it.
+        manager
+            .answer_clarification(q.id, "Linux only")
+            .await
+            .unwrap();
+        let blockers = manager.blockers().await.unwrap();
+        assert!(blockers.is_empty());
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "clarification_answered")
+            .expect("answer audited");
+        assert!(entry.payload.contains("Linux only"));
+
+        // Answering twice is refused.
+        let err = manager
+            .answer_clarification(q.id, "again")
+            .await
+            .unwrap_err();
+        assert!(err.contains("already resolved"), "{err}");
     }
 
     #[tokio::test]

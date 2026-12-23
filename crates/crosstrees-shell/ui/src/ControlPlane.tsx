@@ -9,6 +9,7 @@ import {
   fetchBoard,
   fetchOrchestratorSettings,
   fetchPlans,
+  answerClarification,
   overrideResourceGate,
   resolveBlocker,
   saveOrchestratorSettings,
@@ -42,6 +43,8 @@ export default function ControlPlane() {
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  // Per-blocker answer drafts (clarification Q&A, ADR 0013).
+  const [answers, setAnswers] = useState<Record<number, string>>({});
   const [directive, setDirective] = useState("");
   const [answer, setAnswer] = useState<string | null>(null);
   const [chatting, setChatting] = useState(false);
@@ -83,6 +86,21 @@ export default function ControlPlane() {
   const onResolve = async (id: number) => {
     await resolveBlocker(id);
     await refresh();
+  };
+
+  // The operator answers a clarification question: resolves the blocker and
+  // unblocks the work (audited backend-side).
+  const onAnswer = async (b: BlockerRow) => {
+    const text = (answers[b.id] ?? "").trim();
+    if (text === "") return;
+    setError(null);
+    try {
+      await answerClarification(b.id, text);
+      setAnswers((prev) => ({ ...prev, [b.id]: "" }));
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   // Operator override of a resource-wait gate (ADR 0010): dispatch the
@@ -234,6 +252,19 @@ export default function ControlPlane() {
               <span className="badge">{b.kind}</span>{" "}
               {b.work_order_id !== null && <span>work order #{b.work_order_id}: </span>}
               {b.detail}{" "}
+              {b.kind === "clarification" && (
+                <>
+                  <input
+                    aria-label={`Answer to question ${b.id}`}
+                    value={answers[b.id] ?? ""}
+                    onChange={(e) =>
+                      setAnswers((prev) => ({ ...prev, [b.id]: e.target.value }))
+                    }
+                    placeholder="Your answer…"
+                  />{" "}
+                  <button onClick={() => void onAnswer(b)}>Answer</button>{" "}
+                </>
+              )}
               {b.kind === "resource_wait" && b.work_order_id !== null && (
                 <button onClick={() => void onOverride(b.work_order_id as number)}>
                   Override
