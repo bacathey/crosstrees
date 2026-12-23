@@ -87,3 +87,94 @@ export function fetchEvents(runId: number, afterSeq: number): Promise<RunEvent[]
 export function fetchDiff(runId: number): Promise<string> {
   return invoke<string>("run_diff", { runId });
 }
+// ---------------------------------------------------------- control plane
+
+/** A full work-order row (kanban board card). */
+export interface WorkOrderDetail {
+  id: number;
+  project_id: number;
+  plan_id: number | null;
+  title: string;
+  body: string;
+  acceptance_criteria: string[];
+  status: string;
+  priority: number;
+  depends_on: number[];
+  resource_requirements: string;
+}
+
+/** A plan row. */
+export interface PlanRow {
+  id: number;
+  project_id: number;
+  title: string;
+  status: string;
+}
+
+/** A structured blocker (bird's-eye view). */
+export interface BlockerRow {
+  id: number;
+  kind: string;
+  work_order_id: number | null;
+  run_id: number | null;
+  detail: string;
+  resolved: boolean;
+}
+
+/** The persisted orchestrator connection. */
+export interface OrchestratorSettingsRow {
+  provider: ProviderKind;
+  base_url: string;
+  api_key: string | null;
+  model: string;
+}
+
+export function fetchBoard(): Promise<WorkOrderDetail[]> {
+  return invoke<WorkOrderDetail[]>("board");
+}
+
+export function fetchBlockers(): Promise<BlockerRow[]> {
+  return invoke<BlockerRow[]>("blockers");
+}
+
+export function resolveBlocker(id: number): Promise<void> {
+  return invoke<void>("resolve_blocker", { id });
+}
+
+export function fetchPlans(): Promise<PlanRow[]> {
+  return invoke<PlanRow[]>("plans");
+}
+
+export function fetchPlanBody(planId: number): Promise<string | null> {
+  return invoke<string | null>("plan_body", { planId });
+}
+
+export function approvePlan(planId: number): Promise<void> {
+  return invoke<void>("approve_plan", { planId });
+}
+
+export function fetchOrchestratorSettings(): Promise<OrchestratorSettingsRow | null> {
+  return invoke<OrchestratorSettingsRow | null>("get_orchestrator_settings");
+}
+
+export function saveOrchestratorSettings(args: {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey: string | null;
+  model: string;
+}): Promise<void> {
+  return invoke<void>("set_orchestrator_settings", {
+    provider: args.provider,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey,
+    model: args.model,
+  });
+}
+
+export function sendDirective(directive: string): Promise<string> {
+  return invoke<string>("orchestrator_chat", { directive });
+}
+
+export function dispatchReady(): Promise<unknown[]> {
+  return invoke<unknown[]>("dispatch_ready");
+}

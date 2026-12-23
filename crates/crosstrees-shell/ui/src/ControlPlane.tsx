@@ -1,0 +1,276 @@
+// Control plane: the kanban board, the bird's-eye blocker view, plan
+// approval, and the orchestrator chat (ROADMAP Phase 2).
+import { useCallback, useEffect, useState } from "react";
+import {
+  approvePlan,
+  dispatchReady,
+  fetchBlockers,
+  fetchBoard,
+  fetchOrchestratorSettings,
+  fetchPlans,
+  resolveBlocker,
+  saveOrchestratorSettings,
+  sendDirective,
+  type BlockerRow,
+  type PlanRow,
+  type ProviderKind,
+  type WorkOrderDetail,
+} from "./api";
+
+// Kanban columns: lifecycle states grouped for a bird's-eye glance.
+const COLUMNS: { label: string; statuses: string[] }[] = [
+  { label: "Draft", statuses: ["draft"] },
+  { label: "Ready", statuses: ["planned", "approved"] },
+  { label: "In flight", statuses: ["dispatched", "running"] },
+  { label: "Review", statuses: ["review"] },
+  { label: "Closed", statuses: ["done", "failed", "cancelled"] },
+];
+
+export default function ControlPlane() {
+  const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
+  const [blockers, setBlockers] = useState<BlockerRow[]>([]);
+  const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  // Orchestrator pane.
+  const [provider, setProvider] = useState<ProviderKind>("openai");
+  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("");
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [directive, setDirective] = useState("");
+  const [answer, setAnswer] = useState<string | null>(null);
+  const [chatting, setChatting] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setError(null);
+    try {
+      const [board, blockerRows, planRows] = await Promise.all([
+        fetchBoard(),
+        fetchBlockers(),
+        fetchPlans(),
+      ]);
+      setOrders(board ?? []);
+      setBlockers(blockerRows ?? []);
+      setPlans(planRows ?? []);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    // Restore saved orchestrator settings, if any.
+    void (async () => {
+      try {
+        const s = await fetchOrchestratorSettings();
+        if (s) {
+          setProvider(s.provider);
+          if (s.base_url) setBaseUrl(s.base_url);
+          setApiKey(s.api_key ?? "");
+          setModel(s.model);
+        }
+      } catch {
+        /* settings pane stays at defaults */
+      }
+    })();
+  }, [refresh]);
+
+  const onResolve = async (id: number) => {
+    await resolveBlocker(id);
+    await refresh();
+  };
+
+  const onApprove = async (id: number) => {
+    try {
+      await approvePlan(id);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onSaveSettings = async () => {
+    setSettingsMsg(null);
+    setError(null);
+    try {
+      await saveOrchestratorSettings({
+        provider,
+        baseUrl,
+        apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
+        model: model.trim(),
+      });
+      setSettingsMsg("saved");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onDirective = async () => {
+    if (directive.trim() === "") return;
+    setChatting(true);
+    setError(null);
+    try {
+      setAnswer(await sendDirective(directive));
+      setDirective("");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setChatting(false);
+    }
+  };
+
+  const onDispatch = async () => {
+    try {
+      await dispatchReady();
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <section className="console control-plane">
+      <h2>Control plane</h2>
+
+      {error !== null && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+
+      <div className="board-toolbar">
+        <button onClick={() => void refresh()}>Refresh</button>
+        <button onClick={() => void onDispatch()}>Dispatch pass</button>
+      </div>
+
+      <h3>Board</h3>
+      <div className="board" data-testid="board">
+        {COLUMNS.map((col) => {
+          const cards = orders.filter((o) => col.statuses.includes(o.status));
+          return (
+            <div key={col.label} className="board-column" data-column={col.label}>
+              <h4>
+                {col.label} <span className="count">({cards.length})</span>
+              </h4>
+              {cards.map((o) => (
+                <article key={o.id} className="card">
+                  <strong>#{o.id} {o.title}</strong>
+                  <span className="card-status">{o.status}</span>
+                </article>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+
+      <h3>Blockers</h3>
+      {blockers.length === 0 ? (
+        <p>No open blockers.</p>
+      ) : (
+        <ul className="blocker-list">
+          {blockers.map((b) => (
+            <li key={b.id}>
+              <span className="badge">{b.kind}</span>{" "}
+              {b.work_order_id !== null && <span>work order #{b.work_order_id}: </span>}
+              {b.detail}{" "}
+              <button onClick={() => void onResolve(b.id)}>Resolve</button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3>Plans</h3>
+      {plans.length === 0 ? (
+        <p>No plans yet.</p>
+      ) : (
+        <ul className="plan-list">
+          {plans.map((p) => (
+            <li key={p.id}>
+              <strong>#{p.id} {p.title}</strong> <span className="badge">{p.status}</span>{" "}
+              {p.status === "in_review" && (
+                <button onClick={() => void onApprove(p.id)}>Approve</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3>Orchestrator</h3>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onSaveSettings();
+        }}
+        className="orchestrator-settings"
+      >
+        <label>
+          Provider
+          <select
+            aria-label="Orchestrator provider"
+            value={provider}
+            onChange={(e) => setProvider(e.target.value as ProviderKind)}
+          >
+            <option value="openai">openai</option>
+            <option value="anthropic">anthropic</option>
+          </select>
+        </label>
+        <label>
+          Base URL
+          <input
+            aria-label="Orchestrator base URL"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+        </label>
+        <label>
+          API key
+          <input
+            aria-label="Orchestrator API key"
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+        </label>
+        <label>
+          Model
+          <input
+            aria-label="Orchestrator model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="e.g. qwen2.5-coder:7b"
+          />
+        </label>
+        <button type="submit">Save settings</button>
+        {settingsMsg !== null && <span role="status">{settingsMsg}</span>}
+      </form>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onDirective();
+        }}
+        className="directive-form"
+      >
+        <label>
+          Directive
+          <input
+            aria-label="Directive"
+            value={directive}
+            onChange={(e) => setDirective(e.target.value)}
+            placeholder="e.g. decompose the renderer refactor into work orders"
+          />
+        </label>
+        <button type="submit" disabled={chatting || directive.trim() === ""}>
+          {chatting ? "Thinking…" : "Send"}
+        </button>
+      </form>
+      {answer !== null && (
+        <div className="orchestrator-answer" data-testid="orchestrator-answer">
+          <strong>Orchestrator:</strong> {answer}
+        </div>
+      )}
+    </section>
+  );
+}
