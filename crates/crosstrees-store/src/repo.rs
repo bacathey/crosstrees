@@ -116,12 +116,10 @@ impl Store {
 
     /// A work order by id.
     pub async fn work_order(&self, id: i64) -> Result<Option<WorkOrder>, StoreError> {
-        let row = sqlx::query(
-            "SELECT id, project_id, title, status FROM work_orders WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = sqlx::query("SELECT id, project_id, title, status FROM work_orders WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.map(|r| WorkOrder {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -141,10 +139,12 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?
             .get::<i64, _>(0);
-        sqlx::query("UPDATE work_orders SET status = 'running', updated_at = datetime('now') WHERE id = ?")
-            .bind(work_order_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE work_orders SET status = 'running', updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(work_order_id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(Run {
             id,
@@ -157,13 +157,11 @@ impl Store {
     pub async fn set_run_status(&self, run_id: i64, status: &str) -> Result<(), StoreError> {
         let terminal = matches!(status, "finished" | "failed" | "cancelled");
         if terminal {
-            sqlx::query(
-                "UPDATE runs SET status = ?, finished_at = datetime('now') WHERE id = ?",
-            )
-            .bind(status)
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+            sqlx::query("UPDATE runs SET status = ?, finished_at = datetime('now') WHERE id = ?")
+                .bind(status)
+                .bind(run_id)
+                .execute(&self.pool)
+                .await?;
         } else {
             sqlx::query("UPDATE runs SET status = ? WHERE id = ?")
                 .bind(status)
@@ -189,15 +187,13 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await?
                 .get(0);
-        sqlx::query(
-            "INSERT INTO run_events (run_id, seq, kind, payload) VALUES (?, ?, ?, ?)",
-        )
-        .bind(run_id)
-        .bind(next)
-        .bind(kind)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO run_events (run_id, seq, kind, payload) VALUES (?, ?, ?, ?)")
+            .bind(run_id)
+            .bind(next)
+            .bind(kind)
+            .bind(payload)
+            .execute(&mut *tx)
+            .await?;
         let id = sqlx::query("SELECT last_insert_rowid()")
             .fetch_one(&mut *tx)
             .await?
@@ -236,8 +232,8 @@ impl Store {
         run_id: i64,
         event: &S,
     ) -> Result<(), StoreError> {
-        let payload = serde_json::to_string(event)
-            .map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let payload =
+            serde_json::to_string(event).map_err(|e| StoreError::Serialize(e.to_string()))?;
         let kind = event_kind(event);
         self.append_run_event(run_id, &kind, &payload).await?;
         Ok(())
@@ -277,7 +273,10 @@ mod tests {
     async fn run_creation_marks_work_order_running() {
         let store = Store::open_in_memory().await.unwrap();
         let project = store.create_active_project("p").await.unwrap();
-        let wo = store.create_work_order(project.id, "fix the bug").await.unwrap();
+        let wo = store
+            .create_work_order(project.id, "fix the bug")
+            .await
+            .unwrap();
         assert_eq!(wo.status, "draft");
         let run = store.create_run(wo.id).await.unwrap();
         assert_eq!(run.status, "pending");

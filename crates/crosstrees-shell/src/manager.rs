@@ -1,0 +1,398 @@
+//! Run manager: starts agent runs, keeps their controls, and answers
+//! spectate queries. GUI-free so it can be tested without Tauri (ADR 0018);
+//! the Tauri commands in `lib.rs` are a thin skin over this.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crosstrees_agents_native::{
+    default_tools, run_agent, AgentConfig, AgentEvent, RunControl, RunOutcome, RunSpec,
+    RunWorkspace,
+};
+use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider, RunBudget};
+use crosstrees_store::{repo::RunEvent, Store};
+use tokio::sync::{mpsc, Mutex};
+
+/// Everything needed to start one run.
+#[derive(Debug, Clone)]
+pub struct StartRunParams {
+    /// The goal, in the operator's words.
+    pub goal: String,
+    /// OpenAI-compatible endpoint base URL (cloud or local engine).
+    pub base_url: String,
+    /// Bearer token, when the endpoint needs one.
+    pub api_key: Option<String>,
+    /// Model identifier.
+    pub model: String,
+    /// The operator's git repository the run gets a worktree of.
+    pub repo_path: PathBuf,
+    /// Per-run token cap, when set.
+    pub token_budget: Option<u64>,
+}
+
+/// Manager configuration.
+#[derive(Debug, Clone)]
+pub struct ManagerConfig {
+    /// Where run worktrees are created.
+    pub worktrees_dir: PathBuf,
+}
+
+/// What a live run needs to stay controllable.
+struct LiveRun {
+    control: RunControl,
+    workspace: RunWorkspace,
+}
+
+/// Owns live runs and the store they persist to.
+pub struct RunManager {
+    store: Store,
+    config: ManagerConfig,
+    runs: Mutex<HashMap<i64, LiveRun>>,
+}
+
+impl RunManager {
+    /// A manager over an open store.
+    pub fn new(store: Store, config: ManagerConfig) -> Self {
+        Self {
+            store,
+            config,
+            runs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Start a run: create store records, a worktree, and the agent loop.
+    /// Returns the run id.
+    pub async fn start_run(&self, params: StartRunParams) -> Result<i64, String> {
+        // Project + work order + run rows (ADR 0011: one active project).
+        let project = match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => p,
+            None => self
+                .store
+                .create_active_project("Default")
+                .await
+                .map_err(fmt)?,
+        };
+        let title: String = params.goal.chars().take(80).collect();
+        let work_order = self
+            .store
+            .create_work_order(project.id, &title)
+            .await
+            .map_err(fmt)?;
+        let run = self.store.create_run(work_order.id).await.map_err(fmt)?;
+        self.store
+            .set_run_status(run.id, "running")
+            .await
+            .map_err(fmt)?;
+
+        // Dedicated worktree on a feature branch (ADR 0006).
+        let workspace = RunWorkspace::create(
+            &params.repo_path,
+            &self.config.worktrees_dir,
+            &run.id.to_string(),
+        )
+        .await
+        .map_err(|e| format!("worktree: {e}"))?;
+
+        // Provider + budget + controls.
+        let provider: Arc<dyn ModelProvider> = Arc::new(OpenAiProvider::new(OpenAiConfig {
+            id: format!("openai-compat:{}/{}", params.base_url, params.model),
+            base_url: params.base_url.clone(),
+            api_key: params.api_key.clone(),
+        }));
+        let budget = RunBudget::new(params.token_budget);
+        let control = RunControl::new();
+
+        self.runs.lock().await.insert(
+            run.id,
+            LiveRun {
+                control: control.clone(),
+                workspace,
+            },
+        );
+
+        // Event plumbing: the loop emits; a drainer task persists every
+        // event and stamps the terminal status from the RunFinished outcome.
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let _ = store.record_agent_event(run.id, &event).await;
+                if let AgentEvent::RunFinished { outcome } = &event {
+                    let status = match outcome {
+                        RunOutcome::FinalAnswer { .. } => "finished",
+                        RunOutcome::Cancelled => "cancelled",
+                        RunOutcome::BudgetExceeded { .. }
+                        | RunOutcome::MaxIterations { .. }
+                        | RunOutcome::ProviderError { .. } => "failed",
+                    };
+                    let _ = store.set_run_status(run.id, status).await;
+                }
+            }
+        });
+
+        let spec = RunSpec {
+            goal: params.goal.clone(),
+            config: AgentConfig {
+                model: params.model.clone(),
+                ..Default::default()
+            },
+        };
+        let workspace_path = self
+            .runs
+            .lock()
+            .await
+            .get(&run.id)
+            .map(|live| live.workspace.path().to_path_buf())
+            .ok_or_else(|| "run vanished".to_string())?;
+        tokio::spawn(async move {
+            let outcome = run_agent(
+                provider,
+                default_tools(),
+                workspace_path,
+                spec,
+                control,
+                budget,
+                tx,
+            )
+            .await;
+            let _ = outcome; // terminal status is stamped by the drainer task
+        });
+
+        Ok(run.id)
+    }
+
+    /// Pause a live run.
+    pub async fn pause(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id).await?.pause();
+        self.store
+            .set_run_status(run_id, "paused")
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Resume a paused run.
+    pub async fn resume(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id).await?.resume();
+        self.store
+            .set_run_status(run_id, "running")
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Cancel a live run.
+    pub async fn cancel(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id).await?.cancel();
+        Ok(())
+    }
+
+    /// Events of a run after `after_seq`, in order (spectate polling).
+    pub async fn events(&self, run_id: i64, after_seq: i64) -> Result<Vec<RunEvent>, String> {
+        let all = self.store.list_run_events(run_id).await.map_err(fmt)?;
+        Ok(all.into_iter().filter(|e| e.seq > after_seq).collect())
+    }
+
+    /// The run's cumulative diff (committed + dirty + untracked).
+    pub async fn diff(&self, run_id: i64) -> Result<String, String> {
+        let runs = self.runs.lock().await;
+        let live = runs
+            .get(&run_id)
+            .ok_or_else(|| format!("no live run {run_id}"))?;
+        live.workspace.diff().await.map_err(|e| e.to_string())
+    }
+
+    async fn control(&self, run_id: i64) -> Result<RunControl, String> {
+        let runs = self.runs.lock().await;
+        runs.get(&run_id)
+            .map(|live| live.control.clone())
+            .ok_or_else(|| format!("no live run {run_id}"))
+    }
+}
+
+fn fmt<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// Default paths under `$CROSSTREES_HOME` (or `./.crosstrees` in dev).
+pub fn default_config() -> ManagerConfig {
+    let home = std::env::var("CROSSTREES_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(".crosstrees"));
+    ManagerConfig {
+        worktrees_dir: home.join("worktrees"),
+    }
+}
+
+/// Default store path under `$CROSSTREES_HOME`.
+pub fn default_store_path() -> PathBuf {
+    let home = std::env::var("CROSSTREES_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(".crosstrees"));
+    home.join("crosstrees.db")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Minimal SSE body: one content delta, then Done.
+    const SSE_DONE: &str =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\ndata: [DONE]\n\n";
+
+    /// A temp git repo to be the operator's repository.
+    async fn test_repo(dir: &Path) -> PathBuf {
+        let repo = dir.join("repo");
+        tokio::fs::create_dir_all(&repo).await.unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.email", "test@crosstrees"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            tokio::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .output()
+                .await
+                .unwrap();
+        }
+        tokio::fs::write(repo.join("README.md"), "# repo\n")
+            .await
+            .unwrap();
+        tokio::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        tokio::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        repo
+    }
+
+    async fn wait_for_status(store: &Store, run_id: i64, want: &str) -> bool {
+        for _ in 0..100 {
+            let row = sqlx_probe(store, run_id).await;
+            if row.as_deref() == Some(want) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    async fn sqlx_probe(store: &Store, run_id: i64) -> Option<String> {
+        use sqlx::Row;
+        sqlx::query("SELECT status FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(store.pool())
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get::<String, _>("status"))
+    }
+
+    #[tokio::test]
+    async fn start_run_executes_against_stub_provider_and_persists_events() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "say hello".into(),
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: repo,
+                token_budget: None,
+            })
+            .await
+            .expect("start_run");
+
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "run should finish"
+        );
+        let events = manager.events(run_id, 0).await.unwrap();
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert!(kinds.contains(&"run_started"), "{kinds:?}");
+        assert!(kinds.contains(&"content_delta"), "{kinds:?}");
+        assert!(kinds.contains(&"run_finished"), "{kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_a_run() {
+        let server = MockServer::start().await;
+        // A single turn that asks for a long-running command.
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"argv\\\":[\\\"sleep\\\",\\\"30\\\"]}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "sleep forever".into(),
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: repo,
+                token_budget: None,
+            })
+            .await
+            .expect("start_run");
+
+        // Give the loop a moment to reach the tool, then cancel.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        manager.cancel(run_id).await.unwrap();
+
+        assert!(
+            wait_for_status(&store, run_id, "cancelled").await,
+            "run should be cancelled"
+        );
+    }
+}

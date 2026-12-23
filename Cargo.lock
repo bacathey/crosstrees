@@ -561,8 +561,18 @@ version = "0.0.0"
 name = "crosstrees-shell"
 version = "0.0.0"
 dependencies = [
+ "crosstrees-agents-native",
+ "crosstrees-harness",
+ "crosstrees-store",
+ "futures",
+ "serde",
+ "serde_json",
+ "sqlx",
  "tauri",
  "tauri-build",
+ "tempfile",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]
