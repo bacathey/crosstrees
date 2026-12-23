@@ -70,6 +70,10 @@ impl RunWorkspace {
             .to_string();
         let repo = PathBuf::from(toplevel);
         tokio::fs::create_dir_all(parent_dir).await?;
+        // Absolute paths only: git commands run with current_dir(repo), so a
+        // relative worktree path would land inside the repo instead of
+        // next to the app. Canonicalize the (now existing) parent.
+        let parent_dir = parent_dir.canonicalize()?;
 
         let branch = format!("crosstrees/run-{run_id}");
         let worktree = parent_dir.join(format!("run-{run_id}"));
@@ -279,6 +283,38 @@ mod tests {
         ws2.cleanup_with_branch().await.unwrap();
         let branches = git(&["branch", "--list"], Some(&repo)).await.unwrap();
         assert!(!branches.contains("run-10"), "{branches}");
+    }
+
+    #[tokio::test]
+    async fn relative_parent_dir_yields_absolute_worktree_outside_repo() {
+        // Regression: a relative parent used to be handed to `git worktree
+        // add`, which runs with current_dir(repo) — the worktree landed
+        // inside the operator's repo while tools looked for it relative to
+        // the process cwd. The returned path must be absolute and real.
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+
+        // A relative parent, resolved against the test process cwd (use
+        // target/ so nothing pollutes the source tree).
+        let rel_parent = std::path::PathBuf::from("target/ct-relative-ws-test");
+        let ws = RunWorkspace::create(&repo, &rel_parent, "rel-1")
+            .await
+            .unwrap();
+
+        assert!(ws.path().is_absolute(), "worktree path must be absolute");
+        assert!(ws.path().exists(), "worktree must exist at its path");
+        assert!(ws.path().join("README.md").exists());
+        assert!(
+            !ws.path().starts_with(&repo),
+            "worktree must not live inside the repo"
+        );
+        assert_eq!(
+            ws.path().parent().unwrap(),
+            rel_parent.canonicalize().unwrap()
+        );
+
+        ws.cleanup_with_branch().await.unwrap();
+        let _ = tokio::fs::remove_dir_all(&rel_parent).await;
     }
 
     #[tokio::test]

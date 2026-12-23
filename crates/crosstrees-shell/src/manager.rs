@@ -254,10 +254,10 @@ async fn validate_repo_path(repo: &Path) -> Result<(), String> {
 }
 
 /// Default paths under `$CROSSTREES_HOME` (or `./.crosstrees` in dev).
+/// Paths are made absolute: the process cwd can differ between the UI,
+/// the shell binary, and git subprocesses.
 pub fn default_config() -> ManagerConfig {
-    let home = std::env::var("CROSSTREES_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(".crosstrees"));
+    let home = default_home();
     ManagerConfig {
         worktrees_dir: home.join("worktrees"),
         // Provider cap configurable later via settings; unlimited for now.
@@ -269,10 +269,21 @@ pub fn default_config() -> ManagerConfig {
 
 /// Default store path under `$CROSSTREES_HOME`.
 pub fn default_store_path() -> PathBuf {
+    default_home().join("crosstrees.db")
+}
+
+/// `$CROSSTREES_HOME`, absolutized against the process cwd.
+fn default_home() -> PathBuf {
     let home = std::env::var("CROSSTREES_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(".crosstrees"));
-    home.join("crosstrees.db")
+    if home.is_absolute() {
+        home
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(home))
+            .unwrap_or(home)
+    }
 }
 
 #[cfg(test)]
