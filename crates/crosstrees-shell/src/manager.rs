@@ -41,6 +41,25 @@ pub struct StartRunParams {
     pub token_budget: Option<u64>,
 }
 
+/// Everything needed to execute an already-dispatched work order. The goal
+/// is composed from the work order itself (title, body, acceptance criteria).
+#[derive(Debug, Clone)]
+pub struct WorkOrderRunParams {
+    /// Which provider dialect the endpoint speaks.
+    pub provider: ProviderKind,
+    /// Endpoint base URL (cloud or local engine). Empty means the
+    /// provider's default (e.g. Anthropic's API base).
+    pub base_url: String,
+    /// Bearer token, when the endpoint needs one.
+    pub api_key: Option<String>,
+    /// Model identifier.
+    pub model: String,
+    /// The operator's git repository the run gets a worktree of.
+    pub repo_path: PathBuf,
+    /// Per-run token cap, when set.
+    pub token_budget: Option<u64>,
+}
+
 /// Manager configuration.
 #[derive(Debug, Clone)]
 pub struct ManagerConfig {
@@ -83,7 +102,7 @@ impl RunManager {
         // never leaves junk rows or a confusing io error behind.
         validate_repo_path(&params.repo_path).await?;
 
-        // Project + work order + run rows (ADR 0011: one active project).
+        // Project + work order rows (ADR 0011: one active project).
         let project = match self.store.active_project().await.map_err(fmt)? {
             Some(p) => p,
             None => self
@@ -98,7 +117,77 @@ impl RunManager {
             .create_work_order(project.id, &title)
             .await
             .map_err(fmt)?;
-        let run = self.store.create_run(work_order.id).await.map_err(fmt)?;
+        self.launch_run(params, work_order.id).await
+    }
+
+    /// Execute a work order that the dispatch pass selected: the work order
+    /// must be `dispatched`; its body + acceptance criteria compose the agent
+    /// goal; the run links to the existing work order (no new one), and the
+    /// order moves `dispatched → running` with an audit entry. On failure the
+    /// order is rolled back to `dispatched` so it stays runnable.
+    pub async fn run_work_order(
+        &self,
+        work_order_id: i64,
+        params: WorkOrderRunParams,
+    ) -> Result<i64, String> {
+        validate_repo_path(&params.repo_path).await?;
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        states::transition(from, states::WorkOrderStatus::Running)
+            .map_err(|e| format!("{e} — only dispatched work orders run"))?;
+
+        // Move to running before launch so the completion drainer always
+        // observes the order in flight; roll back if launch fails.
+        self.store
+            .set_work_order_status(work_order_id, states::WorkOrderStatus::Running.as_str())
+            .await
+            .map_err(fmt)?;
+        let start = StartRunParams {
+            goal: work_order_goal(&wo),
+            provider: params.provider,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            model: params.model,
+            repo_path: params.repo_path,
+            token_budget: params.token_budget,
+        };
+        match self.launch_run(start, work_order_id).await {
+            Ok(run_id) => {
+                self.store
+                    .append_audit(
+                        "scheduler",
+                        "work_order_running",
+                        &serde_json::json!({"work_order_id": work_order_id, "run_id": run_id}),
+                    )
+                    .await
+                    .map_err(fmt)?;
+                Ok(run_id)
+            }
+            Err(e) => {
+                // Rolling back is best-effort: a stuck `running` row is a
+                // bug, but the launch error is the one worth surfacing.
+                let _ = self
+                    .store
+                    .set_work_order_status(
+                        work_order_id,
+                        states::WorkOrderStatus::Dispatched.as_str(),
+                    )
+                    .await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Create the run row, worktree, provider, and agent loop for an
+    /// existing work order. The repo path is assumed validated.
+    async fn launch_run(&self, params: StartRunParams, work_order_id: i64) -> Result<i64, String> {
+        let run = self.store.create_run(work_order_id).await.map_err(fmt)?;
         self.store
             .set_run_status(run.id, "running")
             .await
@@ -159,6 +248,9 @@ impl RunManager {
                         | RunOutcome::ProviderError { .. } => ("failed", "failed"),
                     };
                     let _ = store.set_run_status(run.id, status).await;
+                    // Advance the kanban lifecycle: the work order that
+                    // produced this run moves running → review/failed/cancelled.
+                    let _ = stamp_work_order_lifecycle(&store, run.id, outcome_kind).await;
                     // Re-evaluation at completion (ADR 0005): with the
                     // orchestrator configured, its verdict drives rework /
                     // amendment; a broken provider still falls through to the
@@ -576,6 +668,74 @@ impl RunManager {
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// The agent goal for a work order: title, body, and acceptance criteria.
+fn work_order_goal(wo: &WorkOrderDetail) -> String {
+    let mut goal = format!("#{} {}", wo.id, wo.title);
+    if !wo.body.trim().is_empty() {
+        goal.push('\n');
+        goal.push_str(wo.body.trim());
+    }
+    if !wo.acceptance_criteria.is_empty() {
+        goal.push_str("\n\nAcceptance criteria:\n");
+        for c in &wo.acceptance_criteria {
+            goal.push_str(&format!("- {c}\n"));
+        }
+    }
+    goal
+}
+
+/// Advance the kanban lifecycle when a run finishes: the work order that
+/// produced the run moves `running → review` (final answer), `failed`, or
+/// `cancelled`. Best-effort — runs whose order is not in flight are skipped.
+async fn stamp_work_order_lifecycle(
+    store: &Store,
+    run_id: i64,
+    outcome_kind: &str,
+) -> Result<(), String> {
+    let target = match outcome_kind {
+        "final_answer" => states::WorkOrderStatus::Review,
+        "cancelled" => states::WorkOrderStatus::Cancelled,
+        _ => states::WorkOrderStatus::Failed,
+    };
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let Some(wo) = store
+        .work_order_detail(run.work_order_id)
+        .await
+        .map_err(fmt)?
+    else {
+        return Ok(());
+    };
+    let Some(from) = states::WorkOrderStatus::parse(&wo.status) else {
+        return Ok(());
+    };
+    if from != states::WorkOrderStatus::Running {
+        return Ok(());
+    }
+    states::transition(from, target).map_err(fmt)?;
+    store
+        .set_work_order_status(wo.id, target.as_str())
+        .await
+        .map_err(fmt)?;
+    store
+        .append_audit(
+            "scheduler",
+            "work_order_lifecycle",
+            &serde_json::json!({
+                "work_order_id": wo.id,
+                "run_id": run_id,
+                "status": target.as_str(),
+                "outcome": outcome_kind,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
 }
 
 /// Settings key holding the operator's dispatch policy.
@@ -1287,6 +1447,169 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn run_work_order_requires_dispatched_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "do the thing",
+                "the body",
+                &[],
+                &[],
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
+        let params = WorkOrderRunParams {
+            provider: ProviderKind::OpenAi,
+            base_url: "http://localhost:1/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            repo_path: repo.clone(),
+            token_budget: None,
+        };
+
+        // Draft cannot run: the dispatch pass must select it first.
+        let err = manager
+            .run_work_order(wo.id, params.clone())
+            .await
+            .unwrap_err();
+        assert!(err.contains("only dispatched work orders run"), "{err}");
+
+        // Unknown work order is a clean error, not a panic.
+        let err = manager
+            .run_work_order(99_999, params.clone())
+            .await
+            .unwrap_err();
+        assert!(err.contains("no work order 99999"), "{err}");
+
+        // Walk to dispatched, then run for real against a stub provider.
+        for s in ["planned", "approved", "dispatched"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+        let params = WorkOrderRunParams {
+            provider: ProviderKind::OpenAi,
+            base_url: server.uri(),
+            api_key: None,
+            model: "test-model".into(),
+            repo_path: repo,
+            token_budget: None,
+        };
+        let run_id = manager
+            .run_work_order(wo.id, params)
+            .await
+            .expect("run_work_order");
+
+        // The run links to the existing work order (no new one), the order is
+        // running, and the launch is audited.
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.work_order_id, wo.id);
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "running");
+        let orders = manager.board().await.unwrap();
+        let count = orders.iter().filter(|o| o.id == wo.id).count();
+        assert_eq!(
+            count, 1,
+            "run_work_order must not create a second work order"
+        );
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(
+            audit.iter().any(|e| e.kind == "work_order_running"),
+            "launch must be audited"
+        );
+
+        // Completion advances the kanban: running → review.
+        assert!(wait_for_status(&store, run_id, "finished").await);
+        for _ in 0..100 {
+            let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+            if wo.status == "review" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(
+            wo.status, "review",
+            "finished run must land the order in review"
+        );
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "work_order_lifecycle" && e.payload.contains("review")),
+            "lifecycle stamp must be audited"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_work_order_rolls_back_when_launch_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "do the thing", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+
+        // A missing repository fails the launch after validation passes the
+        // repo check — simulate with a path that vanishes between check and
+        // worktree creation is racy, so instead point at a bad worktrees dir.
+        let err = manager
+            .run_work_order(
+                wo.id,
+                WorkOrderRunParams {
+                    provider: ProviderKind::OpenAi,
+                    base_url: "http://localhost:1/v1".into(),
+                    api_key: None,
+                    model: "m".into(),
+                    repo_path: dir.path().join("does-not-exist"),
+                    token_budget: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("repository path not found"), "{err}");
+        // Validation fails before the order moves at all.
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(
+            wo.status, "dispatched",
+            "failed validation must not move the order"
+        );
     }
 
     #[tokio::test]

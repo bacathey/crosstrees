@@ -38,6 +38,7 @@ const ORDERS: WorkOrderDetail[] = [
   order(2, "build the lexer", "running"),
   order(3, "write the grammar tests", "approved"),
   order(4, "polish the docs", "review"),
+  order(6, "wire up the REPL", "dispatched"),
 ];
 
 const BLOCKERS: BlockerRow[] = [
@@ -72,6 +73,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     resolve_blocker: async () => null,
     approve_plan: async () => null,
     dispatch_ready: async () => [],
+    run_work_order: async () => 42,
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
@@ -82,6 +84,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
 describe("ControlPlane", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    localStorage.clear();
     defaultRoute();
   });
   afterEach(cleanup);
@@ -110,6 +113,50 @@ describe("ControlPlane", () => {
     // The closeout gate error surfaces instead of closing.
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("closeout gate");
+  });
+
+  it("starts a run for a dispatched work order using saved run settings", async () => {
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+      }),
+    );
+    render(<ControlPlane />);
+    const board = await screen.findByTestId("board");
+    const inFlight = board.querySelector('[data-column="In flight"]');
+    fireEvent.click(
+      within(inFlight as HTMLElement).getByRole("button", { name: "Run" }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "run_work_order",
+        expect.objectContaining({
+          workOrderId: 6,
+          model: "qwen2.5-coder:7b",
+          repoPath: "/home/op/src/game",
+        }),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses to run a work order without run settings", async () => {
+    render(<ControlPlane />);
+    const board = await screen.findByTestId("board");
+    const inFlight = board.querySelector('[data-column="In flight"]');
+    fireEvent.click(
+      within(inFlight as HTMLElement).getByRole("button", { name: "Run" }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("No run settings");
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "run_work_order"),
+    ).toBe(false);
   });
 
   it("lists blockers and resolves them", async () => {

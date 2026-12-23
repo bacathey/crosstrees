@@ -14,9 +14,11 @@ import {
   sendDirective,
   type BlockerRow,
   type PlanRow,
+  runWorkOrder,
   type ProviderKind,
   type WorkOrderDetail,
 } from "./api";
+import { loadRunSettings } from "./runSettings";
 
 // Kanban columns: lifecycle states grouped for a bird's-eye glance.
 const COLUMNS: { label: string; statuses: string[] }[] = [
@@ -132,6 +134,33 @@ export default function ControlPlane() {
     }
   };
 
+  // Execute a dispatched work order on the last-used run settings (saved
+  // by the run console); the board refreshes to show it in flight.
+  const onRunOrder = async (id: number) => {
+    setError(null);
+    const s = loadRunSettings();
+    if (s === null || s.repoPath.trim() === "") {
+      setError(
+        "No run settings yet — configure the repository and endpoint in the Run tab first.",
+      );
+      return;
+    }
+    try {
+      await runWorkOrder({
+        workOrderId: id,
+        provider: s.provider,
+        baseUrl: s.baseUrl,
+        apiKey: s.apiKey.trim() === "" ? null : s.apiKey.trim(),
+        model: s.model,
+        repoPath: s.repoPath,
+        tokenBudget: null,
+      });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const onDispatch = async () => {
     try {
       await dispatchReady();
@@ -169,6 +198,9 @@ export default function ControlPlane() {
                 <article key={o.id} className="card">
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
+                  {o.status === "dispatched" && (
+                    <button onClick={() => void onRunOrder(o.id)}>Run</button>
+                  )}
                   {o.status === "review" && (
                     <button onClick={() => void onClose(o.id)}>Close</button>
                   )}

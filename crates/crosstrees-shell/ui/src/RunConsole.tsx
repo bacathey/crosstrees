@@ -14,6 +14,7 @@ import {
   type ProviderKind,
   type RunEvent,
 } from "./api";
+import { loadRunSettings, saveRunSettings } from "./runSettings";
 
 const OLLAMA_URL = "http://localhost:11434/v1";
 const ANTHROPIC_URL = "https://api.anthropic.com";
@@ -112,11 +113,15 @@ export function foldEvents(events: RunEvent[]): {
 
 export default function RunConsole() {
   const [goal, setGoal] = useState("");
-  const [provider, setProvider] = useState<ProviderKind>("openai");
-  const [baseUrl, setBaseUrl] = useState(OLLAMA_URL);
-  const [model, setModel] = useState("default");
-  const [apiKey, setApiKey] = useState("");
-  const [repoPath, setRepoPath] = useState("");
+  // Prefill from the last-used run settings so a dispatched work order
+  // started from the board runs on the same endpoint without retyping.
+  const [provider, setProvider] = useState<ProviderKind>(
+    () => loadRunSettings()?.provider ?? "openai",
+  );
+  const [baseUrl, setBaseUrl] = useState(() => loadRunSettings()?.baseUrl || OLLAMA_URL);
+  const [model, setModel] = useState(() => loadRunSettings()?.model || "default");
+  const [apiKey, setApiKey] = useState(() => loadRunSettings()?.apiKey ?? "");
+  const [repoPath, setRepoPath] = useState(() => loadRunSettings()?.repoPath ?? "");
   const [runId, setRunId] = useState<number | null>(null);
   const [status, setStatus] = useState<RunStatus>("idle");
   const [events, setEvents] = useState<RunEvent[]>([]);
@@ -228,6 +233,7 @@ export default function RunConsole() {
         repoPath,
         tokenBudget: null,
       });
+      saveRunSettings({ provider, baseUrl, apiKey, model, repoPath });
       setRunId(id);
       setStatus("running");
     } catch (e) {

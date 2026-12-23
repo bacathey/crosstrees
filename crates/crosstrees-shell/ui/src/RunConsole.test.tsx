@@ -66,6 +66,8 @@ function fillForm(goal: string) {
 describe("RunConsole", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    // Saved run settings persist across tests; each starts from defaults.
+    localStorage.clear();
   });
 
   afterEach(() => {

@@ -1,0 +1,42 @@
+// Run settings shared between the run console and the control plane: the
+// last-used connection settings, so a dispatched work order can be executed
+// from the board without retyping the endpoint every time.
+import type { ProviderKind } from "./api";
+
+export interface RunSettings {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  repoPath: string;
+}
+
+const KEY = "crosstrees.run-settings";
+
+export function loadRunSettings(): RunSettings | null {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RunSettings>;
+    if (typeof parsed.repoPath !== "string" || typeof parsed.model !== "string") {
+      return null;
+    }
+    return {
+      provider: parsed.provider === "anthropic" ? "anthropic" : "openai",
+      baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+      model: parsed.model,
+      repoPath: parsed.repoPath,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveRunSettings(s: RunSettings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable (private mode etc.): settings just don't persist */
+  }
+}

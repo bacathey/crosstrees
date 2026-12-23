@@ -182,3 +182,24 @@ export function closeWorkOrder(workOrderId: number): Promise<void> {
 export function dispatchReady(): Promise<unknown[]> {
   return invoke<unknown[]>("dispatch_ready");
 }
+
+/** Execute a dispatched work order as an agent run; returns the run id. */
+export function runWorkOrder(args: {
+  workOrderId: number;
+  provider?: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+  repoPath: string;
+  tokenBudget?: number | null;
+}): Promise<number> {
+  return invoke<number>("run_work_order", {
+    workOrderId: args.workOrderId,
+    provider: args.provider ?? "openai",
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+    repoPath: args.repoPath,
+    tokenBudget: args.tokenBudget ?? null,
+  });
+}

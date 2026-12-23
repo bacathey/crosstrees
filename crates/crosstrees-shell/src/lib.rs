@@ -6,7 +6,7 @@
 
 pub mod manager;
 
-use manager::{RunManager, StartRunParams};
+use manager::{RunManager, StartRunParams, WorkOrderRunParams};
 use tauri::{Manager as _, State};
 
 /// Start an agent run; returns the run id.
@@ -39,6 +39,39 @@ async fn start_run(
             repo_path: std::path::PathBuf::from(repo_path),
             token_budget,
         })
+        .await
+}
+
+/// Execute a dispatched work order as an agent run; returns the run id.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn run_work_order(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    repo_path: String,
+    token_budget: Option<u64>,
+) -> Result<i64, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
+    manager
+        .run_work_order(
+            work_order_id,
+            WorkOrderRunParams {
+                provider: kind,
+                base_url,
+                api_key,
+                model,
+                repo_path: std::path::PathBuf::from(repo_path),
+                token_budget,
+            },
+        )
         .await
 }
 
@@ -224,6 +257,7 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             start_run,
+            run_work_order,
             provider_health,
             provider_models,
             pause_run,
