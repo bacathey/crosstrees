@@ -130,6 +130,10 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
+    fleet_nodes: async () => [],
+    fleet_listener_url: async () => "ws://127.0.0.1:8710",
+    fleet_pair: async () => 1,
+    fleet_unpair: async () => true,
     ...overrides,
   });
 }
@@ -681,6 +685,134 @@ describe("ControlPlane", () => {
       }),
     );
     expect(await screen.findByText("saved")).toBeTruthy();
+  });
+
+  it("shows the fleet view with listener url and paired nodes", async () => {
+    defaultRoute({
+      fleet_nodes: async () => [
+        {
+          node: {
+            id: 3,
+            kind: "peer",
+            label: "workshop-laptop",
+            endpoint: "ws://192.168.1.50:8711",
+            status: "online",
+            node_id: "ab".repeat(32),
+            capabilities: "{}",
+            last_heartbeat_at: "2026-12-23 10:00:00",
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: true,
+          active_runs: 2,
+        },
+        {
+          node: {
+            id: 4,
+            kind: "peer",
+            label: "studio-desktop",
+            endpoint: null,
+            status: "paired",
+            node_id: "cd".repeat(32),
+            capabilities: "{}",
+            last_heartbeat_at: null,
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: false,
+          active_runs: 0,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    const fleet = await screen.findByTestId("fleet");
+    expect(screen.getByTestId("fleet-listener-url").textContent).toBe(
+      "ws://127.0.0.1:8710",
+    );
+    expect(fleet.textContent).toContain("workshop-laptop");
+    expect(screen.getByTestId("fleet-status-3").textContent).toBe("online");
+    expect(screen.getByTestId("fleet-active-3").textContent).toContain(
+      "active runs: 2",
+    );
+    expect(screen.getByTestId("fleet-status-4").textContent).toBe("paired");
+  });
+
+  it("pairs a node from the fleet form", async () => {
+    const nodes: { id: number; label: string; node_id: string | null }[] = [];
+    let counter = 0;
+    defaultRoute({
+      fleet_nodes: async () =>
+        nodes.map((n) => ({
+          node: {
+            id: n.id,
+            kind: "peer",
+            label: n.label,
+            endpoint: null,
+            status: "paired",
+            node_id: n.node_id,
+            capabilities: "{}",
+            last_heartbeat_at: null,
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: false,
+          active_runs: 0,
+        })),
+      fleet_pair: async (args: any) => {
+        counter += 1;
+        nodes.push({ id: counter, label: args.label, node_id: args.nodeId });
+        return counter;
+      },
+    });
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    fireEvent.change(screen.getByTestId("pair-label"), {
+      target: { value: "workshop-laptop" },
+    });
+    fireEvent.change(screen.getByTestId("pair-node-id"), {
+      target: { value: "ef".repeat(32) },
+    });
+    fireEvent.change(screen.getByTestId("pair-endpoint"), {
+      target: { value: "ws://192.168.1.50:8711" },
+    });
+    fireEvent.click(screen.getByTestId("pair-submit"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("fleet_pair", {
+        label: "workshop-laptop",
+        nodeId: "ef".repeat(32),
+        endpoint: "ws://192.168.1.50:8711",
+      }),
+    );
+    // The refreshed list shows the newly paired node.
+    expect(await screen.findByText("workshop-laptop")).toBeTruthy();
+    expect(screen.getByTestId("fleet-msg").textContent).toBe("paired");
+  });
+
+  it("unpairs a node from the fleet list", async () => {
+    const nodeId = "ab".repeat(32);
+    defaultRoute({
+      fleet_nodes: async () => [
+        {
+          node: {
+            id: 3,
+            kind: "peer",
+            label: "workshop-laptop",
+            endpoint: null,
+            status: "paired",
+            node_id: nodeId,
+            capabilities: "{}",
+            last_heartbeat_at: null,
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: false,
+          active_runs: 0,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    const nodeRow = await screen.findByTestId("fleet-node-3");
+    fireEvent.click(within(nodeRow).getByRole("button", { name: "Unpair" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("fleet_unpair", { nodeId }),
+    );
+    expect(screen.getByTestId("fleet-msg").textContent).toBe("unpaired");
   });
 
   it("restores saved orchestrator settings", async () => {

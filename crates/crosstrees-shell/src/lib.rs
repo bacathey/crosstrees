@@ -7,6 +7,9 @@
 pub mod fleet_host;
 pub mod manager;
 
+use std::sync::Arc;
+
+use fleet_host::FleetNodeSummary;
 use manager::{RunManager, StartRunParams, WorkOrderRunParams};
 use tauri::{Manager as _, State};
 
@@ -427,6 +430,42 @@ async fn orchestrator_chat(
     manager.orchestrator_chat(&directive).await
 }
 
+// ---------------------------------------------------------------- fleet
+
+/// The fleet view: every paired node joined with its live state.
+#[tauri::command]
+async fn fleet_nodes(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<Vec<FleetNodeSummary>, String> {
+    host.summary().await
+}
+
+/// The WebSocket URL the fleet listener bound (what peers dial).
+#[tauri::command]
+async fn fleet_listener_url(host: State<'_, Arc<fleet_host::FleetHost>>) -> Result<String, String> {
+    Ok(host.bound_url())
+}
+
+/// Pair a peer node by label + wire identity (ADR 0016).
+#[tauri::command]
+async fn fleet_pair(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+    label: String,
+    node_id: String,
+    endpoint: String,
+) -> Result<i64, String> {
+    host.pair(&label, &node_id, &endpoint).await
+}
+
+/// Revoke a paired node (fails while it still owns runs or leases).
+#[tauri::command]
+async fn fleet_unpair(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+    node_id: String,
+) -> Result<bool, String> {
+    host.unpair(&node_id).await
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -467,7 +506,11 @@ pub fn run() {
             get_orchestrator_settings,
             set_orchestrator_settings,
             orchestrator_chat,
-            close_work_order
+            close_work_order,
+            fleet_nodes,
+            fleet_listener_url,
+            fleet_pair,
+            fleet_unpair
         ])
         .setup(|app| {
             let config = manager::default_config();
@@ -484,10 +527,24 @@ pub fn run() {
             // dispatch passes per the operator's trigger settings; it runs on
             // its own store handle so it outlives any single request.
             let trigger_store = manager.store().clone();
+            // The fleet host (Phase 3) runs on its own store handle too:
+            // accept, dispatch-under-lease, heartbeat, reclaim.
+            let fleet_store = manager.store().clone();
             app.manage(manager);
             tauri::async_runtime::spawn(async move {
                 manager::trigger_loop(trigger_store, manager::TRIGGER_TICK_SECS).await;
             });
+            // A bind failure is logged, not fatal: the app still runs
+            // local-only; the fleet commands report the absence.
+            match tauri::async_runtime::block_on(fleet_host::FleetHost::start(
+                fleet_store,
+                fleet_host::FleetHostConfig::default(),
+            )) {
+                Ok(host) => {
+                    app.manage(host);
+                }
+                Err(error) => eprintln!("crosstrees: fleet host not started: {error}"),
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

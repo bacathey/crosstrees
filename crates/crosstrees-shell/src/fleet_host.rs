@@ -192,6 +192,31 @@ impl FleetHost {
         self.peers.lock().await.keys().cloned().collect()
     }
 
+    /// The fleet view: every registry row joined with its live state —
+    /// whether a handshaken session exists right now and how many runs the
+    /// peer is currently executing.
+    pub async fn summary(&self) -> Result<Vec<FleetNodeSummary>, String> {
+        let rows = self.store.list_nodes().await.map_err(fmt)?;
+        let peers = self.peers.lock().await;
+        let mut out = Vec::with_capacity(rows.len());
+        for node in rows {
+            let live = match node.node_id.as_deref() {
+                Some(node_id) => peers.get(node_id).cloned(),
+                None => None,
+            };
+            let (connected, active_runs) = match live {
+                Some(conn) => (true, conn.live.lock().await.len()),
+                None => (false, 0),
+            };
+            out.push(FleetNodeSummary {
+                node,
+                connected,
+                active_runs,
+            });
+        }
+        Ok(out)
+    }
+
     // ---- dispatch ----
 
     /// Dispatch a run to a connected peer under a fresh lease. The lease is
@@ -917,6 +942,38 @@ mod tests {
         )
         .await;
         assert!(result.is_err(), "unpaired hello must be refused");
+    }
+
+    #[tokio::test]
+    async fn summary_joins_registry_rows_with_live_state() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+
+        // Paired but not connected: the registry knows it, the peers map does not.
+        let summary = host.summary().await.unwrap();
+        assert_eq!(summary.len(), 1);
+        assert!(!summary[0].connected);
+        assert_eq!(summary[0].active_runs, 0);
+
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, false); // silent: no run scripts
+        assert!(
+            eventually(|| async { host.summary().await.unwrap()[0].connected }).await,
+            "peer registers as connected in the summary"
+        );
+
+        // A dispatched run shows up as an active run on the peer.
+        let (order_id, run_id) = seeded_run(&store).await;
+        host.dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        let summary = host.summary().await.unwrap();
+        assert_eq!(summary[0].active_runs, 1, "dispatched run counts as active");
+        node.abort();
     }
 
     #[tokio::test]

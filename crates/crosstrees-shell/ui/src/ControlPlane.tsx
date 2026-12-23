@@ -13,7 +13,11 @@ import {
   fetchDefects,
   fetchDelivery,
   fetchEvidence,
+  fetchFleetListenerUrl,
+  fetchFleetNodes,
   fetchMilestones,
+  fleetPair,
+  fleetUnpair,
   fetchOrchestratorSettings,
   fetchPlans,
   fetchTriggerSettings,
@@ -32,6 +36,7 @@ import {
   type BurnDown,
   type DeliverySummary,
   type EvidenceRow,
+  type FleetNodeSummary,
   type MilestoneProgress,
   type PlanRow,
   runWorkOrder,
@@ -202,6 +207,13 @@ export default function ControlPlane() {
   const [burnDown, setBurnDown] = useState<BurnDown | null>(null);
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Fleet view (Phase 3): paired nodes, live state, listener URL, pair form.
+  const [fleetNodes, setFleetNodes] = useState<FleetNodeSummary[]>([]);
+  const [fleetListenerUrl, setFleetListenerUrl] = useState("");
+  const [fleetLabel, setFleetLabel] = useState("");
+  const [fleetNodeId, setFleetNodeId] = useState("");
+  const [fleetEndpoint, setFleetEndpoint] = useState("");
+  const [fleetMsg, setFleetMsg] = useState<string | null>(null);
   // Trigger bus settings (timer + git-ref watch).
   const [timerSecs, setTimerSecs] = useState("0");
   const [watchRepo, setWatchRepo] = useState("");
@@ -246,6 +258,23 @@ export default function ControlPlane() {
     }
   }, []);
 
+  // The fleet view is a thin skin over FleetHost: nodes, live state, and
+  // pairing (registry == allowlist, ADR 0016). Loaded on its own cadence so
+  // a fleet hiccup never breaks the board, and the board never breaks the fleet.
+  const refreshFleet = useCallback(async () => {
+    try {
+      const [nodes, listenerUrl] = await Promise.all([
+        fetchFleetNodes(),
+        fetchFleetListenerUrl(),
+      ]);
+      setFleetNodes(nodes ?? []);
+      setFleetListenerUrl(listenerUrl ?? "");
+    } catch {
+      /* the fleet host may not be running; the section says so */
+      setFleetNodes([]);
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     // Restore saved orchestrator settings, if any.
@@ -272,7 +301,39 @@ export default function ControlPlane() {
         /* trigger pane stays at defaults */
       }
     })();
-  }, [refresh]);
+    void refreshFleet();
+  }, [refresh, refreshFleet]);
+
+  const onPairNode = async () => {
+    setFleetMsg(null);
+    setError(null);
+    try {
+      await fleetPair({
+        label: fleetLabel.trim(),
+        nodeId: fleetNodeId.trim(),
+        endpoint: fleetEndpoint.trim(),
+      });
+      setFleetLabel("");
+      setFleetNodeId("");
+      setFleetEndpoint("");
+      setFleetMsg("paired");
+      await refreshFleet();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onUnpairNode = async (nodeId: string) => {
+    setFleetMsg(null);
+    setError(null);
+    try {
+      await fleetUnpair(nodeId);
+      setFleetMsg("unpaired");
+      await refreshFleet();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   const onResolve = async (id: number) => {
     await resolveBlocker(id);
@@ -578,6 +639,104 @@ export default function ControlPlane() {
             </div>
           );
         })}
+      </div>
+
+      <h3>Fleet</h3>
+      <div data-testid="fleet">
+        {fleetListenerUrl !== "" && (
+          <p>
+            Listener: <code data-testid="fleet-listener-url">{fleetListenerUrl}</code>
+          </p>
+        )}
+        {fleetNodes.length === 0 ? (
+          <p>No paired nodes.</p>
+        ) : (
+          <ul className="fleet-list" data-testid="fleet-list">
+            {fleetNodes.map((n) => (
+              <li key={n.node.id} data-testid={`fleet-node-${n.node.id}`}>
+                <strong>{n.node.label}</strong>{" "}
+                <span
+                  className="badge"
+                  data-testid={`fleet-status-${n.node.id}`}
+                >
+                  {n.connected ? "online" : n.node.status}
+                </span>{" "}
+                {n.node.node_id !== null && (
+                  <code title={n.node.node_id}>
+                    {n.node.node_id.slice(0, 12)}…
+                  </code>
+                )}{" "}
+                <span data-testid={`fleet-active-${n.node.id}`}>
+                  active runs: {n.active_runs}
+                </span>{" "}
+                {n.node.node_id !== null && (
+                  <button
+                    onClick={() =>
+                      void onUnpairNode(n.node.node_id as string)
+                    }
+                  >
+                    Unpair
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onPairNode();
+          }}
+          className="pair-form"
+        >
+          <label>
+            Label
+            <input
+              aria-label="Node label"
+              data-testid="pair-label"
+              value={fleetLabel}
+              onChange={(e) => setFleetLabel(e.target.value)}
+              placeholder="e.g. workshop-laptop"
+            />
+          </label>{" "}
+          <label>
+            Node ID
+            <input
+              aria-label="Node id"
+              data-testid="pair-node-id"
+              value={fleetNodeId}
+              onChange={(e) => setFleetNodeId(e.target.value)}
+              placeholder="64-hex identity from the node"
+            />
+          </label>{" "}
+          <label>
+            Endpoint
+            <input
+              aria-label="Node endpoint"
+              data-testid="pair-endpoint"
+              value={fleetEndpoint}
+              onChange={(e) => setFleetEndpoint(e.target.value)}
+              placeholder="ws://host:port"
+            />
+          </label>{" "}
+          <button
+            type="submit"
+            data-testid="pair-submit"
+            disabled={
+              fleetLabel.trim() === "" ||
+              fleetNodeId.trim() === "" ||
+              fleetEndpoint.trim() === ""
+            }
+          >
+            Pair node
+          </button>{" "}
+          {fleetMsg !== null && (
+            <span role="status" data-testid="fleet-msg">
+              {fleetMsg}
+            </span>
+          )}
+        </form>
+        <button onClick={() => void refreshFleet()}>Refresh fleet</button>
       </div>
 
       <h3>Blockers</h3>

@@ -352,6 +352,56 @@ export function closeWorkOrder(workOrderId: number): Promise<void> {
   return invoke<void>("close_work_order", { workOrderId });
 }
 
+// ---------------------------------------------------------------- fleet
+
+/** A node registry row (pairing registry == allowlist, ADR 0016). */
+export interface FleetNodeRow {
+  id: number;
+  kind: string;
+  label: string;
+  endpoint: string | null;
+  status: string;
+  node_id: string | null;
+  capabilities: string;
+  last_heartbeat_at: string | null;
+  created_at: string;
+}
+
+/** A registry row joined with its live state (fleet view). */
+export interface FleetNodeSummary {
+  node: FleetNodeRow;
+  connected: boolean;
+  active_runs: number;
+}
+
+/** The fleet view: every paired node joined with its live state. */
+export function fetchFleetNodes(): Promise<FleetNodeSummary[]> {
+  return invoke<FleetNodeSummary[]>("fleet_nodes");
+}
+
+/** The WebSocket URL the fleet listener bound (what peers dial). */
+export function fetchFleetListenerUrl(): Promise<string> {
+  return invoke<string>("fleet_listener_url");
+}
+
+/** Pair a peer node by label + wire identity (ADR 0016). */
+export function fleetPair(args: {
+  label: string;
+  nodeId: string;
+  endpoint: string;
+}): Promise<number> {
+  return invoke<number>("fleet_pair", {
+    label: args.label,
+    nodeId: args.nodeId,
+    endpoint: args.endpoint,
+  });
+}
+
+/** Revoke a paired node. */
+export function fleetUnpair(nodeId: string): Promise<boolean> {
+  return invoke<boolean>("fleet_unpair", { nodeId });
+}
+
 export function dispatchReady(): Promise<unknown[]> {
   return invoke<unknown[]>("dispatch_ready");
 }
