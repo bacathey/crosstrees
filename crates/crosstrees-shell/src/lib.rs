@@ -232,6 +232,15 @@ async fn resolve_blocker(manager: State<'_, RunManager>, id: i64) -> Result<(), 
     manager.resolve_blocker(id).await
 }
 
+/// The evidence attached to a work order — what the close gate is looking at.
+#[tauri::command]
+async fn evidence(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+) -> Result<Vec<crosstrees_store::control_plane::Evidence>, String> {
+    manager.work_order_evidence(work_order_id).await
+}
+
 /// The defect triage view (ADR 0017): non-terminal defects of the active project.
 #[tauri::command]
 async fn defects(
@@ -426,6 +435,7 @@ pub fn run() {
             defects,
             triage_defect,
             resolve_defect,
+            evidence,
             override_resource_gate,
             answer_clarification,
             review_gate_decision,

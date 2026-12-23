@@ -10,6 +10,7 @@ import {
   fetchBurnDown,
   fetchDefects,
   fetchDelivery,
+  fetchEvidence,
   fetchMilestones,
   fetchOrchestratorSettings,
   fetchPlans,
@@ -28,6 +29,7 @@ import {
   type DefectRow,
   type BurnDown,
   type DeliverySummary,
+  type EvidenceRow,
   type MilestoneProgress,
   type PlanRow,
   runWorkOrder,
@@ -35,6 +37,55 @@ import {
   type WorkOrderDetail,
 } from "./api";
 import { loadRunSettings } from "./runSettings";
+
+// Per-card details: the order body plus the evidence attached to it — the
+// operator's window into what the close gate is looking at. Fetched on demand
+// so the board stays light.
+function OrderDetails({ order }: { order: WorkOrderDetail }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<EvidenceRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (next && items === null) {
+      try {
+        setItems(await fetchEvidence(order.id));
+      } catch (e) {
+        setErr(String(e));
+      }
+    }
+  };
+  return (
+    <span data-testid={`details-${order.id}`}>
+      <button onClick={() => void toggle()}>{open ? "hide details" : "details"}</button>
+      {open && (
+        <span>
+          {err !== null && <em>{err}</em>}
+          {order.body !== "" && <p>{order.body}</p>}
+          {items !== null &&
+            (items.length === 0 ? (
+              <p>No evidence attached.</p>
+            ) : (
+              <ul>
+                {items.map((ev) => (
+                  <li key={ev.id}>
+                    <span className="badge">{ev.kind}</span> {ev.label}
+                    <br />
+                    <code>
+                      {ev.payload.length > 200
+                        ? `${ev.payload.slice(0, 200)}…`
+                        : ev.payload}
+                    </code>
+                  </li>
+                ))}
+              </ul>
+            ))}
+        </span>
+      )}
+    </span>
+  );
+}
 
 // Kanban columns: lifecycle states grouped for a bird's-eye glance.
 const COLUMNS: { label: string; statuses: string[] }[] = [
@@ -407,6 +458,7 @@ export default function ControlPlane() {
                       ~{o.estimated_hours}h est · {o.estimate_confidence}
                     </span>
                   )}
+                  <OrderDetails order={o} />
                   {o.status === "dispatched" && (
                     <button onClick={() => void onRunOrder(o.id)}>Run</button>
                   )}

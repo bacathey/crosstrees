@@ -18,7 +18,7 @@ use crosstrees_harness::{
     ProviderBudget, ProviderKind, RunBudget,
 };
 use crosstrees_store::control_plane::{
-    BlockerRow, Defect, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
+    BlockerRow, Defect, Evidence, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
 };
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
@@ -662,6 +662,18 @@ impl RunManager {
             .await
             .map_err(fmt)?;
         Ok(())
+    }
+
+    /// The evidence attached to a work order — the operator's window into
+    /// what the close gate is looking at (test output, review verdicts, spike
+    /// findings). Unknown work orders are refused, not silently empty.
+    pub async fn work_order_evidence(&self, work_order_id: i64) -> Result<Vec<Evidence>, String> {
+        self.store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        self.store.list_evidence(work_order_id).await.map_err(fmt)
     }
 
     /// The defect triage view (ADR 0017): every non-terminal defect of the
@@ -3232,6 +3244,37 @@ mod tests {
             .await
             .unwrap();
         assert!(store.list_evidence(task.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn work_order_evidence_is_the_close_gate_window() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Unknown work orders are refused, not silently empty.
+        let err = manager.work_order_evidence(999).await.unwrap_err();
+        assert!(err.contains("no work order 999"), "{err}");
+
+        // An order without evidence honestly reports none.
+        assert!(manager.work_order_evidence(wo.id).await.unwrap().is_empty());
+
+        // Attached evidence is the operator's window into the close gate.
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "12 passed")
+            .await
+            .unwrap();
+        store
+            .attach_evidence(wo.id, "review", "adversarial review (m)", "REVIEW: LGTM")
+            .await
+            .unwrap();
+        let ev = manager.work_order_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].kind, "test_output");
+        assert_eq!(ev[1].payload, "REVIEW: LGTM");
     }
 
     #[tokio::test]

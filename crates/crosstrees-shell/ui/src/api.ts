@@ -184,6 +184,20 @@ export function resolveBlocker(id: number): Promise<void> {
   return invoke<void>("resolve_blocker", { id });
 }
 
+/** One piece of closeout evidence attached to a work order. */
+export interface EvidenceRow {
+  id: number;
+  work_order_id: number;
+  kind: string;
+  label: string;
+  payload: string;
+}
+
+/** The evidence attached to a work order — what the close gate sees. */
+export function fetchEvidence(workOrderId: number): Promise<EvidenceRow[]> {
+  return invoke<EvidenceRow[]>("evidence", { workOrderId });
+}
+
 /** A non-terminal defect awaiting operator triage (ADR 0017). */
 export interface DefectRow {
   id: number;

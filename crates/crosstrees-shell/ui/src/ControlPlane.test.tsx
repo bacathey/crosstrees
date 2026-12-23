@@ -113,6 +113,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     defects: async () => [],
     triage_defect: async () => null,
     resolve_defect: async () => null,
+    evidence: async () => [],
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -156,6 +157,40 @@ describe("ControlPlane", () => {
       .getByTestId("board")
       .querySelector('[data-column="In flight"]');
     expect(inFlight?.textContent).toContain("spike");
+  });
+
+  it("shows a work order's evidence on demand (close gate window)", async () => {
+    defaultRoute({
+      evidence: async (args: any) => {
+        if (args.workOrderId === 4) {
+          return [
+            {
+              id: 31,
+              work_order_id: 4,
+              kind: "test_review",
+              label: "test review (qwen)",
+              payload: "Coverage is adequate.\nREVIEW: LGTM",
+            },
+          ];
+        }
+        return [];
+      },
+    });
+    render(<ControlPlane />);
+    // Wait for the board to actually load before interacting.
+    await screen.findByTestId("details-4");
+    // Order 4 ("polish the docs", in review): evidence loads on demand.
+    fireEvent.click(within(screen.getByTestId("details-4")).getByText("details"));
+    const shown = await screen.findByTestId("details-4");
+    await waitFor(() => expect(shown.textContent).toContain("test_review"));
+    expect(shown.textContent).toContain("Coverage is adequate.");
+
+    // An order without evidence honestly says so — never silent.
+    fireEvent.click(within(screen.getByTestId("details-1")).getByText("details"));
+    const none = await screen.findByTestId("details-1");
+    await waitFor(() =>
+      expect(none.textContent).toContain("No evidence attached."),
+    );
   });
 
   it("triages open defects inline (ADR 0017)", async () => {
