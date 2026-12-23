@@ -6,6 +6,7 @@
 //! phases that need them (no speculative surface).
 
 pub mod control_plane;
+pub mod fleet;
 pub mod repo;
 
 use std::path::Path;
