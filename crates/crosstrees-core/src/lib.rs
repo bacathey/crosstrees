@@ -14,6 +14,6 @@ pub use policy::{
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
 pub use states::{
-    transition, transition_defect, transition_plan, DefectStatus, PlanStatus, TransitionError,
-    WorkOrderStatus,
+    require_closeout_evidence, transition, transition_defect, transition_plan, DefectStatus,
+    PlanStatus, TransitionError, WorkOrderStatus,
 };

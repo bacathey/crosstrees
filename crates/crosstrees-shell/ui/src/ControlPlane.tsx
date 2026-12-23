@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   approvePlan,
+  closeWorkOrder,
   dispatchReady,
   fetchBlockers,
   fetchBoard,
@@ -121,6 +122,16 @@ export default function ControlPlane() {
     }
   };
 
+  const onClose = async (id: number) => {
+    setError(null);
+    try {
+      await closeWorkOrder(id);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const onDispatch = async () => {
     try {
       await dispatchReady();
@@ -158,6 +169,9 @@ export default function ControlPlane() {
                 <article key={o.id} className="card">
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
+                  {o.status === "review" && (
+                    <button onClick={() => void onClose(o.id)}>Close</button>
+                  )}
                 </article>
               ))}
             </div>

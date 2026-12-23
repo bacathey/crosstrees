@@ -264,9 +264,27 @@ pub fn transition_defect(
     }
 }
 
+/// The closeout gate (ARCHITECTURE §4): a work order closes as `done` only
+/// with evidence attached. `Done` is only reachable from `Review` in the
+/// state machine, so every close passes through here.
+pub fn require_closeout_evidence(has_evidence: bool) -> Result<(), String> {
+    if has_evidence {
+        Ok(())
+    } else {
+        Err("closeout gate: attach evidence before closing".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closeout_gate_requires_evidence() {
+        assert!(require_closeout_evidence(true).is_ok());
+        let err = require_closeout_evidence(false).unwrap_err();
+        assert!(err.contains("closeout gate"), "{err}");
+    }
 
     #[test]
     fn happy_path_work_order() {

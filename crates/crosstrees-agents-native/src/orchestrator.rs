@@ -427,6 +427,12 @@ impl Tool for CpTool {
                 let to = states::WorkOrderStatus::parse(&target)
                     .ok_or_else(|| ToolError::Invalid(format!("unknown status {target}")))?;
                 states::transition(from, to).map_err(|e| ToolError::Invalid(e.to_string()))?;
+                // Closeout gate: `done` requires attached evidence.
+                if to == states::WorkOrderStatus::Done {
+                    let evidence = self.store.list_evidence(id).await.map_err(store_err)?;
+                    crosstrees_core::require_closeout_evidence(!evidence.is_empty())
+                        .map_err(ToolError::Invalid)?;
+                }
                 self.store
                     .set_work_order_status(id, to.as_str())
                     .await
@@ -989,6 +995,38 @@ mod tests {
         let ready = store.ready_queue(1).await.unwrap();
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn closing_without_evidence_is_refused() {
+        let (store, orch) = setup().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let tools = orch.tools();
+        let mover = find_tool(&tools, "move_work_order");
+
+        let err = mover
+            .execute(&json!({"work_order_id": wo.id, "status": "done"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("closeout gate"), "{err}");
+
+        store
+            .attach_evidence(wo.id, "test_output", "green", "all tests passed")
+            .await
+            .unwrap();
+        mover
+            .execute(&json!({"work_order_id": wo.id, "status": "done"}), &ctx())
+            .await
+            .unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "done");
     }
 
     #[tokio::test]

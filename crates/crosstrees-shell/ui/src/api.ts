@@ -175,6 +175,10 @@ export function sendDirective(directive: string): Promise<string> {
   return invoke<string>("orchestrator_chat", { directive });
 }
 
+export function closeWorkOrder(workOrderId: number): Promise<void> {
+  return invoke<void>("close_work_order", { workOrderId });
+}
+
 export function dispatchReady(): Promise<unknown[]> {
   return invoke<unknown[]>("dispatch_ready");
 }

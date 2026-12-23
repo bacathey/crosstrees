@@ -431,6 +431,35 @@ impl RunManager {
         Ok(())
     }
 
+    /// Close a work order in review — the closeout gate (ARCHITECTURE §4):
+    /// `done` requires attached evidence; the close is audited.
+    pub async fn close_work_order(&self, id: i64) -> Result<(), String> {
+        let wo = self
+            .store
+            .work_order_detail(id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        states::transition(from, states::WorkOrderStatus::Done).map_err(|e| e.to_string())?;
+        let evidence = self.store.list_evidence(id).await.map_err(fmt)?;
+        crosstrees_core::require_closeout_evidence(!evidence.is_empty())?;
+        self.store
+            .set_work_order_status(id, states::WorkOrderStatus::Done.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "work_order_closed",
+                &serde_json::json!({"work_order_id": id, "evidence": evidence.len()}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// The orchestrator connection settings (settings-persisted).
     pub async fn orchestrator_settings(&self) -> Result<Option<OrchestratorSettings>, String> {
         let model = self
@@ -1223,6 +1252,41 @@ mod tests {
         assert!(audit
             .iter()
             .any(|e| e.kind == "plan_approved" && e.actor == "operator"));
+    }
+
+    #[tokio::test]
+    async fn close_work_order_requires_review_and_evidence() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Not in review yet: illegal transition.
+        let err = manager.close_work_order(wo.id).await.unwrap_err();
+        assert!(err.contains("illegal transition"), "{err}");
+
+        // Walk to review (store persists; the machine defines the path).
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+
+        // In review but no evidence: the closeout gate holds.
+        let err = manager.close_work_order(wo.id).await.unwrap_err();
+        assert!(err.contains("closeout gate"), "{err}");
+
+        // Attach evidence, then close.
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "all green")
+            .await
+            .unwrap();
+        manager.close_work_order(wo.id).await.unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "done");
+
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
     }
 
     #[tokio::test]

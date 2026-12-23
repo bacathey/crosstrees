@@ -201,6 +201,15 @@ async fn set_orchestrator_settings(
         .await
 }
 
+/// Close a work order in review (evidence-gated).
+#[tauri::command]
+async fn close_work_order(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+) -> Result<(), String> {
+    manager.close_work_order(work_order_id).await
+}
+
 /// One orchestrator chat turn; returns the final answer.
 #[tauri::command]
 async fn orchestrator_chat(
@@ -233,7 +242,8 @@ pub fn run() {
             approve_plan,
             get_orchestrator_settings,
             set_orchestrator_settings,
-            orchestrator_chat
+            orchestrator_chat,
+            close_work_order
         ])
         .setup(|app| {
             let config = manager::default_config();
