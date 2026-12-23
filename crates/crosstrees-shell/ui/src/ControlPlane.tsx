@@ -234,7 +234,7 @@ export default function ControlPlane() {
   // Adversarial review (ADR 0006): the reviewer is the orchestrator's
   // configured model (dissimilar from the implementer by construction in most
   // setups); the repository comes from the shared run settings.
-  const onReview = async (id: number) => {
+  const onReview = async (id: number, focus: string) => {
     setError(null);
     if (model.trim() === "") {
       setError(
@@ -252,6 +252,7 @@ export default function ControlPlane() {
     try {
       await reviewWorkOrder({
         workOrderId: id,
+        focus,
         provider,
         baseUrl,
         apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
@@ -362,7 +363,8 @@ export default function ControlPlane() {
                   )}
                   {o.status === "review" && (
                     <>
-                      <button onClick={() => void onReview(o.id)}>Review</button>{" "}
+                      <button onClick={() => void onReview(o.id, "code")}>Review</button>{" "}
+                      <button onClick={() => void onReview(o.id, "tests")}>Test review</button>{" "}
                       <button onClick={() => void onClose(o.id)}>Close</button>
                     </>
                   )}

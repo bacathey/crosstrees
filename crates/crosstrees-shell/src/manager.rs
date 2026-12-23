@@ -206,7 +206,18 @@ impl RunManager {
         work_order_id: i64,
         params: WorkOrderRunParams,
         allow_same_model: bool,
+        focus: &str,
     ) -> Result<i64, String> {
+        // ADR 0017: code review and test review are distinct activities.
+        let kind = match focus {
+            "code" => "review",
+            "tests" => "test_review",
+            other => {
+                return Err(format!(
+                    "unknown review focus {other:?} — use \"code\" or \"tests\""
+                ))
+            }
+        };
         validate_repo_path(&params.repo_path).await?;
         let wo = self
             .store
@@ -257,8 +268,13 @@ impl RunManager {
                 .map_err(fmt)?;
         }
         let base_ref = format!("crosstrees/run-{}", implementer.id);
+        let goal = if kind == "test_review" {
+            test_review_goal(&wo, &base_ref)
+        } else {
+            review_goal(&wo, &base_ref)
+        };
         let start = StartRunParams {
-            goal: review_goal(&wo, &base_ref),
+            goal,
             provider: params.provider,
             base_url: params.base_url,
             api_key: params.api_key,
@@ -267,7 +283,7 @@ impl RunManager {
             token_budget: params.token_budget,
         };
         let run_id = self
-            .launch_run(start, work_order_id, "review", Some(&base_ref))
+            .launch_run(start, work_order_id, kind, Some(&base_ref))
             .await?;
         self.store
             .append_audit(
@@ -276,6 +292,7 @@ impl RunManager {
                 &serde_json::json!({
                     "work_order_id": work_order_id,
                     "run_id": run_id,
+                    "focus": focus,
                     "reviewer_model": params.model,
                     "reviewer_provider": params.provider.key(),
                     "implementer_model": implementer.model,
@@ -392,10 +409,11 @@ impl RunManager {
                     // Advance the kanban lifecycle: the work order that
                     // produced this run moves running → review/failed/cancelled.
                     let _ = stamp_work_order_lifecycle(&store, run.id, outcome_kind).await;
-                    // Adversarial review runs (ADR 0006) stamp their verdict:
-                    // LGTM attaches review evidence, findings file a defect.
+                    // Adversarial review runs (ADR 0006) and test reviews
+                    // (ADR 0017) stamp their verdict: LGTM attaches evidence,
+                    // findings file a defect.
                     if let Ok(Some(run_row)) = store.run(run.id).await {
-                        if run_row.kind == "review" {
+                        if run_row.kind == "review" || run_row.kind == "test_review" {
                             let summary = match outcome {
                                 RunOutcome::FinalAnswer { content } => content.clone(),
                                 other => format!("run ended: {other:?}"),
@@ -878,6 +896,9 @@ impl RunManager {
         states::transition(from, states::WorkOrderStatus::Done).map_err(|e| e.to_string())?;
         let evidence = self.store.list_evidence(id).await.map_err(fmt)?;
         crosstrees_core::require_closeout_evidence(!evidence.is_empty())?;
+        // Mandatory tests (ADR 0017): test evidence, not just any evidence.
+        let kinds: Vec<String> = evidence.iter().map(|e| e.kind.clone()).collect();
+        crosstrees_core::require_test_evidence(&kinds)?;
         let gates = self.store.open_review_gates(id).await.map_err(fmt)?;
         crosstrees_core::require_review_gate_cleared(gates.len())?;
         self.store
@@ -1457,6 +1478,16 @@ fn review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
     )
 }
 
+/// The test-reviewer goal (ADR 0017 §4): the work order's own shape plus the
+/// testing protocol — review what the tests actually cover and how well, then
+/// end with an exact verdict line the drainer can parse honestly.
+fn test_review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
+    format!(
+        "{work}\n\nYou are a test reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Focus strictly on testing: (1) coverage — do the tests exercise every acceptance criterion and the changed code paths? (2) efficacy — would the tests actually fail if the implementation were wrong (assert meaningful behavior, not tautologies)? (3) gaps — name the missing cases: edge conditions, error paths, regressions this change could introduce. If the change ships without tests, that is a blocking gap. End your final answer with a verdict line: exactly `REVIEW: LGTM` when coverage, efficacy, and gaps are satisfactory, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of test gaps.",
+        work = work_order_goal(wo),
+    )
+}
+
 /// Stamp the verdict of a finished review run (ADR 0006): LGTM attaches the
 /// review as closeout evidence; CHANGES REQUESTED files an open defect from
 /// the findings; anything else is honestly recorded as `unclear`. Every
@@ -1480,14 +1511,21 @@ async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Resu
         .await
         .map_err(fmt)?
         .ok_or_else(|| format!("no work order {}", run.work_order_id))?;
+    // ADR 0017: code review and test review are distinct kinds; each stamps
+    // its own evidence/defect flavor so the closeout test gate is meaningful.
+    let (evidence_kind, evidence_label, defect_prefix) = if run.kind == "test_review" {
+        ("test_review", "test review", "test gaps on")
+    } else {
+        ("review", "adversarial review", "review findings on")
+    };
     let mut defect_id = None;
     match verdict {
         "lgtm" => {
             store
                 .attach_evidence(
                     wo.id,
-                    "review",
-                    &format!("adversarial review ({})", run.model),
+                    evidence_kind,
+                    &format!("{evidence_label} ({})", run.model),
                     summary,
                 )
                 .await
@@ -1498,7 +1536,7 @@ async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Resu
                 .report_defect(
                     wo.project_id,
                     Some(run.id),
-                    &format!("review findings on #{}: {}", wo.id, wo.title),
+                    &format!("{defect_prefix} #{}: {}", wo.id, wo.title),
                     summary,
                     "unknown",
                 )
@@ -2420,7 +2458,12 @@ mod tests {
 
         // Not in review: refused.
         let err = manager
-            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "code",
+            )
             .await
             .unwrap_err();
         assert!(err.contains("only work orders in review"), "{err}");
@@ -2431,7 +2474,12 @@ mod tests {
 
         // No implementing run recorded: nothing to review against.
         let err = manager
-            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "code",
+            )
             .await
             .unwrap_err();
         assert!(err.contains("no implementing run"), "{err}");
@@ -2455,14 +2503,24 @@ mod tests {
 
         // Same family, same dialect: refused without explicit allowance.
         let err = manager
-            .launch_review_run(wo.id, review_params(&repo, "qwen2.5-coder:32b"), false)
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "qwen2.5-coder:32b"),
+                false,
+                "code",
+            )
             .await
             .unwrap_err();
         assert!(err.contains("not dissimilar"), "{err}");
 
         // Small-setup allowance: audited override, review run launches.
         let run_id = manager
-            .launch_review_run(wo.id, review_params(&repo, "qwen2.5-coder:32b"), true)
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "qwen2.5-coder:32b"),
+                true,
+                "code",
+            )
             .await
             .unwrap();
         let run = store.run(run_id).await.unwrap().unwrap();
@@ -2474,7 +2532,12 @@ mod tests {
 
         // A genuinely dissimilar reviewer needs no allowance.
         let run2 = manager
-            .launch_review_run(wo.id, review_params(&repo, "claude-sonnet-4-5"), false)
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "code",
+            )
             .await
             .unwrap();
         let run2 = store.run(run2).await.unwrap().unwrap();
@@ -2544,6 +2607,132 @@ mod tests {
         assert!(verdicts
             .iter()
             .any(|e| e.payload.contains("changes_requested")));
+    }
+
+    #[tokio::test]
+    async fn closeout_requires_test_evidence() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+
+        // ADR 0017: non-test evidence does not satisfy the closeout gate.
+        store
+            .attach_evidence(wo.id, "pr_link", "PR #1", "https://example.test/pr/1")
+            .await
+            .unwrap();
+        let err = manager.close_work_order(wo.id).await.unwrap_err();
+        assert!(err.contains("test gate (ADR 0017)"), "{err}");
+
+        // Test evidence passes the gate.
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "all green")
+            .await
+            .unwrap();
+        manager.close_work_order(wo.id).await.unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "done");
+    }
+
+    #[tokio::test]
+    async fn test_review_kind_and_verdicts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let impl_run = store
+            .create_run_with_meta(wo.id, "openai-compat", "qwen2.5-coder:7b", "implement")
+            .await
+            .unwrap();
+        let status = std::process::Command::new("git")
+            .args([
+                "-C",
+                repo.to_str().unwrap(),
+                "branch",
+                &format!("crosstrees/run-{}", impl_run.id),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // Unknown focus: refused before anything launches.
+        let err = manager
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "lint",
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown review focus"), "{err}");
+
+        // focus "tests" launches a test_review run (ADR 0017).
+        let run_id = manager
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "tests",
+            )
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "test_review");
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "review");
+
+        // A passed test review attaches test evidence; findings file defects
+        // titled "test gaps on" — the closeout gate counts only these.
+        let tr = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "test_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(&store, tr.id, "Coverage is adequate.\nREVIEW: LGTM")
+            .await
+            .unwrap();
+        let ev = store.list_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "test_review");
+        assert!(ev[0].label.contains("test review"), "{}", ev[0].label);
+
+        let tr2 = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "test_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(
+            &store,
+            tr2.id,
+            "1. error path untested\nREVIEW: CHANGES REQUESTED",
+        )
+        .await
+        .unwrap();
+        let defects = store.list_defects(project.id, true).await.unwrap();
+        assert_eq!(defects.len(), 1);
+        assert!(
+            defects[0].title.contains("test gaps on"),
+            "{}",
+            defects[0].title
+        );
     }
 
     #[tokio::test]

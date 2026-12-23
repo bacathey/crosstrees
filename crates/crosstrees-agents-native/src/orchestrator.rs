@@ -429,12 +429,15 @@ impl Tool for CpTool {
                 let to = states::WorkOrderStatus::parse(&target)
                     .ok_or_else(|| ToolError::Invalid(format!("unknown status {target}")))?;
                 states::transition(from, to).map_err(|e| ToolError::Invalid(e.to_string()))?;
-                // Closeout gates: `done` requires attached evidence and a
-                // decided pre-PR review gate.
+                // Closeout gates: `done` requires attached evidence, test
+                // evidence specifically (ADR 0017), and a decided pre-PR
+                // review gate.
                 if to == states::WorkOrderStatus::Done {
                     let evidence = self.store.list_evidence(id).await.map_err(store_err)?;
                     crosstrees_core::require_closeout_evidence(!evidence.is_empty())
                         .map_err(ToolError::Invalid)?;
+                    let kinds: Vec<String> = evidence.iter().map(|e| e.kind.clone()).collect();
+                    crosstrees_core::require_test_evidence(&kinds).map_err(ToolError::Invalid)?;
                     let gates = self.store.open_review_gates(id).await.map_err(store_err)?;
                     crosstrees_core::require_review_gate_cleared(gates.len())
                         .map_err(ToolError::Invalid)?;

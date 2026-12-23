@@ -287,6 +287,21 @@ pub fn require_review_gate_cleared(open_review_gates: usize) -> Result<(), Strin
     }
 }
 
+/// The mandatory-tests gate (ADR 0017): a work order closes only with test
+/// evidence — either recorded `test_output` (tests ran) or a passed
+/// `test_review` (a dissimilar model reviewed coverage/efficacy/gaps). Any
+/// other evidence (PR links, screenshots) does not substitute.
+pub fn require_test_evidence(kinds: &[String]) -> Result<(), String> {
+    if kinds
+        .iter()
+        .any(|k| k == "test_output" || k == "test_review")
+    {
+        Ok(())
+    } else {
+        Err("test gate (ADR 0017): attach test evidence (test_output) or pass a test review before closing".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +318,15 @@ mod tests {
         assert!(require_review_gate_cleared(0).is_ok());
         let err = require_review_gate_cleared(1).unwrap_err();
         assert!(err.contains("review gate"), "{err}");
+    }
+
+    #[test]
+    fn test_gate_requires_test_evidence() {
+        let s = |v: &str| v.to_string();
+        assert!(require_test_evidence(&[s("pr_link")]).is_err());
+        assert!(require_test_evidence(&[]).is_err());
+        assert!(require_test_evidence(&[s("test_output")]).is_ok());
+        assert!(require_test_evidence(&[s("pr_link"), s("test_review")]).is_ok());
     }
 
     #[test]

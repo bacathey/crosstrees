@@ -270,6 +270,7 @@ describe("ControlPlane", () => {
         "launch_review_run",
         expect.objectContaining({
           workOrderId: 4,
+          focus: "code",
           provider: "anthropic",
           model: "claude-sonnet-4-5",
           repoPath: "/home/op/src/game",
@@ -278,6 +279,44 @@ describe("ControlPlane", () => {
       ),
     );
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("launches a test review with focus tests (ADR 0017)", async () => {
+    // Same setup as the code-review test: run settings + orchestrator model.
+    defaultRoute({
+      get_orchestrator_settings: async () => ({
+        provider: "anthropic",
+        base_url: "",
+        api_key: null,
+        model: "claude-sonnet-4-5",
+      }),
+    });
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+      }),
+    );
+    render(<ControlPlane />);
+    const board = await screen.findByTestId("board");
+    const review = board.querySelector('[data-column="Review"]');
+    fireEvent.click(
+      within(review as HTMLElement).getByRole("button", { name: "Test review" }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "launch_review_run",
+        expect.objectContaining({
+          workOrderId: 4,
+          focus: "tests",
+          allowSameModel: false,
+        }),
+      ),
+    );
   });
 
   it("refuses to review without a configured reviewer model", async () => {

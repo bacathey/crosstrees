@@ -76,8 +76,9 @@ async fn run_work_order(
 }
 
 /// Launch an adversarial review run for a work order in `review`
-/// (ADR 0006). The reviewer must be dissimilar from the implementer unless
-/// `allow_same_model` explicitly permits self-review for small setups.
+/// (ADR 0006). `focus` is "code" (adversarial review) or "tests" (test
+/// review, ADR 0017). The reviewer must be dissimilar from the implementer
+/// unless `allow_same_model` explicitly permits self-review for small setups.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn launch_review_run(
@@ -90,6 +91,7 @@ async fn launch_review_run(
     repo_path: String,
     token_budget: Option<u64>,
     allow_same_model: bool,
+    focus: String,
 ) -> Result<i64, String> {
     let kind = match provider.as_deref() {
         None | Some("") => crosstrees_harness::ProviderKind::default(),
@@ -108,6 +110,7 @@ async fn launch_review_run(
                 token_budget,
             },
             allow_same_model,
+            &focus,
         )
         .await
 }

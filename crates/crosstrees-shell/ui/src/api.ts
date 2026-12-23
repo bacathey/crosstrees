@@ -279,12 +279,14 @@ export function runWorkOrder(args: {
 }
 
 /**
- * Launch an adversarial review run for a work order in review (ADR 0006).
+ * Launch a review run for a work order in review (ADR 0006). `focus` is
+ * "code" (adversarial code review) or "tests" (test review, ADR 0017).
  * The reviewer must be dissimilar from the implementer unless
  * `allowSameModel` explicitly permits self-review for small setups.
  */
 export function reviewWorkOrder(args: {
   workOrderId: number;
+  focus: string;
   provider?: ProviderKind;
   baseUrl: string;
   apiKey?: string | null;
@@ -294,6 +296,7 @@ export function reviewWorkOrder(args: {
 }): Promise<number> {
   return invoke<number>("launch_review_run", {
     workOrderId: args.workOrderId,
+    focus: args.focus,
     provider: args.provider ?? "openai",
     baseUrl: args.baseUrl,
     apiKey: args.apiKey ?? null,
