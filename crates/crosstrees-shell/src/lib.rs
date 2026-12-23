@@ -13,7 +13,7 @@ use tauri::{Manager as _, State};
 // The arg list mirrors the UI form 1:1; splitting it would only move the
 // unpacking around.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::needless_pass_by_value)]
+
 #[tauri::command]
 async fn start_run(
     manager: State<'_, RunManager>,

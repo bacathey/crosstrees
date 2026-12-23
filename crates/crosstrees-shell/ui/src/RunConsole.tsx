@@ -294,6 +294,11 @@ export default function RunConsole() {
           id="model"
           value={model}
           onChange={(e) => setModel(e.target.value)}
+          placeholder={
+            provider === "anthropic"
+              ? "e.g. claude-sonnet-4-5"
+              : "e.g. llama3.2, gpt-4o-mini"
+          }
         />
         <label htmlFor="api-key">API key</label>
         <input
