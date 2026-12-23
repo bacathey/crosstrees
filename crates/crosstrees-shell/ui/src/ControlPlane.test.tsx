@@ -115,6 +115,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     resolve_defect: async () => null,
     evidence: async () => [],
     attach_evidence_note: async () => null,
+    estimate_work_order: async () => null,
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -224,6 +225,31 @@ describe("ControlPlane", () => {
       expect(calls).toEqual([
         { workOrderId: 2, kind: "test_output", label: "", payload: "12 passed" },
       ]),
+    );
+  });
+
+  it("lets the operator set a standing estimate (ADR 0012)", async () => {
+    const calls: any[] = [];
+    defaultRoute({
+      estimate_work_order: async (args: any) => {
+        calls.push(args);
+      },
+    });
+    render(<ControlPlane />);
+    await screen.findByTestId("details-3");
+    fireEvent.click(within(screen.getByTestId("details-3")).getByText("details"));
+    const card = screen.getByTestId("details-3");
+    const hoursInput = await within(card).findByLabelText("Estimate hours");
+    const estimateBtn = within(card).getByText("Estimate") as HTMLButtonElement;
+    // Empty hours: the Estimate button stays disabled.
+    expect(estimateBtn.disabled).toBe(true);
+    fireEvent.change(hoursInput, { target: { value: "6" } });
+    fireEvent.change(within(card).getByLabelText("Estimate confidence"), {
+      target: { value: "high" },
+    });
+    fireEvent.click(estimateBtn);
+    await waitFor(() =>
+      expect(calls).toEqual([{ workOrderId: 3, hours: 6, confidence: "high" }]),
     );
   });
 

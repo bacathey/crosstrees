@@ -6,6 +6,7 @@ import {
   attachEvidenceNote,
   closeWorkOrder,
   dispatchReady,
+  estimateWorkOrder,
   fetchBlockers,
   fetchBoard,
   fetchBurnDown,
@@ -42,7 +43,14 @@ import { loadRunSettings } from "./runSettings";
 // Per-card details: the order body plus the evidence attached to it — the
 // operator's window into what the close gate is looking at. Fetched on demand
 // so the board stays light.
-function OrderDetails({ order }: { order: WorkOrderDetail }) {
+function OrderDetails({
+  order,
+  onChanged,
+}: {
+  order: WorkOrderDetail;
+  /** Board-level refresh (estimates land on cards and the burn-down). */
+  onChanged: () => Promise<void>;
+}) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<EvidenceRow[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -50,6 +58,9 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
   const [kind, setKind] = useState("");
   const [label, setLabel] = useState("");
   const [payload, setPayload] = useState("");
+  // Standing effort estimate (ADR 0012): hours + confidence label.
+  const [hours, setHours] = useState("");
+  const [confidence, setConfidence] = useState("medium");
   const toggle = async () => {
     const next = !open;
     setOpen(next);
@@ -69,6 +80,20 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
       setLabel("");
       setPayload("");
       setItems(await fetchEvidence(order.id));
+    } catch (e) {
+      setErr(String(e));
+    }
+  };
+  const estimate = async () => {
+    setErr(null);
+    try {
+      await estimateWorkOrder({
+        workOrderId: order.id,
+        hours: Number(hours),
+        confidence,
+      });
+      setHours("");
+      await onChanged();
     } catch (e) {
       setErr(String(e));
     }
@@ -125,6 +150,32 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
             />{" "}
             <button type="submit" disabled={kind.trim() === "" || payload.trim() === ""}>
               Attach
+            </button>
+          </form>
+          <form
+            className="estimate-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void estimate();
+            }}
+          >
+            <input
+              aria-label="Estimate hours"
+              placeholder="estimate (working-hours)"
+              value={hours}
+              onChange={(e) => setHours(e.target.value)}
+            />{" "}
+            <select
+              aria-label="Estimate confidence"
+              value={confidence}
+              onChange={(e) => setConfidence(e.target.value)}
+            >
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>{" "}
+            <button type="submit" disabled={hours.trim() === ""}>
+              Estimate
             </button>
           </form>
         </span>
@@ -504,7 +555,7 @@ export default function ControlPlane() {
                       ~{o.estimated_hours}h est · {o.estimate_confidence}
                     </span>
                   )}
-                  <OrderDetails order={o} />
+                  <OrderDetails order={o} onChanged={refresh} />
                   {o.status === "dispatched" && (
                     <button onClick={() => void onRunOrder(o.id)}>Run</button>
                   )}

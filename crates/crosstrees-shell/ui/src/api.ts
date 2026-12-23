@@ -198,6 +198,15 @@ export function fetchEvidence(workOrderId: number): Promise<EvidenceRow[]> {
   return invoke<EvidenceRow[]>("evidence", { workOrderId });
 }
 
+/** Set a standing effort estimate in working-hours (ADR 0012, audited). */
+export function estimateWorkOrder(args: {
+  workOrderId: number;
+  hours: number;
+  confidence: string;
+}): Promise<void> {
+  return invoke<void>("estimate_work_order", args);
+}
+
 /** The operator attaches a piece of closeout evidence directly (audited). */
 export function attachEvidenceNote(args: {
   workOrderId: number;
