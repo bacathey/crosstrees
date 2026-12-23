@@ -631,6 +631,34 @@ impl FleetHost {
                 .map_err(fmt)?;
             reclaimed.push(run_id);
         }
+        // Re-dispatch: reclaimed work returns to the pool and is offered to
+        // the remaining connected peers right away (best-effort — a controller
+        // with no live peers leaves the pool for a later pass). This is the
+        // kill-a-peer-mid-run recovery: the sweep alone un-sticks the order.
+        if !reclaimed.is_empty() {
+            match self.dispatch_ready_orders(None).await {
+                Ok(records) => {
+                    for record in &records {
+                        self.store
+                            .append_audit(
+                                "fleet",
+                                "fleet_redispatched",
+                                &serde_json::json!({
+                                    "work_order_id": record.work_order_id,
+                                    "run_id": record.run_id,
+                                    "node_label": record.node_label,
+                                }),
+                            )
+                            .await
+                            .map_err(fmt)?;
+                    }
+                }
+                Err(_) => {
+                    // No peers (or no repo configured): the orders stay in the
+                    // pool until the next dispatch pass. Not an error.
+                }
+            }
+        }
         Ok(reclaimed)
     }
 
@@ -1298,6 +1326,76 @@ mod tests {
             "the refusal is audited: {audit:?}"
         );
         node.abort();
+    }
+
+    #[tokio::test]
+    async fn reclaim_redispatches_lapsed_work_to_a_surviving_peer() {
+        let (host, store) = test_host().await;
+        // The doomed peer: paired and running, but its lease already lapsed.
+        let ghost = NodeIdentity::generate();
+        host.pair("doomed", &ghost.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        // The survivor: connected and ready to take over.
+        let survivor = NodeIdentity::generate();
+        host.pair("survivor", &survivor.node_id(), "ws://127.0.0.1:2")
+            .await
+            .unwrap();
+        let session = connect_node(&host.bound_url(), &survivor).await;
+        let node = spawn_fake_node(session, false);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&survivor.node_id()) })
+                .await,
+            "survivor connects"
+        );
+        host.set_fleet_settings("/home/builder/game", "")
+            .await
+            .unwrap();
+
+        // The doomed peer's lapsed-lease run: order `running`, lease expired.
+        let (order_id, run_id) = seeded_run(&store).await;
+        let ghost_row = store
+            .node_by_identity(&ghost.node_id())
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .create_lease("assign-lost", "assign-lost", run_id, ghost_row.id, -1)
+            .await
+            .unwrap();
+
+        let reclaimed = host.reclaim_once().await.unwrap();
+        assert_eq!(reclaimed, vec![run_id]);
+
+        // The lapsed attempt is stamped failed…
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.status, "failed");
+        // …and the order went the full circle: pool → re-dispatch → running
+        // again on the survivor, under a fresh lease.
+        let order = store.work_order_detail(order_id).await.unwrap().unwrap();
+        assert_eq!(order.status, "running", "the survivor took the work over");
+        let live = store
+            .active_leases_for_run(newest_run_id(&store, order_id).await)
+            .await
+            .unwrap();
+        assert_eq!(live.len(), 1, "exactly one live lease after re-dispatch");
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit.iter().any(|e| e.kind == "fleet_redispatched"),
+            "the take-over is audited"
+        );
+        node.abort();
+    }
+
+    /// The newest run of a work order — the re-dispatched attempt.
+    async fn newest_run_id(store: &Store, work_order_id: i64) -> i64 {
+        use sqlx::Row;
+        sqlx::query("SELECT id FROM runs WHERE work_order_id = ? ORDER BY id DESC LIMIT 1")
+            .bind(work_order_id)
+            .fetch_one(store.pool())
+            .await
+            .expect("the re-dispatch created a run")
+            .get("id")
     }
 
     #[tokio::test]
