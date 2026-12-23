@@ -13,6 +13,7 @@ use tauri::{Manager as _, State};
 // The arg list mirrors the UI form 1:1; splitting it would only move the
 // unpacking around.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
 async fn start_run(
     manager: State<'_, RunManager>,
@@ -40,6 +41,24 @@ async fn start_run(
             token_budget,
         })
         .await
+}
+
+/// Probe a provider endpoint: reachable + key OK?
+#[tauri::command]
+async fn provider_health(
+    manager: State<'_, RunManager>,
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<crosstrees_harness::Health, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
+    Ok(manager
+        .provider_health(kind, &base_url, api_key.as_deref())
+        .await)
 }
 
 /// Pause a running run.
@@ -80,7 +99,13 @@ async fn run_diff(manager: State<'_, RunManager>, run_id: i64) -> Result<String,
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            start_run, pause_run, resume_run, cancel_run, run_events, run_diff
+            start_run,
+            provider_health,
+            pause_run,
+            resume_run,
+            cancel_run,
+            run_events,
+            run_diff
         ])
         .setup(|app| {
             let config = manager::default_config();

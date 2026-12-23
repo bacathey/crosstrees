@@ -191,6 +191,26 @@ describe("RunConsole", () => {
     expect(startArgs.apiKey).toBe("sk-ant-test");
   });
 
+  it("probes provider health on demand", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "provider_health") {
+        return { Healthy: { detail: "1 models" } };
+      }
+      return null;
+    });
+
+    render(<RunConsole />);
+    fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("health").textContent).toContain("connected"),
+    );
+    const call = invokeMock.mock.calls.find(([c]) => c === "provider_health");
+    const args = call?.[1] as { provider: string; baseUrl: string };
+    expect(args.provider).toBe("openai");
+    expect(args.baseUrl).toBe("http://localhost:11434/v1");
+  });
+
   it("defaults to the OpenAI-compatible provider", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "start_run") return 1;

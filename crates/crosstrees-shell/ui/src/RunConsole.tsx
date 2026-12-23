@@ -6,6 +6,7 @@ import {
   fetchDiff,
   fetchEvents,
   pauseRun,
+  providerHealth,
   resumeRun,
   startRun,
   type ProviderKind,
@@ -117,6 +118,8 @@ export default function RunConsole() {
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [healthMsg, setHealthMsg] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
   const lastSeqRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -189,6 +192,28 @@ export default function RunConsole() {
     }
   };
 
+  const onProbe = async () => {
+    setProbing(true);
+    setHealthMsg(null);
+    setError(null);
+    try {
+      const h = await providerHealth({
+        provider,
+        baseUrl,
+        apiKey: apiKey.trim() === "" ? null : apiKey,
+      });
+      if ("Healthy" in h) {
+        setHealthMsg(`connected — ${h.Healthy.detail}`);
+      } else {
+        setHealthMsg(`unreachable — ${h.Unhealthy.reason}`);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setProbing(false);
+    }
+  };
+
   const onPause = async () => {
     if (runId === null) return;
     await pauseRun(runId);
@@ -249,11 +274,21 @@ export default function RunConsole() {
           <option value="anthropic">Anthropic (Claude)</option>
         </select>
         <label htmlFor="base-url">Provider endpoint</label>
-        <input
-          id="base-url"
-          value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
-        />
+        <div className="row">
+          <input
+            id="base-url"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+          <button
+            type="button"
+            onClick={() => void onProbe()}
+            disabled={probing || baseUrl.trim() === ""}
+          >
+            {probing ? "Testing…" : "Test connection"}
+          </button>
+        </div>
+        {healthMsg !== null && <p data-testid="health">{healthMsg}</p>}
         <label htmlFor="model">Model</label>
         <input
           id="model"

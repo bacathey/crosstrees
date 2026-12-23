@@ -11,7 +11,7 @@ use crosstrees_agents_native::{
     RunWorkspace,
 };
 use crosstrees_harness::{
-    AnthropicConfig, AnthropicProvider, ModelProvider, OpenAiConfig, OpenAiProvider,
+    AnthropicConfig, AnthropicProvider, Health, ModelProvider, OpenAiConfig, OpenAiProvider,
     ProviderBudget, ProviderKind, RunBudget,
 };
 use crosstrees_store::{repo::RunEvent, Store};
@@ -110,18 +110,12 @@ impl RunManager {
         .map_err(|e| format!("worktree: {e}"))?;
 
         // Provider + budget + controls.
-        let provider: Arc<dyn ModelProvider> = match params.provider {
-            ProviderKind::OpenAi => Arc::new(OpenAiProvider::new(OpenAiConfig {
-                id: format!("openai-compat:{}/{}", params.base_url, params.model),
-                base_url: params.base_url.clone(),
-                api_key: params.api_key.clone(),
-            })),
-            ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(AnthropicConfig {
-                id: format!("anthropic:{}", params.model),
-                base_url: params.base_url.clone(),
-                api_key: params.api_key.clone(),
-            })),
-        };
+        let provider = build_provider(
+            params.provider,
+            &params.base_url,
+            params.api_key.as_deref(),
+            &params.model,
+        );
         let budget = RunBudget::new(params.token_budget);
         let provider_key = format!("{}|{}|{}", params.provider, params.base_url, params.model);
         let provider_budget = {
@@ -222,6 +216,18 @@ impl RunManager {
         Ok(())
     }
 
+    /// Probe a provider endpoint without starting a run: is it reachable,
+    /// and does the (optional) API key check out?
+    pub async fn provider_health(
+        &self,
+        provider: ProviderKind,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Health {
+        let p = build_provider(provider, base_url, api_key, "probe");
+        p.health().await
+    }
+
     /// Events of a run after `after_seq`, in order (spectate polling).
     pub async fn events(&self, run_id: i64, after_seq: i64) -> Result<Vec<RunEvent>, String> {
         let all = self.store.list_run_events(run_id).await.map_err(fmt)?;
@@ -247,6 +253,27 @@ impl RunManager {
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// Build the adapter for a provider kind from operator-supplied settings.
+fn build_provider(
+    kind: ProviderKind,
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+) -> Arc<dyn ModelProvider> {
+    match kind {
+        ProviderKind::OpenAi => Arc::new(OpenAiProvider::new(OpenAiConfig {
+            id: format!("openai-compat:{base_url}/{model}"),
+            base_url: base_url.to_string(),
+            api_key: api_key.map(str::to_string),
+        })),
+        ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(AnthropicConfig {
+            id: format!("anthropic:{model}"),
+            base_url: base_url.to_string(),
+            api_key: api_key.map(str::to_string),
+        })),
+    }
 }
 
 /// Fail fast with an actionable message when the repo path is unusable.
@@ -503,6 +530,53 @@ mod tests {
         assert!(
             wait_for_status(&store, run_id, "cancelled").await,
             "run should be cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_health_probes_endpoints() {
+        let server = MockServer::start().await;
+        // OpenAI-style model listing on /models.
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "m1"}]
+            })))
+            .mount(&server)
+            .await;
+        // Anthropic-style listing on /v1/models, but refusing our key.
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "type": "error", "error": {"type": "authentication_error", "message": "bad key"}
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let healthy = manager
+            .provider_health(ProviderKind::OpenAi, &server.uri(), None)
+            .await;
+        assert!(
+            matches!(healthy, crosstrees_harness::Health::Healthy { .. }),
+            "{healthy:?}"
+        );
+
+        let unhealthy = manager
+            .provider_health(ProviderKind::Anthropic, &server.uri(), Some("bad"))
+            .await;
+        assert!(
+            matches!(unhealthy, crosstrees_harness::Health::Unhealthy { .. }),
+            "{unhealthy:?}"
         );
     }
 

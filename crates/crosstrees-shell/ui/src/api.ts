@@ -33,6 +33,23 @@ export function startRun(args: StartRunArgs): Promise<number> {
   });
 }
 
+/** Provider health, as reported by the backend probe. */
+export type ProviderHealth =
+  | { Healthy: { detail: string } }
+  | { Unhealthy: { reason: string } };
+
+export function providerHealth(args: {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+}): Promise<ProviderHealth> {
+  return invoke<ProviderHealth>("provider_health", {
+    provider: args.provider,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+  });
+}
+
 export function pauseRun(runId: number): Promise<void> {
   return invoke<void>("pause_run", { runId });
 }

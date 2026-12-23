@@ -115,3 +115,10 @@ h1 {
 }
 
 .reasoning { color: #8b949e; }
+
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.row input { flex: 1; }
