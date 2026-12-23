@@ -60,6 +60,24 @@ async fn provider_health(
         .await)
 }
 
+/// Model ids offered by a provider endpoint.
+#[tauri::command]
+async fn provider_models(
+    manager: State<'_, RunManager>,
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<crosstrees_harness::ModelInfo>, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
+    manager
+        .provider_models(kind, &base_url, api_key.as_deref())
+        .await
+}
+
 /// Pause a running run.
 #[tauri::command]
 async fn pause_run(manager: State<'_, RunManager>, run_id: i64) -> Result<(), String> {
@@ -100,6 +118,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_run,
             provider_health,
+            provider_models,
             pause_run,
             resume_run,
             cancel_run,

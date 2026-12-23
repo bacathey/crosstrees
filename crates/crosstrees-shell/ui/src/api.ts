@@ -50,6 +50,24 @@ export function providerHealth(args: {
   });
 }
 
+/** A model offered by a provider endpoint. */
+export interface ModelInfo {
+  id: string;
+  display_name: string | null;
+}
+
+export function providerModels(args: {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+}): Promise<ModelInfo[]> {
+  return invoke<ModelInfo[]>("provider_models", {
+    provider: args.provider,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+  });
+}
+
 export function pauseRun(runId: number): Promise<void> {
   return invoke<void>("pause_run", { runId });
 }

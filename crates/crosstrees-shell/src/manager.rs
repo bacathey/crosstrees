@@ -228,6 +228,17 @@ impl RunManager {
         p.health().await
     }
 
+    /// Model ids offered by a provider endpoint (populates the UI picker).
+    pub async fn provider_models(
+        &self,
+        provider: ProviderKind,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<crosstrees_harness::ModelInfo>, String> {
+        let p = build_provider(provider, base_url, api_key, "probe");
+        p.list_models().await.map_err(|e| e.to_string())
+    }
+
     /// Events of a run after `after_seq`, in order (spectate polling).
     pub async fn events(&self, run_id: i64, after_seq: i64) -> Result<Vec<RunEvent>, String> {
         let all = self.store.list_run_events(run_id).await.map_err(fmt)?;
@@ -578,6 +589,40 @@ mod tests {
             matches!(unhealthy, crosstrees_harness::Health::Unhealthy { .. }),
             "{unhealthy:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn provider_models_lists_endpoint_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id": "claude-a", "display_name": "Claude A"},
+                    {"id": "claude-b"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let models = manager
+            .provider_models(ProviderKind::Anthropic, &server.uri(), Some("sk-test"))
+            .await
+            .expect("provider_models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "claude-a");
+        assert_eq!(models[0].display_name.as_deref(), Some("Claude A"));
+        assert_eq!(models[1].display_name, None);
     }
 
     #[tokio::test]

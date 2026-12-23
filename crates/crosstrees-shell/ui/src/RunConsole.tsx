@@ -7,14 +7,18 @@ import {
   fetchEvents,
   pauseRun,
   providerHealth,
+  providerModels,
   resumeRun,
   startRun,
+  type ModelInfo,
   type ProviderKind,
   type RunEvent,
 } from "./api";
 
 const OLLAMA_URL = "http://localhost:11434/v1";
 const ANTHROPIC_URL = "https://api.anthropic.com";
+const OLLAMA_DEFAULT_MODEL = "default";
+const ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-4-5";
 
 type RunStatus =
   | "idle"
@@ -120,6 +124,9 @@ export default function RunConsole() {
   const [error, setError] = useState<string | null>(null);
   const [healthMsg, setHealthMsg] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [modelsMsg, setModelsMsg] = useState<string | null>(null);
+  const [listing, setListing] = useState(false);
   const lastSeqRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -168,6 +175,42 @@ export default function RunConsole() {
       if (next === "openai" && prev === ANTHROPIC_URL) return OLLAMA_URL;
       return prev;
     });
+    // Model ids are provider-specific: "default" means something different
+    // (or nothing) on each side, so swap the placeholder defaults too.
+    setModels([]);
+    setModelsMsg(null);
+    setModel((prev) => {
+      if (next === "anthropic" && prev === OLLAMA_DEFAULT_MODEL) {
+        return ANTHROPIC_DEFAULT_MODEL;
+      }
+      if (next === "openai" && prev === ANTHROPIC_DEFAULT_MODEL) {
+        return OLLAMA_DEFAULT_MODEL;
+      }
+      return prev;
+    });
+  };
+
+  const onListModels = async () => {
+    setListing(true);
+    setModelsMsg(null);
+    setError(null);
+    try {
+      const list = await providerModels({
+        provider,
+        baseUrl,
+        apiKey: apiKey.trim() === "" ? null : apiKey,
+      });
+      setModels(list);
+      setModelsMsg(
+        list.length === 0
+          ? "endpoint offered no models"
+          : `${list.length} model${list.length === 1 ? "" : "s"} available — pick one below`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setListing(false);
+    }
   };
 
   const onStart = async () => {
@@ -290,16 +333,40 @@ export default function RunConsole() {
         </div>
         {healthMsg !== null && <p data-testid="health">{healthMsg}</p>}
         <label htmlFor="model">Model</label>
-        <input
-          id="model"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          placeholder={
-            provider === "anthropic"
-              ? "e.g. claude-sonnet-4-5"
-              : "e.g. llama3.2, gpt-4o-mini"
-          }
-        />
+        <div className="row">
+          <input
+            id="model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={
+              provider === "anthropic"
+                ? "e.g. claude-sonnet-4-5"
+                : "e.g. llama3.2, gpt-4o-mini"
+            }
+          />
+          <button
+            type="button"
+            onClick={() => void onListModels()}
+            disabled={listing || baseUrl.trim() === ""}
+          >
+            {listing ? "Listing…" : "List models"}
+          </button>
+        </div>
+        {modelsMsg !== null && <p data-testid="models-msg">{modelsMsg}</p>}
+        {models.length > 0 && (
+          <select
+            aria-label="Available models"
+            value=""
+            onChange={(e) => e.target.value && setModel(e.target.value)}
+          >
+            <option value="">Pick a model…</option>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.display_name ? `${m.display_name} (${m.id})` : m.id}
+              </option>
+            ))}
+          </select>
+        )}
         <label htmlFor="api-key">API key</label>
         <input
           id="api-key"

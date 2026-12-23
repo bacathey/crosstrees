@@ -168,6 +168,10 @@ describe("RunConsole", () => {
     expect((screen.getByLabelText("Provider endpoint") as HTMLInputElement).value).toBe(
       "https://api.anthropic.com",
     );
+    // Model default swaps too: "default" is not a valid Anthropic model.
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe(
+      "claude-sonnet-4-5",
+    );
     expect((start as HTMLButtonElement).disabled).toBe(true);
 
     // With a key, the run starts with provider=anthropic.
@@ -189,6 +193,30 @@ describe("RunConsole", () => {
     expect(startArgs.provider).toBe("anthropic");
     expect(startArgs.baseUrl).toBe("https://api.anthropic.com");
     expect(startArgs.apiKey).toBe("sk-ant-test");
+  });
+
+  it("lists models and picks one", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "provider_models") {
+        return [
+          { id: "claude-a", display_name: "Claude A" },
+          { id: "claude-b", display_name: null },
+        ];
+      }
+      return null;
+    });
+
+    render(<RunConsole />);
+    fireEvent.click(screen.getByRole("button", { name: /list models/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("models-msg").textContent).toContain("2 models"),
+    );
+    const picker = screen.getByLabelText("Available models") as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: "claude-b" } });
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe(
+      "claude-b",
+    );
   });
 
   it("probes provider health on demand", async () => {
