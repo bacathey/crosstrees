@@ -137,6 +137,79 @@ async fn dispatch_ready(
     manager.dispatch_ready().await
 }
 
+/// The kanban board: work orders of the active project.
+#[tauri::command]
+async fn board(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::control_plane::WorkOrderDetail>, String> {
+    manager.board().await
+}
+
+/// The bird's-eye blocker view.
+#[tauri::command]
+async fn blockers(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::control_plane::BlockerRow>, String> {
+    manager.blockers().await
+}
+
+/// Resolve a blocker from the bird's-eye view.
+#[tauri::command]
+async fn resolve_blocker(manager: State<'_, RunManager>, id: i64) -> Result<(), String> {
+    manager.resolve_blocker(id).await
+}
+
+/// All plans of the active project.
+#[tauri::command]
+async fn plans(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::control_plane::Plan>, String> {
+    manager.plans().await
+}
+
+/// The latest revision body of a plan.
+#[tauri::command]
+async fn plan_body(manager: State<'_, RunManager>, plan_id: i64) -> Result<Option<String>, String> {
+    manager.plan_body(plan_id).await
+}
+
+/// Record the operator's approval of a plan in review.
+#[tauri::command]
+async fn approve_plan(manager: State<'_, RunManager>, plan_id: i64) -> Result<(), String> {
+    manager.approve_plan(plan_id).await
+}
+
+/// The orchestrator connection settings, when configured.
+#[tauri::command]
+async fn get_orchestrator_settings(
+    manager: State<'_, RunManager>,
+) -> Result<Option<manager::OrchestratorSettings>, String> {
+    manager.orchestrator_settings().await
+}
+
+/// Save the orchestrator connection settings.
+#[tauri::command]
+async fn set_orchestrator_settings(
+    manager: State<'_, RunManager>,
+    provider: String,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+) -> Result<(), String> {
+    manager
+        .set_orchestrator_settings(&provider, &base_url, api_key.as_deref(), &model)
+        .await
+}
+
+/// One orchestrator chat turn; returns the final answer.
+#[tauri::command]
+async fn orchestrator_chat(
+    manager: State<'_, RunManager>,
+    directive: String,
+) -> Result<String, String> {
+    manager.orchestrator_chat(&directive).await
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -151,7 +224,16 @@ pub fn run() {
             run_diff,
             get_dispatch_policy,
             set_dispatch_policy,
-            dispatch_ready
+            dispatch_ready,
+            board,
+            blockers,
+            resolve_blocker,
+            plans,
+            plan_body,
+            approve_plan,
+            get_orchestrator_settings,
+            set_orchestrator_settings,
+            orchestrator_chat
         ])
         .setup(|app| {
             let config = manager::default_config();

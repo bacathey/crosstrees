@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crosstrees_agents_native::{
-    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunOutcome, RunSpec,
-    RunWorkspace,
+    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator, OrchestratorConfig,
+    RunControl, RunOutcome, RunSpec, RunWorkspace,
 };
 use crosstrees_core::{
     decide, states, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerProfile,
@@ -17,7 +17,7 @@ use crosstrees_harness::{
     AnthropicConfig, AnthropicProvider, Health, ModelProvider, OpenAiConfig, OpenAiProvider,
     ProviderBudget, ProviderKind, RunBudget,
 };
-use crosstrees_store::control_plane::{WorkOrderDetail, WorkerProfileRow};
+use crosstrees_store::control_plane::{BlockerRow, Plan, WorkOrderDetail, WorkerProfileRow};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -151,14 +151,26 @@ impl RunManager {
             while let Some(event) = rx.recv().await {
                 let _ = store.record_agent_event(run.id, &event).await;
                 if let AgentEvent::RunFinished { outcome } = &event {
-                    let status = match outcome {
-                        RunOutcome::FinalAnswer { .. } => "finished",
-                        RunOutcome::Cancelled => "cancelled",
+                    let (status, outcome_kind) = match outcome {
+                        RunOutcome::FinalAnswer { .. } => ("finished", "final_answer"),
+                        RunOutcome::Cancelled => ("cancelled", "cancelled"),
                         RunOutcome::BudgetExceeded { .. }
                         | RunOutcome::MaxIterations { .. }
-                        | RunOutcome::ProviderError { .. } => "failed",
+                        | RunOutcome::ProviderError { .. } => ("failed", "failed"),
                     };
                     let _ = store.set_run_status(run.id, status).await;
+                    // Re-evaluation at completion (ADR 0005): with the
+                    // orchestrator configured, its verdict drives rework /
+                    // amendment; a broken provider still falls through to the
+                    // deterministic baseline, so failed runs never need manual
+                    // triage to become rework.
+                    if let Some(orch) = orchestrator_from_store(&store).await {
+                        let summary = match outcome {
+                            RunOutcome::FinalAnswer { content } => content.clone(),
+                            other => format!("run ended: {other:?}"),
+                        };
+                        let _ = orch.reevaluate(run.id, outcome_kind, &summary).await;
+                    }
                 }
             }
         });
@@ -355,6 +367,161 @@ impl RunManager {
         Ok(Some(decision))
     }
 
+    // ---------------------------------------------------- control plane
+
+    /// The kanban board: all work orders of the active project.
+    pub async fn board(&self) -> Result<Vec<WorkOrderDetail>, String> {
+        match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => self.store.list_work_orders(p.id).await.map_err(fmt),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The bird's-eye blocker view: every unresolved blocker.
+    pub async fn blockers(&self) -> Result<Vec<BlockerRow>, String> {
+        self.store.list_open_blockers().await.map_err(fmt)
+    }
+
+    /// Resolve a blocker from the bird's-eye view.
+    pub async fn resolve_blocker(&self, id: i64) -> Result<(), String> {
+        self.store.resolve_blocker(id).await.map_err(fmt)
+    }
+
+    /// All plans of the active project.
+    pub async fn plans(&self) -> Result<Vec<Plan>, String> {
+        match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => self.store.list_plans(p.id).await.map_err(fmt),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The latest revision body of a plan (plan detail view).
+    pub async fn plan_body(&self, plan_id: i64) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .latest_plan_revision(plan_id)
+            .await
+            .map_err(fmt)?
+            .map(|r| r.body))
+    }
+
+    /// Record the operator's approval of a plan in review; audited.
+    pub async fn approve_plan(&self, plan_id: i64) -> Result<(), String> {
+        let plan = self
+            .store
+            .plan(plan_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no plan {plan_id}"))?;
+        let from = states::PlanStatus::parse(&plan.status)
+            .ok_or_else(|| format!("unknown plan status {}", plan.status))?;
+        states::transition_plan(from, states::PlanStatus::Approved).map_err(|e| e.to_string())?;
+        self.store
+            .set_plan_status(plan_id, states::PlanStatus::Approved.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "plan_approved",
+                &serde_json::json!({"plan_id": plan_id}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// The orchestrator connection settings (settings-persisted).
+    pub async fn orchestrator_settings(&self) -> Result<Option<OrchestratorSettings>, String> {
+        let model = self
+            .store
+            .get_setting(ORCH_MODEL_KEY)
+            .await
+            .map_err(fmt)?
+            .filter(|m| !m.is_empty());
+        let model = match model {
+            Some(m) => m,
+            None => return Ok(None),
+        };
+        let provider = self
+            .store
+            .get_setting(ORCH_PROVIDER_KEY)
+            .await
+            .map_err(fmt)?
+            .and_then(|s| ProviderKind::parse(&s))
+            .unwrap_or_default();
+        let base_url = self
+            .store
+            .get_setting(ORCH_BASE_URL_KEY)
+            .await
+            .map_err(fmt)?
+            .unwrap_or_default();
+        let api_key = self
+            .store
+            .get_setting(ORCH_API_KEY_KEY)
+            .await
+            .map_err(fmt)?
+            .filter(|k| !k.is_empty());
+        Ok(Some(OrchestratorSettings {
+            provider,
+            base_url,
+            api_key,
+            model,
+        }))
+    }
+
+    /// Persist the orchestrator connection settings.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_orchestrator_settings(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+        model: &str,
+    ) -> Result<(), String> {
+        let kind = ProviderKind::parse(provider)
+            .ok_or_else(|| format!("unknown provider {provider:?}"))?;
+        if model.is_empty() {
+            return Err("orchestrator model is empty".into());
+        }
+        self.store
+            .set_setting(ORCH_PROVIDER_KEY, kind.key())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(ORCH_BASE_URL_KEY, base_url)
+            .await
+            .map_err(fmt)?;
+        // An empty key clears the stored credential.
+        self.store
+            .set_setting(ORCH_API_KEY_KEY, api_key.unwrap_or(""))
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(ORCH_MODEL_KEY, model)
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// One orchestrator chat turn: run the directive through the agent loop
+    /// and return its final answer. The directive's side effects live on the
+    /// control plane (plans, work orders, blockers, defects) — refresh the
+    /// board afterwards.
+    pub async fn orchestrator_chat(&self, directive: &str) -> Result<String, String> {
+        let orch = orchestrator_from_store(&self.store).await.ok_or_else(|| {
+            "orchestrator not configured — save provider, endpoint and model first".to_string()
+        })?;
+        let (tx, _rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let outcome = orch.handle_directive(directive, tx).await;
+        match outcome {
+            RunOutcome::FinalAnswer { content } => Ok(content),
+            other => Err(format!(
+                "orchestrator run ended without an answer: {other:?}"
+            )),
+        }
+    }
+
     /// Events of a run after `after_seq`, in order (spectate polling).
     pub async fn events(&self, run_id: i64, after_seq: i64) -> Result<Vec<RunEvent>, String> {
         let all = self.store.list_run_events(run_id).await.map_err(fmt)?;
@@ -384,6 +551,59 @@ fn fmt<E: std::fmt::Display>(e: E) -> String {
 
 /// Settings key holding the operator's dispatch policy.
 pub const DISPATCH_POLICY_KEY: &str = "dispatch_policy";
+
+/// Settings keys for the orchestrator connection.
+pub const ORCH_PROVIDER_KEY: &str = "orchestrator_provider";
+pub const ORCH_BASE_URL_KEY: &str = "orchestrator_base_url";
+pub const ORCH_API_KEY_KEY: &str = "orchestrator_api_key";
+pub const ORCH_MODEL_KEY: &str = "orchestrator_model";
+
+/// The orchestrator connection, as the operator configured it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OrchestratorSettings {
+    /// Provider dialect of the orchestrator endpoint.
+    pub provider: ProviderKind,
+    /// Endpoint base URL (empty = provider default).
+    pub base_url: String,
+    /// Bearer token, when needed.
+    pub api_key: Option<String>,
+    /// Model identifier.
+    pub model: String,
+}
+
+/// Build the orchestrator from persisted settings; `None` when the operator
+/// has not configured one (no model set).
+async fn orchestrator_from_store(store: &Store) -> Option<Orchestrator> {
+    let model = store
+        .get_setting(ORCH_MODEL_KEY)
+        .await
+        .ok()?
+        .filter(|m| !m.is_empty())?;
+    let kind = store
+        .get_setting(ORCH_PROVIDER_KEY)
+        .await
+        .ok()?
+        .and_then(|s| ProviderKind::parse(&s))
+        .unwrap_or_default();
+    let base_url = store
+        .get_setting(ORCH_BASE_URL_KEY)
+        .await
+        .ok()?
+        .unwrap_or_default();
+    let api_key = store
+        .get_setting(ORCH_API_KEY_KEY)
+        .await
+        .ok()?
+        .filter(|k| !k.is_empty());
+    Some(Orchestrator::new(
+        build_provider(kind, &base_url, api_key.as_deref(), &model),
+        store.clone(),
+        OrchestratorConfig {
+            model,
+            max_iterations: 25,
+        },
+    ))
+}
 
 /// Persisted profile row → core policy input.
 fn worker_profile_from_row(w: WorkerProfileRow) -> WorkerProfile {
@@ -955,6 +1175,190 @@ mod tests {
         assert!(decisions[0].rationale.contains("cost cap"));
         let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
         assert_eq!(wo.status, "approved"); // not dispatched
+    }
+
+    #[tokio::test]
+    async fn board_and_blockers_reflect_the_store() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        store
+            .create_work_order_detail(project.id, None, "alpha", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .create_work_order_detail(project.id, None, "beta", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .raise_blocker("clarification", None, None, "Which target OS?")
+            .await
+            .unwrap();
+
+        let board = manager.board().await.unwrap();
+        assert_eq!(board.len(), 2);
+        let blockers = manager.blockers().await.unwrap();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].detail, "Which target OS?");
+
+        manager.resolve_blocker(blockers[0].id).await.unwrap();
+        assert!(manager.blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn approve_plan_requires_review_and_audits() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+
+        // A draft cannot be approved directly.
+        let err = manager.approve_plan(plan.id).await.unwrap_err();
+        assert!(err.contains("illegal transition"), "{err}");
+
+        store.set_plan_status(plan.id, "in_review").await.unwrap();
+        manager.approve_plan(plan.id).await.unwrap();
+        let plan = store.plan(plan.id).await.unwrap().unwrap();
+        assert_eq!(plan.status, "approved");
+
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit
+            .iter()
+            .any(|e| e.kind == "plan_approved" && e.actor == "operator"));
+    }
+
+    #[tokio::test]
+    async fn orchestrator_settings_round_trip_and_rejects_empty_model() {
+        let (_store, manager) = bare_manager().await;
+        assert!(manager.orchestrator_settings().await.unwrap().is_none());
+        manager
+            .set_orchestrator_settings(
+                "openai",
+                "http://localhost:11434/v1",
+                None,
+                "qwen2.5-coder:7b",
+            )
+            .await
+            .unwrap();
+        let s = manager.orchestrator_settings().await.unwrap().unwrap();
+        assert_eq!(s.model, "qwen2.5-coder:7b");
+        assert_eq!(s.base_url, "http://localhost:11434/v1");
+        assert_eq!(s.api_key, None);
+
+        manager
+            .set_orchestrator_settings("anthropic", "", Some("sk-x"), "claude-x")
+            .await
+            .unwrap();
+        let s = manager.orchestrator_settings().await.unwrap().unwrap();
+        assert_eq!(s.api_key.as_deref(), Some("sk-x"));
+
+        // Empty model is rejected.
+        let err = manager
+            .set_orchestrator_settings("openai", "", None, "")
+            .await
+            .unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn orchestrator_chat_requires_configuration() {
+        let (_store, manager) = bare_manager().await;
+        let err = manager
+            .orchestrator_chat("plan something")
+            .await
+            .unwrap_err();
+        assert!(err.contains("not configured"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn orchestrator_chat_returns_the_final_answer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let (_store, manager) = bare_manager().await;
+        manager
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model")
+            .await
+            .unwrap();
+        let answer = manager
+            .orchestrator_chat("decompose the feature")
+            .await
+            .unwrap();
+        assert_eq!(answer, "all done");
+    }
+
+    #[tokio::test]
+    async fn failed_run_triggers_rework_without_manual_triage() {
+        // The orchestrator endpoint always 500s: the run fails, and the
+        // re-evaluation falls through to the deterministic baseline, which
+        // turns the failure into a defect + rework order (ADR 0005/0017).
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        manager
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model")
+            .await
+            .unwrap();
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "do the thing".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: repo,
+                token_budget: None,
+            })
+            .await
+            .expect("start_run");
+
+        assert!(wait_for_status(&store, run_id, "failed").await);
+
+        // The baseline verdict files a defect linking a rework order.
+        let project = store.active_project().await.unwrap().unwrap();
+        let mut defects = Vec::new();
+        for _ in 0..100 {
+            defects = store.list_defects(project.id, false).await.unwrap();
+            if !defects.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(defects.len(), 1, "rework defect must be filed");
+        assert!(
+            defects[0].work_order_id.is_some(),
+            "defect links a rework order"
+        );
+
+        // And the verdict is on the audit log with baseline provenance.
+        let audit = store.list_audit(50).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "reevaluation" && e.payload.contains("baseline")),
+            "reevaluation must be logged"
+        );
     }
 
     #[tokio::test]
