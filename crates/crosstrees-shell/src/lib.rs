@@ -241,6 +241,20 @@ async fn evidence(
     manager.work_order_evidence(work_order_id).await
 }
 
+/// The operator attaches a piece of closeout evidence directly (audited).
+#[tauri::command]
+async fn attach_evidence_note(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+    kind: String,
+    label: String,
+    payload: String,
+) -> Result<(), String> {
+    manager
+        .attach_evidence_note(work_order_id, &kind, &label, &payload)
+        .await
+}
+
 /// The defect triage view (ADR 0017): non-terminal defects of the active project.
 #[tauri::command]
 async fn defects(
@@ -436,6 +450,7 @@ pub fn run() {
             triage_defect,
             resolve_defect,
             evidence,
+            attach_evidence_note,
             override_resource_gate,
             answer_clarification,
             review_gate_decision,

@@ -676,6 +676,54 @@ impl RunManager {
         self.store.list_evidence(work_order_id).await.map_err(fmt)
     }
 
+    /// The operator attaches a piece of closeout evidence directly — e.g. a
+    /// test run recorded outside the agent loop. The close gate treats it
+    /// like any other evidence; the act is audited. An empty label defaults
+    /// to the kind; empty kind/payload are refused.
+    pub async fn attach_evidence_note(
+        &self,
+        work_order_id: i64,
+        kind: &str,
+        label: &str,
+        payload: &str,
+    ) -> Result<(), String> {
+        let kind = kind.trim();
+        if kind.is_empty() {
+            return Err("evidence kind is empty".to_string());
+        }
+        if payload.trim().is_empty() {
+            return Err("evidence payload is empty".to_string());
+        }
+        self.store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let label = if label.trim().is_empty() {
+            kind
+        } else {
+            label.trim()
+        };
+        let ev = self
+            .store
+            .attach_evidence(work_order_id, kind, label, payload)
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "evidence_attached",
+                &serde_json::json!({
+                    "work_order_id": work_order_id,
+                    "evidence_id": ev.id,
+                    "kind": kind,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// The defect triage view (ADR 0017): every non-terminal defect of the
     /// active project. Review/test-review findings and escaped bugs are left
     /// open *for operator triage* — this is that surface.
@@ -3275,6 +3323,50 @@ mod tests {
         assert_eq!(ev.len(), 2);
         assert_eq!(ev[0].kind, "test_output");
         assert_eq!(ev[1].payload, "REVIEW: LGTM");
+    }
+
+    #[tokio::test]
+    async fn operator_attaches_evidence_directly() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Empty kind/payload are refused; unknown orders are refused.
+        assert!(manager
+            .attach_evidence_note(wo.id, "  ", "", "x")
+            .await
+            .unwrap_err()
+            .contains("kind is empty"));
+        assert!(manager
+            .attach_evidence_note(wo.id, "log", "", "  ")
+            .await
+            .unwrap_err()
+            .contains("payload is empty"));
+        assert!(manager
+            .attach_evidence_note(999, "log", "", "x")
+            .await
+            .unwrap_err()
+            .contains("no work order 999"));
+
+        // An empty label defaults to the kind; the act is audited.
+        manager
+            .attach_evidence_note(wo.id, "test_output", "", "12 passed")
+            .await
+            .unwrap();
+        let ev = manager.work_order_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "test_output");
+        assert_eq!(ev[0].label, "test_output");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "evidence_attached"));
+
+        // Operator-attached evidence satisfies the test gate — the closeout
+        // machinery treats it exactly like recorded agent output.
+        let kinds: Vec<String> = ev.iter().map(|e| e.kind.clone()).collect();
+        crosstrees_core::require_test_evidence(&kinds).unwrap();
     }
 
     #[tokio::test]

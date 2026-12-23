@@ -198,6 +198,16 @@ export function fetchEvidence(workOrderId: number): Promise<EvidenceRow[]> {
   return invoke<EvidenceRow[]>("evidence", { workOrderId });
 }
 
+/** The operator attaches a piece of closeout evidence directly (audited). */
+export function attachEvidenceNote(args: {
+  workOrderId: number;
+  kind: string;
+  label: string;
+  payload: string;
+}): Promise<void> {
+  return invoke<void>("attach_evidence_note", args);
+}
+
 /** A non-terminal defect awaiting operator triage (ADR 0017). */
 export interface DefectRow {
   id: number;

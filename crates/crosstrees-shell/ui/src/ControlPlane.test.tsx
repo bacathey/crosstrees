@@ -114,6 +114,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     triage_defect: async () => null,
     resolve_defect: async () => null,
     evidence: async () => [],
+    attach_evidence_note: async () => null,
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -196,6 +197,33 @@ describe("ControlPlane", () => {
     const none = await screen.findByTestId("details-1");
     await waitFor(() =>
       expect(none.textContent).toContain("No evidence attached."),
+    );
+  });
+
+  it("lets the operator attach evidence directly (audited)", async () => {
+    const calls: any[] = [];
+    defaultRoute({
+      evidence: async () => [],
+      attach_evidence_note: async (args: any) => {
+        calls.push(args);
+      },
+    });
+    render(<ControlPlane />);
+    await screen.findByTestId("details-2");
+    fireEvent.click(within(screen.getByTestId("details-2")).getByText("details"));
+    const card = screen.getByTestId("details-2");
+    const kindInput = await within(card).findByLabelText("Evidence kind");
+    const payloadInput = within(card).getByLabelText("Evidence payload");
+    const attachBtn = within(card).getByText("Attach") as HTMLButtonElement;
+    // The Attach button stays disabled until kind and payload are filled.
+    expect(attachBtn.disabled).toBe(true);
+    fireEvent.change(kindInput, { target: { value: "test_output" } });
+    fireEvent.change(payloadInput, { target: { value: "12 passed" } });
+    fireEvent.click(attachBtn);
+    await waitFor(() =>
+      expect(calls).toEqual([
+        { workOrderId: 2, kind: "test_output", label: "", payload: "12 passed" },
+      ]),
     );
   });
 

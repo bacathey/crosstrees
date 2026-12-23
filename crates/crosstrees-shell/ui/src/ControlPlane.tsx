@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   approvePlan,
+  attachEvidenceNote,
   closeWorkOrder,
   dispatchReady,
   fetchBlockers,
@@ -45,6 +46,10 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<EvidenceRow[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // Operator-attached evidence: kind + optional label + payload (audited).
+  const [kind, setKind] = useState("");
+  const [label, setLabel] = useState("");
+  const [payload, setPayload] = useState("");
   const toggle = async () => {
     const next = !open;
     setOpen(next);
@@ -54,6 +59,18 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
       } catch (e) {
         setErr(String(e));
       }
+    }
+  };
+  const attach = async () => {
+    setErr(null);
+    try {
+      await attachEvidenceNote({ workOrderId: order.id, kind, label, payload });
+      setKind("");
+      setLabel("");
+      setPayload("");
+      setItems(await fetchEvidence(order.id));
+    } catch (e) {
+      setErr(String(e));
     }
   };
   return (
@@ -81,6 +98,35 @@ function OrderDetails({ order }: { order: WorkOrderDetail }) {
                 ))}
               </ul>
             ))}
+          <form
+            className="evidence-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void attach();
+            }}
+          >
+            <input
+              aria-label="Evidence kind"
+              placeholder="kind (e.g. test_output)"
+              value={kind}
+              onChange={(e) => setKind(e.target.value)}
+            />{" "}
+            <input
+              aria-label="Evidence label"
+              placeholder="label (optional)"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />{" "}
+            <input
+              aria-label="Evidence payload"
+              placeholder="payload (recorded output, link, summary…)"
+              value={payload}
+              onChange={(e) => setPayload(e.target.value)}
+            />{" "}
+            <button type="submit" disabled={kind.trim() === "" || payload.trim() === ""}>
+              Attach
+            </button>
+          </form>
         </span>
       )}
     </span>
