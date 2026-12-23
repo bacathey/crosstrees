@@ -2,8 +2,14 @@
 //! and peer connections. Must not depend on Tauri (ADR 0002/0018).
 //!
 //! [`transport`] is the WebSocket session layer over the JSON-RPC 2.0
-//! envelope from [`crosstrees-protocol`] (ADR 0020).
+//! envelope from [`crosstrees-protocol`] (ADR 0020); [`identity`] holds the
+//! Ed25519 node identity keys and [`handshake`] the authenticated session
+//! handshake on top (ADR 0016).
 
+pub mod handshake;
+pub mod identity;
 pub mod transport;
 
+pub use handshake::{controller_handshake, node_handshake, Allowlist};
+pub use identity::NodeIdentity;
 pub use transport::{Listener, Session};
