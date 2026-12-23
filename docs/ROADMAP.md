@@ -19,13 +19,15 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 ## Phase 1 — Single-node harness (make one agent trustworthy)
 
-- [ ] Provider abstraction + first adapters: one cloud (Anthropic or OpenAI) + one local (Ollama / OpenAI-compatible endpoint).
-- [ ] Native agent loop (`crosstrees-agents-native`): goal → tool-calling loop → termination; tool set: read/edit files, run commands, git (dedicated feature branch per run, worktree-scoped).
-- [ ] Process supervision: spawn, health watchdog, restart, clean shutdown (the pattern borrowed from Unsloth's backend watchdog).
-- [ ] Run console & spectate view in the UI: live transcript including reasoning/thinking stream, tool calls, produced diffs; pause/kill works for real.
-- [ ] Budgets: per-provider and per-run token/cost caps that actually stop runs.
+- [x] Provider abstraction + first adapters: `ModelProvider` trait + OpenAI-compatible streaming adapter (SSE) — covers cloud OpenAI **and** local engines (Ollama `/v1`, llama.cpp server, LM Studio) by `base_url`; one adapter, many endpoints. Anthropic-native adapter deferred (same role, different dialect).
+- [x] Native agent loop (`crosstrees-agents-native`): goal → tool-calling loop → termination (final answer / cancel / budget / iteration cap); tool set: read/write files (sandboxed to the worktree), run commands (timeout + cancel), git (allowlist without push/worktree/clean); dedicated feature branch per run in a managed worktree (ADR 0006).
+- [x] Process supervision (`crosstrees-harness::supervise`): spawn, health watchdog (HTTP/TCP probes), bounded restart, clean shutdown — the Unsloth backend-watchdog pattern in Rust.
+- [x] Run console & spectate view in the UI: live transcript (content + reasoning deltas, tool calls/results, token accounting), pause/resume/kill via Tauri IPC over `RunControl`, diff panel (committed + dirty + untracked).
+- [x] Budgets: per-run (`RunBudget`) and per-provider (`ProviderBudget`, shared across runs) token caps charged in the agent loop — code-enforced, model-unoverridable (ADR 0014).
 
 **Exit criteria:** define a task in the UI; a Crosstrees-native agent executes it in a worktree; user watches, pauses, kills, and sees the diff.
+
+**Phase 1 status: implemented 2026-12-22, awaiting operator sign-off.** All exit-criteria machinery is in place and covered by tests (unit + wiremock-backed E2E of the run lifecycle: start → tools → finish/cancel, with events persisted and status stamped). Remaining for formal close: one live end-to-end pass against a real provider endpoint (no local engine or API key was available on the build host; stub-provider E2E stands in until then).
 
 ## Phase 2 — Projects, plans, orchestration (the control plane)
 
