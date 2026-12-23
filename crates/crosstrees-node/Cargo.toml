@@ -6,3 +6,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
+crosstrees-agents-native = { path = "../crosstrees-agents-native" }
+crosstrees-fleet = { path = "../crosstrees-fleet" }
+crosstrees-harness = { path = "../crosstrees-harness" }
+crosstrees-protocol = { path = "../crosstrees-protocol" }
+futures = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }

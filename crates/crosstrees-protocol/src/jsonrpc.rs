@@ -89,6 +89,19 @@ impl RpcError {
     }
 }
 
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rpc error {}", self.code)?;
+        if let Some(data) = &self.data {
+            write!(f, " {}: {} ({data})", self.code, self.message)
+        } else {
+            write!(f, " {}", self.message)
+        }
+    }
+}
+
+impl std::error::Error for RpcError {}
+
 /// A JSON-RPC request: expects a response keyed by `id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {

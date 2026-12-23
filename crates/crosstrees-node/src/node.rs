@@ -1,0 +1,876 @@
+//! The peer node runtime: authenticate, accept assignments, run, stream.
+//!
+//! One [`PeerNode`] keeps a session to its controller. The read loop answers
+//! `assign` requests (spawning an execution task per assignment) and
+//! `run.pause` / `run.resume` / `run.kill` controls; a heartbeat task reports
+//! liveness; when the session dies the outer loop reconnects and re-handshakes
+//! with backoff. A per-assignment lease-renewal task extends the lease while
+//! the run lives and cancels the run if the lease lapses — the controller is
+//! then free to reclaim and re-dispatch without two nodes doing the same work.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::sync::{mpsc, Mutex};
+
+use crosstrees_agents_native::{
+    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec, RunWorkspace,
+};
+use crosstrees_fleet::{node_handshake, NodeIdentity, Session};
+use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider};
+use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
+use crosstrees_protocol::messages::{
+    method, Assignment, AssignmentAck, ControlAck, Heartbeat, HeartbeatAck, LeaseRenew,
+    LeaseRenewAck, NodeCapabilities, NodeKind, RunControl as WireRunControl, RunEvent,
+};
+
+use crate::bridge::to_run_event_kind;
+
+/// Everything a peer node needs to join a controller.
+pub struct PeerNodeConfig {
+    /// Controller WebSocket endpoint, e.g. `ws://10.0.0.2:8710`.
+    pub controller_url: String,
+    /// Operator-chosen display name.
+    pub node_name: String,
+    /// This node's identity key (persisted by the caller, e.g. main.rs).
+    pub identity: NodeIdentity,
+    /// Advertised capabilities.
+    pub capabilities: NodeCapabilities,
+    /// OpenAI-compatible endpoint serving the models assignments name
+    /// (v1 nodes speak OpenAI-compatible providers only — Ollama, LM Studio,
+    /// or any gateway).
+    pub openai_base_url: String,
+    /// Bearer token for the endpoint, when it needs one.
+    pub openai_api_key: Option<String>,
+    /// Directory run worktrees are created under.
+    pub workspaces_dir: PathBuf,
+    /// Heartbeat interval in seconds.
+    pub heartbeat_secs: u64,
+}
+
+/// A headless peer executor.
+pub struct PeerNode {
+    config: PeerNodeConfig,
+    provider: Arc<dyn ModelProvider>,
+    /// Live runs by control-plane run id, for pause/resume/kill.
+    controls: Arc<Mutex<HashMap<i64, RunControl>>>,
+}
+
+impl PeerNode {
+    /// Build a node from config with its default provider: the OpenAI-compatible
+    /// endpoint named in the config (Ollama, LM Studio, or any gateway).
+    pub fn new(config: PeerNodeConfig) -> Self {
+        let provider = OpenAiProvider::new(OpenAiConfig {
+            id: format!("node-{}", config.node_name),
+            base_url: config.openai_base_url.clone(),
+            api_key: config.openai_api_key.clone(),
+        });
+        Self::with_provider(config, Arc::new(provider))
+    }
+
+    /// Build a node around an injected provider — the seam tests use to drive
+    /// real assignments without a live model endpoint.
+    pub fn with_provider(config: PeerNodeConfig, provider: Arc<dyn ModelProvider>) -> Self {
+        Self {
+            config,
+            provider,
+            controls: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Run forever: connect, handshake, serve, and reconnect on failure.
+    pub async fn run(self) -> ! {
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            match self.connect_and_serve().await {
+                Ok(()) => {
+                    // Clean exit only happens on shutdown paths; reset backoff.
+                    backoff = std::time::Duration::from_secs(1);
+                }
+                Err(error) => {
+                    eprintln!("crosstrees-node: session ended: {error}; retrying");
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+        }
+    }
+
+    async fn connect_and_serve(&self) -> Result<(), RpcError> {
+        let session = Session::connect(&self.config.controller_url).await?;
+        node_handshake(
+            &session,
+            &self.config.identity,
+            &self.config.node_name,
+            NodeKind::Peer,
+            self.config.capabilities.clone(),
+        )
+        .await?;
+        eprintln!(
+            "crosstrees-node: paired session open with {}",
+            self.config.controller_url
+        );
+        self.serve(session).await
+    }
+
+    /// Serve one authenticated session until it dies.
+    async fn serve(&self, session: Session) -> Result<(), RpcError> {
+        let heartbeat = tokio::spawn(heartbeat_loop(
+            session.clone(),
+            self.config.identity.node_id(),
+            Arc::clone(&self.controls),
+            self.config.heartbeat_secs,
+        ));
+
+        let result = self.read_loop(&session).await;
+        heartbeat.abort();
+        result
+    }
+
+    async fn read_loop(&self, session: &Session) -> Result<(), RpcError> {
+        while let Some(incoming) = session.next_incoming().await {
+            match incoming {
+                Incoming::Request(request) => match request.method.as_str() {
+                    method::ASSIGN => {
+                        let assignment: Assignment =
+                            serde_json::from_value(request.params.clone().unwrap_or_default())
+                                .map_err(|e| {
+                                    RpcError::new(
+                                        error_code::INVALID_PARAMS,
+                                        format!("malformed assignment: {e}"),
+                                    )
+                                })?;
+                        // Register the control *before* the ack: the
+                        // controller may pause/kill the instant it sees the
+                        // assignment accepted, and the run must be reachable.
+                        let control = RunControl::new();
+                        self.controls
+                            .lock()
+                            .await
+                            .insert(assignment.run_id, control.clone());
+                        session
+                            .respond(
+                                request.id,
+                                serde_json::to_value(AssignmentAck {
+                                    assignment_id: assignment.assignment_id.clone(),
+                                    // A lease is 1:1 with its assignment: the
+                                    // assignment id *is* the lease id.
+                                    lease_id: assignment.assignment_id.clone(),
+                                    lease_expires_in_secs: assignment.lease_ttl_secs,
+                                })
+                                .expect("ack is valid JSON"),
+                            )
+                            .map_err(|e| {
+                                RpcError::new(error_code::INTERNAL_ERROR, e.to_string())
+                            })?;
+                        let task_session = session.clone();
+                        let assignment_clone = assignment.clone();
+                        let provider = Arc::clone(&self.provider);
+                        let controls = Arc::clone(&self.controls);
+                        let workspaces_dir = self.config.workspaces_dir.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = execute_assignment(
+                                task_session,
+                                assignment_clone,
+                                provider,
+                                controls,
+                                control,
+                                &workspaces_dir,
+                            )
+                            .await
+                            {
+                                eprintln!("crosstrees-node: run failed: {e}");
+                            }
+                        });
+                    }
+                    m @ (method::PAUSE | method::RESUME | method::KILL) => {
+                        let control: WireRunControl =
+                            serde_json::from_value(request.params.clone().unwrap_or_default())
+                                .map_err(|e| {
+                                    RpcError::new(
+                                        error_code::INVALID_PARAMS,
+                                        format!("malformed control: {e}"),
+                                    )
+                                })?;
+                        let found = {
+                            let controls = self.controls.lock().await;
+                            controls.get(&control.run_id).cloned()
+                        };
+                        match found {
+                            Some(run_control) => {
+                                match m {
+                                    method::PAUSE => run_control.pause(),
+                                    method::RESUME => run_control.resume(),
+                                    _ => run_control.cancel(),
+                                }
+                                let _ = session.respond(
+                                    request.id,
+                                    serde_json::to_value(ControlAck {
+                                        run_id: control.run_id,
+                                    })
+                                    .expect("ack is valid JSON"),
+                                );
+                            }
+                            None => {
+                                let _ = session.respond_err(
+                                    request.id,
+                                    RpcError::new(
+                                        error_code::RUN_NOT_FOUND,
+                                        format!("no active run {}", control.run_id),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    other => {
+                        let _ = session.respond_err(
+                            request.id,
+                            RpcError::new(
+                                error_code::METHOD_NOT_FOUND,
+                                format!("unknown method {other}"),
+                            ),
+                        );
+                    }
+                },
+                // The controller pushes no notifications to nodes in v1, and
+                // responses are resolved by the session driver.
+                Incoming::Notification(_) | Incoming::Response(_) => {}
+            }
+        }
+        Err(RpcError::new(
+            error_code::INTERNAL_ERROR,
+            "controller session closed",
+        ))
+    }
+}
+
+/// Liveness: report heartbeats until the session dies.
+async fn heartbeat_loop(
+    session: Session,
+    node_id: String,
+    controls: Arc<Mutex<HashMap<i64, RunControl>>>,
+    interval_secs: u64,
+) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
+    loop {
+        ticker.tick().await;
+        let active = controls.lock().await.len() as u32;
+        let ok = session
+            .call(
+                method::HEARTBEAT,
+                serde_json::to_value(Heartbeat {
+                    node_id: node_id.clone(),
+                    active_runs: active,
+                })
+                .expect("heartbeat is valid JSON"),
+            )
+            .await
+            .and_then(|value| {
+                serde_json::from_value::<HeartbeatAck>(value)
+                    .map_err(|e| RpcError::new(error_code::INTERNAL_ERROR, e.to_string()))
+            })
+            .is_ok();
+        if !ok {
+            return; // session dead; the outer loop reconnects
+        }
+    }
+}
+
+/// One assignment: worktree, lease renewal, agent run, event stream.
+async fn execute_assignment(
+    session: Session,
+    assignment: Assignment,
+    provider: Arc<dyn ModelProvider>,
+    controls: Arc<Mutex<HashMap<i64, RunControl>>>,
+    control: RunControl,
+    workspaces_dir: &Path,
+) -> Result<(), RpcError> {
+    let run_id = assignment.run_id;
+    let run_key = run_id.to_string();
+
+    let workspace =
+        match RunWorkspace::create(Path::new(&assignment.repo), workspaces_dir, &run_key).await {
+            Ok(workspace) => workspace,
+            Err(e) => {
+                // The control was registered at accept time; drop it so the map
+                // does not leak entries for runs that never started.
+                controls.lock().await.remove(&run_id);
+                return Err(RpcError::new(
+                    error_code::INTERNAL_ERROR,
+                    format!("workspace creation failed: {e}"),
+                ));
+            }
+        };
+
+    // Event pipe: local AgentEvents cross the bridge and ride to the
+    // controller as an ordered run.event stream with per-run sequence numbers.
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let stream_session = session.clone();
+    let forwarder = tokio::spawn(async move {
+        let mut seq: u64 = 0;
+        while let Some(event) = event_rx.recv().await {
+            seq += 1;
+            let wire = RunEvent {
+                run_id,
+                seq,
+                event: to_run_event_kind(event),
+            };
+            if stream_session
+                .notify(
+                    method::RUN_EVENT,
+                    serde_json::to_value(&wire).expect("run event is valid JSON"),
+                )
+                .is_err()
+            {
+                break; // session gone; events are best-effort
+            }
+        }
+    });
+
+    // Lease renewal: extend while the run lives; a lapsed lease means the
+    // controller reclaimed the work — cancel so two nodes never do it twice.
+    let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
+    let renew_session = session.clone();
+    let renew_control = control.clone();
+    let renewer = tokio::spawn(async move {
+        let ttl = assignment.lease_ttl_secs.max(2);
+        let half = std::time::Duration::from_secs(ttl / 2);
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(half) => {}
+                _ = done_rx.changed() => {
+                    if *done_rx.borrow() { return; }
+                }
+            }
+            let renewed = renew_session
+                .call(
+                    method::LEASE_RENEW,
+                    serde_json::to_value(LeaseRenew {
+                        lease_id: assignment.assignment_id.clone(),
+                    })
+                    .expect("renew is valid JSON"),
+                )
+                .await;
+            match renewed {
+                Ok(value) => {
+                    let _ = serde_json::from_value::<LeaseRenewAck>(value);
+                }
+                Err(_) => {
+                    // Lease renewal failed (lapsed or session trouble): stop
+                    // burning budget on work the controller may have reclaimed.
+                    renew_control.cancel();
+                    return;
+                }
+            }
+        }
+    });
+
+    let config = AgentConfig {
+        model: assignment
+            .model
+            .clone()
+            .unwrap_or_else(|| "default".to_string()),
+        system_prompt: crosstrees_agents_native::DEFAULT_SYSTEM_PROMPT.to_string(),
+        max_iterations: assignment.max_iterations.unwrap_or(25) as usize,
+        max_tokens: assignment.max_tokens.map(|t| t.min(u32::MAX as u64) as u32),
+    };
+    let spec = RunSpec {
+        goal: assignment.goal.clone(),
+        config,
+    };
+    let budgets = Budgets::run_only(crosstrees_harness::RunBudget::new(assignment.max_tokens));
+
+    let outcome = run_agent(
+        provider,
+        default_tools(),
+        workspace.path().to_path_buf(),
+        spec,
+        control,
+        budgets,
+        event_tx,
+    )
+    .await;
+
+    let _ = done_tx.send(true);
+    renewer.abort();
+    // Let the forwarder drain the RunFinished event before returning.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), forwarder).await;
+
+    // Land the run's work on its feature branch so the operator can inspect
+    // or merge it; the worktree itself stays for diffing.
+    let _ = workspace
+        .commit_all(&format!("crosstrees: peer run {run_id}"))
+        .await;
+
+    controls.lock().await.remove(&run_id);
+    eprintln!("crosstrees-node: run {run_id} finished: {outcome:?}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use crosstrees_fleet::{controller_handshake, transport::Listener, Allowlist};
+    use crosstrees_harness::{
+        CompletionRequest, HarnessError, Health, ModelInfo, StreamEvent, Usage,
+    };
+    use crosstrees_protocol::jsonrpc::error_code;
+    use crosstrees_protocol::messages::{
+        ControlAck, Heartbeat as WireHeartbeat, HeartbeatAck as WireHeartbeatAck, LeaseRenewAck,
+        RunEvent as WireRunEvent, RunEventKind, RunOutcome as WireOutcome,
+    };
+    use futures::StreamExt;
+    use serde_json::json;
+
+    /// A provider that answers immediately with one fixed sentence.
+    struct InstantProvider;
+
+    #[async_trait]
+    impl ModelProvider for InstantProvider {
+        fn id(&self) -> &str {
+            "instant"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "stub".into(),
+            }
+        }
+        fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            futures::stream::iter(vec![
+                Ok(StreamEvent::ContentDelta("hello from peer".into())),
+                Ok(StreamEvent::Usage(Usage {
+                    prompt_tokens: 3,
+                    completion_tokens: 3,
+                })),
+                Ok(StreamEvent::Done),
+            ])
+            .boxed()
+        }
+    }
+
+    /// A provider that blocks every completion until the watch is set — the
+    /// run stays live so controls can be exercised against it. The test holds
+    /// the sender side and releases the gate when it wants the run to end.
+    struct GatedProvider {
+        rx: tokio::sync::watch::Receiver<bool>,
+    }
+
+    impl GatedProvider {
+        fn gated() -> (Self, tokio::sync::watch::Sender<bool>) {
+            let (release, rx) = tokio::sync::watch::channel(false);
+            (Self { rx }, release)
+        }
+    }
+
+    #[async_trait]
+    impl ModelProvider for GatedProvider {
+        fn id(&self) -> &str {
+            "gated"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "stub".into(),
+            }
+        }
+        fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            let mut rx = self.rx.clone();
+            futures::stream::once(async move {
+                let _ = rx.changed().await;
+                Ok(StreamEvent::ContentDelta("gate open".into()))
+            })
+            .chain(futures::stream::iter(vec![Ok(StreamEvent::Done)]))
+            .boxed()
+        }
+    }
+
+    /// A committed git repo for assignments to run in.
+    async fn test_repo(dir: &Path) {
+        async fn git(dir: &Path, args: &[&str]) {
+            let out = tokio::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .await
+                .expect("git must run");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        git(dir, &["init", "-b", "main", "."]).await;
+        git(dir, &["config", "user.email", "test@crosstrees"]).await;
+        git(dir, &["config", "user.name", "Test"]).await;
+        std::fs::write(dir.join("README.md"), "# peer test repo\n").unwrap();
+        git(dir, &["add", "-A"]).await;
+        git(dir, &["commit", "-m", "init"]).await;
+    }
+
+    fn test_config(
+        controller_url: String,
+        identity: NodeIdentity,
+        workspaces_dir: PathBuf,
+    ) -> PeerNodeConfig {
+        PeerNodeConfig {
+            controller_url,
+            node_name: "test-node".into(),
+            identity,
+            capabilities: NodeCapabilities::default(),
+            openai_base_url: "http://127.0.0.1:9/v1".into(),
+            openai_api_key: None,
+            workspaces_dir,
+            heartbeat_secs: 1,
+        }
+    }
+
+    /// A command the test sends over the controller's session.
+    enum Cmd {
+        Call {
+            method: &'static str,
+            params: serde_json::Value,
+            reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, RpcError>>,
+        },
+    }
+
+    /// A stub controller: accepts, handshakes against an allowlist holding the
+    /// node's identity, then answers heartbeats and lease renewals, collects
+    /// `run.event` notifications into a channel, and executes test-issued
+    /// calls (`assign`, `run.pause`, ...) on the same session.
+    fn spawn_controller(
+        listener: Listener,
+        identity: NodeIdentity,
+        reject_renewals: bool,
+    ) -> (
+        mpsc::UnboundedReceiver<WireRunEvent>,
+        mpsc::UnboundedSender<Cmd>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let node_id = identity.node_id();
+        let mut allowlist = Allowlist::new();
+        allowlist.pair(&node_id, "test");
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            let (session, _addr) = listener.accept().await.expect("accept");
+            let (hello, _ack) = controller_handshake(&session, &allowlist)
+                .await
+                .expect("handshake");
+            assert_eq!(hello.node_name, "test-node");
+            loop {
+                tokio::select! {
+                    incoming = session.next_incoming() => {
+                        let Some(incoming) = incoming else { break };
+                        match incoming {
+                            Incoming::Request(request) => match request.method.as_str() {
+                                method::HEARTBEAT => {
+                                    let hb: WireHeartbeat =
+                                        serde_json::from_value(request.params.unwrap_or_default())
+                                            .unwrap();
+                                    assert_eq!(hb.node_id, node_id);
+                                    let _ = session.respond(
+                                        request.id,
+                                        serde_json::to_value(WireHeartbeatAck {})
+                                            .expect("ack is valid JSON"),
+                                    );
+                                }
+                                method::LEASE_RENEW => {
+                                    let reply = if reject_renewals {
+                                        Err(RpcError::new(
+                                            error_code::LEASE_EXPIRED,
+                                            "lease lapsed (test)",
+                                        ))
+                                    } else {
+                                        Ok(serde_json::to_value(LeaseRenewAck {
+                                            lease_id: "lease".into(),
+                                            lease_expires_in_secs: 60,
+                                        })
+                                        .expect("ack is valid JSON"))
+                                    };
+                                    match reply {
+                                        Ok(value) => {
+                                            let _ = session.respond(request.id, value);
+                                        }
+                                        Err(error) => {
+                                            let _ = session.respond_err(request.id, error);
+                                        }
+                                    }
+                                }
+                                other => {
+                                    let _ = session.respond_err(
+                                        request.id,
+                                        RpcError::new(
+                                            error_code::METHOD_NOT_FOUND,
+                                            format!("controller: unknown method {other}"),
+                                        ),
+                                    );
+                                }
+                            },
+                            Incoming::Notification(note)
+                                if note.method == method::RUN_EVENT =>
+                            {
+                                let event: WireRunEvent =
+                                    serde_json::from_value(note.params.unwrap_or_default())
+                                        .unwrap();
+                                if event_tx.send(event).is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            None => break, // test dropped the command side
+                            Some(Cmd::Call { method, params, reply }) => {
+                                let _ = reply.send(session.call(method, params).await);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        (event_rx, cmd_tx, handle)
+    }
+
+    fn assignment(repo: &Path, run_id: i64) -> Assignment {
+        Assignment {
+            assignment_id: format!("assign-{run_id}"),
+            run_id,
+            work_order_id: 7,
+            goal: "say the peer greeting".into(),
+            repo: repo.display().to_string(),
+            branch: None,
+            kind: "implement".into(),
+            model: Some("stub".into()),
+            lease_ttl_secs: 60,
+            max_iterations: Some(3),
+            max_tokens: Some(1000),
+        }
+    }
+
+    /// Collect run events until a RunFinished arrives (or we give up).
+    async fn collect_until_finished(
+        events: &mut mpsc::UnboundedReceiver<WireRunEvent>,
+    ) -> Vec<WireRunEvent> {
+        let mut all = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(20), events.recv())
+                .await
+                .expect("an event within 20s")
+                .expect("events stay open until RunFinished");
+            let finished = matches!(event.event, RunEventKind::RunFinished { .. });
+            all.push(event);
+            if finished {
+                return all;
+            }
+        }
+    }
+
+    fn assert_ordered_seq(events: &[WireRunEvent]) {
+        for (expected, event) in (1u64..).zip(events.iter()) {
+            assert_eq!(event.seq, expected, "events must be gapless and ordered");
+        }
+    }
+
+    /// Call a method on the controller's session and await the node's answer.
+    async fn call_node(
+        cmds: &mpsc::UnboundedSender<Cmd>,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        cmds.send(Cmd::Call {
+            method,
+            params,
+            reply: reply_tx,
+        })
+        .expect("controller task alive");
+        tokio::time::timeout(std::time::Duration::from_secs(10), reply_rx)
+            .await
+            .expect("node answers within 10s")
+            .expect("reply delivered")
+    }
+
+    fn start_node(
+        url: String,
+        identity: NodeIdentity,
+        workspaces: &Path,
+        provider: Arc<dyn ModelProvider>,
+    ) -> tokio::task::JoinHandle<Result<(), RpcError>> {
+        let node = PeerNode::with_provider(
+            test_config(url, identity, workspaces.to_path_buf()),
+            provider,
+        );
+        tokio::spawn(async move { node.connect_and_serve().await })
+    }
+
+    async fn assign(call: &mpsc::UnboundedSender<Cmd>, repo: &Path, run_id: i64) -> AssignmentAck {
+        let result = call_node(
+            call,
+            method::ASSIGN,
+            serde_json::to_value(assignment(repo, run_id)).expect("assignment is valid JSON"),
+        )
+        .await
+        .expect("node accepts the assignment");
+        serde_json::from_value(result).expect("assignment ack")
+    }
+
+    #[tokio::test]
+    async fn assignment_runs_end_to_end_over_a_real_session() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = Listener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let identity = NodeIdentity::generate();
+        let (mut events, cmds, controller) = spawn_controller(listener, identity.clone(), false);
+        let node = start_node(
+            url,
+            identity.clone(),
+            workspaces.path(),
+            Arc::new(InstantProvider),
+        );
+
+        let ack = assign(&cmds, repo_dir.path(), 42).await;
+        // A lease is 1:1 with its assignment.
+        assert_eq!(ack.assignment_id, "assign-42");
+        assert_eq!(ack.lease_id, "assign-42");
+        assert_eq!(ack.lease_expires_in_secs, 60);
+
+        let collected = collect_until_finished(&mut events).await;
+        assert_ordered_seq(&collected);
+        match &collected.first().expect("RunStarted first").event {
+            RunEventKind::RunStarted { goal, model } => {
+                assert_eq!(goal, "say the peer greeting");
+                assert_eq!(model, "stub");
+            }
+            other => panic!("expected RunStarted first, got {other:?}"),
+        }
+        match &collected.last().expect("RunFinished last").event {
+            RunEventKind::RunFinished {
+                outcome: WireOutcome::FinalAnswer { content },
+            } => assert!(content.contains("hello from peer"), "{content}"),
+            other => panic!("expected FinalAnswer, got {other:?}"),
+        }
+
+        // The run's worktree exists under the workspaces directory.
+        let entries: Vec<_> = std::fs::read_dir(workspaces.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1, "exactly one run worktree");
+
+        // Teardown: drop the controller; the node's session dies and
+        // connect_and_serve reports it (the run() loop would reconnect).
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), node)
+            .await
+            .expect("node notices the closed session")
+            .expect("node task joins");
+        assert!(outcome.is_err(), "closed session surfaces as an error");
+    }
+
+    #[tokio::test]
+    async fn controls_reach_live_runs_and_bad_requests_error() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = Listener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let identity = NodeIdentity::generate();
+        let (mut events, cmds, controller) = spawn_controller(listener, identity.clone(), false);
+        let (gate, gate_release) = GatedProvider::gated();
+        let node = start_node(url, identity, workspaces.path(), Arc::new(gate));
+
+        // The control is registered before the ack, so pause lands cleanly.
+        let _ack = assign(&cmds, repo_dir.path(), 77).await;
+        let control_params = serde_json::to_value(WireRunControl { run_id: 77 }).unwrap();
+        for method in [method::PAUSE, method::RESUME, method::KILL] {
+            let result = call_node(&cmds, method, control_params.clone()).await;
+            let ack = result.unwrap_or_else(|e| panic!("{method} acked, got {e}"));
+            let ack: ControlAck = serde_json::from_value(ack).expect("control ack");
+            assert_eq!(ack.run_id, 77);
+        }
+
+        // Unknown run → RUN_NOT_FOUND.
+        let err = call_node(
+            &cmds,
+            method::KILL,
+            serde_json::to_value(WireRunControl { run_id: 999 }).unwrap(),
+        )
+        .await
+        .expect_err("unknown run must error");
+        assert_eq!(err.code, error_code::RUN_NOT_FOUND, "{err}");
+
+        // Unknown method → METHOD_NOT_FOUND.
+        let err = call_node(&cmds, "no.such.method", json!({}))
+            .await
+            .expect_err("unknown method must error");
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND, "{err}");
+
+        // The kill ended the gated run; it reports a terminal event.
+        let collected = collect_until_finished(&mut events).await;
+        assert_ordered_seq(&collected);
+        match &collected.last().expect("RunFinished last").event {
+            RunEventKind::RunFinished {
+                outcome: WireOutcome::Cancelled,
+            } => {}
+            other => panic!("expected Cancelled after kill, got {other:?}"),
+        }
+        let _ = gate_release.send(true);
+
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), node).await;
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_lease_cancels_the_run() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = Listener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let identity = NodeIdentity::generate();
+        let (mut events, cmds, controller) = spawn_controller(listener, identity.clone(), true);
+        let (gate, gate_release) = GatedProvider::gated();
+        let node = start_node(url, identity, workspaces.path(), Arc::new(gate));
+
+        // A 2-second lease: the node renews at half-TTL and the controller
+        // refuses, which must cancel the run without operator intervention.
+        let mut short = assignment(repo_dir.path(), 88);
+        short.lease_ttl_secs = 2;
+        short.assignment_id = "assign-88".into();
+        let _ack = call_node(&cmds, method::ASSIGN, serde_json::to_value(&short).unwrap())
+            .await
+            .expect("node accepts the short-lease assignment");
+
+        let collected = collect_until_finished(&mut events).await;
+        match &collected.last().expect("RunFinished last").event {
+            RunEventKind::RunFinished {
+                outcome: WireOutcome::Cancelled,
+            } => {}
+            other => panic!("expected Cancelled after lease lapse, got {other:?}"),
+        }
+        let _ = gate_release.send(true);
+
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), node).await;
+    }
+}

@@ -10,6 +10,7 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// A node's long-lived identity key.
+#[derive(Clone)]
 pub struct NodeIdentity {
     signing: SigningKey,
 }

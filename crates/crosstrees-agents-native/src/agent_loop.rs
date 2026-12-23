@@ -140,6 +140,8 @@ pub async fn run_agent(
         let turn = drive_turn(stream, &control, &emit).await;
         let turn = match turn {
             Ok(t) => t,
+            // A kill mid-stream is a cancellation, not a provider failure.
+            Err(HarnessError::Cancelled) => return finish(&emit, RunOutcome::Cancelled),
             Err(e) => {
                 return finish(
                     &emit,

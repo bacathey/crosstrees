@@ -12,7 +12,7 @@ pub mod orchestrator;
 pub mod tools;
 pub mod workspace;
 
-pub use agent_loop::{run_agent, AgentConfig, Budgets, RunSpec};
+pub use agent_loop::{run_agent, AgentConfig, Budgets, RunSpec, DEFAULT_SYSTEM_PROMPT};
 pub use control::RunControl;
 pub use events::{AgentEvent, RunOutcome};
 pub use orchestrator::{Orchestrator, OrchestratorConfig};
