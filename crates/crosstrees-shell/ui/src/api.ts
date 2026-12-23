@@ -179,6 +179,15 @@ export function answerClarification(blockerId: number, answer: string): Promise<
   return invoke<void>("answer_clarification", { blockerId, answer });
 }
 
+/** The operator decides a pre-PR review gate: approve or request changes. */
+export function reviewGateDecision(
+  checkpointId: number,
+  approve: boolean,
+  note: string | null,
+): Promise<void> {
+  return invoke<void>("review_gate_decision", { checkpointId, approve, note });
+}
+
 /** The delivery reckoning (ADR 0012): derived, never hand-entered. */
 export function fetchDelivery(): Promise<DeliverySummary> {
   return invoke<DeliverySummary>("delivery_summary");

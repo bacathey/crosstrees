@@ -211,6 +211,20 @@ async fn answer_clarification(
     manager.answer_clarification(blocker_id, &answer).await
 }
 
+/// The operator decides a pre-PR review gate: approve lets the order close;
+/// reject requests changes and re-enters the rework loop (roadmap: checkpoints).
+#[tauri::command]
+async fn review_gate_decision(
+    manager: State<'_, RunManager>,
+    checkpoint_id: i64,
+    approve: bool,
+    note: Option<String>,
+) -> Result<(), String> {
+    manager
+        .review_gate_decision(checkpoint_id, approve, note.as_deref())
+        .await
+}
+
 /// The standing delivery reckoning (ADR 0012).
 #[tauri::command]
 async fn delivery_summary(
@@ -331,6 +345,7 @@ pub fn run() {
             resolve_blocker,
             override_resource_gate,
             answer_clarification,
+            review_gate_decision,
             delivery_summary,
             estimate_work_order,
             get_trigger_settings,

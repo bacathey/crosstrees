@@ -275,6 +275,18 @@ pub fn require_closeout_evidence(has_evidence: bool) -> Result<(), String> {
     }
 }
 
+/// The pre-PR review gate (roadmap: checkpoints): a work order in `review`
+/// may only close as `done` once its review gate has been decided (approved).
+/// The gate itself is a `review_gate` checkpoint; this is the pure check the
+/// closeout paths (manager + orchestrator) apply before closing.
+pub fn require_review_gate_cleared(open_review_gates: usize) -> Result<(), String> {
+    if open_review_gates == 0 {
+        Ok(())
+    } else {
+        Err("review gate: approve the pre-PR review checkpoint before closing".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +296,13 @@ mod tests {
         assert!(require_closeout_evidence(true).is_ok());
         let err = require_closeout_evidence(false).unwrap_err();
         assert!(err.contains("closeout gate"), "{err}");
+    }
+
+    #[test]
+    fn review_gate_must_be_cleared_before_close() {
+        assert!(require_review_gate_cleared(0).is_ok());
+        let err = require_review_gate_cleared(1).unwrap_err();
+        assert!(err.contains("review gate"), "{err}");
     }
 
     #[test]

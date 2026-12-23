@@ -792,6 +792,75 @@ impl Store {
         Ok(())
     }
 
+    // ---------------------------------------------------------- review gate
+
+    /// Raise the pre-PR review gate for a work order (checkpoint kind
+    /// `review_gate`). Idempotent: an order with an open gate keeps the
+    /// existing checkpoint rather than stacking duplicates.
+    pub async fn raise_review_gate(
+        &self,
+        work_order_id: i64,
+        run_id: Option<i64>,
+        label: &str,
+    ) -> Result<BlockerRow, StoreError> {
+        let existing = self.open_review_gates(work_order_id).await?;
+        if let Some(gate) = existing.into_iter().next() {
+            return Ok(gate);
+        }
+        self.raise_blocker("review_gate", Some(work_order_id), run_id, label)
+            .await
+    }
+
+    /// Open (undecided) review gates for a work order.
+    pub async fn open_review_gates(
+        &self,
+        work_order_id: i64,
+    ) -> Result<Vec<BlockerRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, run_id, work_order_id, kind, payload, resolved_at FROM checkpoints \
+             WHERE work_order_id = ? AND kind = 'review_gate' AND resolved_at IS NULL \
+             ORDER BY id",
+        )
+        .bind(work_order_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(blocker_from_row).collect())
+    }
+
+    /// Decide a review gate: stamps resolution and records the verdict
+    /// (`approved`/`rejected`) plus an optional note in the payload — the
+    /// decision is never silently rewritten.
+    pub async fn resolve_review_gate(
+        &self,
+        id: i64,
+        verdict: &str,
+        note: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let row = sqlx::query("SELECT payload FROM checkpoints WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else { return Ok(()) };
+        let payload: String = row.get(0);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&payload).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("verdict".into(), serde_json::json!(verdict));
+            if let Some(n) = note {
+                obj.insert("note".into(), serde_json::json!(n));
+            }
+        }
+        sqlx::query(
+            "UPDATE checkpoints SET status = 'resolved', resolved_at = datetime('now'), payload = ? \
+             WHERE id = ?",
+        )
+        .bind(value.to_string())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// All unresolved blockers, oldest first (bird's-eye view).
     pub async fn list_open_blockers(&self) -> Result<Vec<BlockerRow>, StoreError> {
         let rows = sqlx::query(
@@ -1284,6 +1353,47 @@ mod tests {
 
         store.resolve_blocker(b.id).await.unwrap();
         assert!(store.list_open_blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn review_gate_round_trip_is_deduplicated_and_records_verdict() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        let gate = store
+            .raise_review_gate(wo.id, None, "review before landing")
+            .await
+            .unwrap();
+        assert_eq!(gate.kind, "review_gate");
+        assert_eq!(gate.work_order_id, Some(wo.id));
+
+        // Idempotent: a second raise keeps the same checkpoint.
+        let again = store.raise_review_gate(wo.id, None, "again").await.unwrap();
+        assert_eq!(again.id, gate.id);
+        assert_eq!(store.open_review_gates(wo.id).await.unwrap().len(), 1);
+        // Review gates also surface on the bird's-eye blocker list.
+        assert_eq!(store.list_open_blockers().await.unwrap().len(), 1);
+
+        store
+            .resolve_review_gate(gate.id, "approved", Some("lgtm"))
+            .await
+            .unwrap();
+        assert!(store.open_review_gates(wo.id).await.unwrap().is_empty());
+        assert!(store.list_open_blockers().await.unwrap().is_empty());
+
+        let payload: String = sqlx::query_scalar("SELECT payload FROM checkpoints WHERE id = ?")
+            .bind(gate.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v["verdict"], "approved");
+        assert_eq!(v["note"], "lgtm");
+        assert_eq!(v["detail"], "review before landing");
     }
 
     #[tokio::test]

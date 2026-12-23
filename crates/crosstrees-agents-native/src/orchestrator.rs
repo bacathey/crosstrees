@@ -429,10 +429,14 @@ impl Tool for CpTool {
                 let to = states::WorkOrderStatus::parse(&target)
                     .ok_or_else(|| ToolError::Invalid(format!("unknown status {target}")))?;
                 states::transition(from, to).map_err(|e| ToolError::Invalid(e.to_string()))?;
-                // Closeout gate: `done` requires attached evidence.
+                // Closeout gates: `done` requires attached evidence and a
+                // decided pre-PR review gate.
                 if to == states::WorkOrderStatus::Done {
                     let evidence = self.store.list_evidence(id).await.map_err(store_err)?;
                     crosstrees_core::require_closeout_evidence(!evidence.is_empty())
+                        .map_err(ToolError::Invalid)?;
+                    let gates = self.store.open_review_gates(id).await.map_err(store_err)?;
+                    crosstrees_core::require_review_gate_cleared(gates.len())
                         .map_err(ToolError::Invalid)?;
                 }
                 self.store
@@ -1121,6 +1125,49 @@ mod tests {
 
         store
             .attach_evidence(wo.id, "test_output", "green", "all tests passed")
+            .await
+            .unwrap();
+        mover
+            .execute(&json!({"work_order_id": wo.id, "status": "done"}), &ctx())
+            .await
+            .unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "done");
+    }
+
+    #[tokio::test]
+    async fn closing_with_open_review_gate_is_refused() {
+        let (store, orch) = setup().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        store
+            .attach_evidence(wo.id, "test_output", "green", "all tests passed")
+            .await
+            .unwrap();
+        // The pre-PR gate (roadmap: checkpoints) holds the close even with
+        // evidence attached — the operator decides it, not the orchestrator.
+        store
+            .raise_review_gate(wo.id, None, "review before landing")
+            .await
+            .unwrap();
+        let tools = orch.tools();
+        let mover = find_tool(&tools, "move_work_order");
+        let err = mover
+            .execute(&json!({"work_order_id": wo.id, "status": "done"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("review gate"), "{err}");
+
+        // Once the operator approves the gate, the close goes through.
+        let gate = store.open_review_gates(wo.id).await.unwrap().remove(0);
+        store
+            .resolve_review_gate(gate.id, "approved", None)
             .await
             .unwrap();
         mover

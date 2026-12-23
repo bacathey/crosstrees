@@ -718,7 +718,8 @@ impl RunManager {
     }
 
     /// Close a work order in review — the closeout gate (ARCHITECTURE §4):
-    /// `done` requires attached evidence; the close is audited.
+    /// `done` requires attached evidence AND a decided pre-PR review gate
+    /// (roadmap: checkpoints); the close is audited.
     pub async fn close_work_order(&self, id: i64) -> Result<(), String> {
         let wo = self
             .store
@@ -731,6 +732,8 @@ impl RunManager {
         states::transition(from, states::WorkOrderStatus::Done).map_err(|e| e.to_string())?;
         let evidence = self.store.list_evidence(id).await.map_err(fmt)?;
         crosstrees_core::require_closeout_evidence(!evidence.is_empty())?;
+        let gates = self.store.open_review_gates(id).await.map_err(fmt)?;
+        crosstrees_core::require_review_gate_cleared(gates.len())?;
         self.store
             .set_work_order_status(id, states::WorkOrderStatus::Done.as_str())
             .await
@@ -740,6 +743,78 @@ impl RunManager {
                 "operator",
                 "work_order_closed",
                 &serde_json::json!({"work_order_id": id, "evidence": evidence.len()}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Decide a pre-PR review gate (roadmap: checkpoints).
+    ///
+    /// Approving resolves the gate and lets the order close. Rejecting
+    /// ("changes requested") resolves the gate with a `rejected` verdict and
+    /// re-enters the rework loop: the order goes `review → running` (a legal
+    /// edge) for another pass. Every decision is audited with its note.
+    pub async fn review_gate_decision(
+        &self,
+        checkpoint_id: i64,
+        approve: bool,
+        note: Option<&str>,
+    ) -> Result<(), String> {
+        let blocker = self
+            .store
+            .blocker(checkpoint_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no checkpoint {checkpoint_id}"))?;
+        if blocker.kind != "review_gate" {
+            return Err(format!("checkpoint {checkpoint_id} is not a review gate"));
+        }
+        if blocker.resolved {
+            return Err(format!("checkpoint {checkpoint_id} already decided"));
+        }
+        let Some(wo_id) = blocker.work_order_id else {
+            return Err("review gate has no work order".to_string());
+        };
+        let verdict = if approve { "approved" } else { "rejected" };
+        self.store
+            .resolve_review_gate(checkpoint_id, verdict, note)
+            .await
+            .map_err(fmt)?;
+        if !approve {
+            let wo = self
+                .store
+                .work_order_detail(wo_id)
+                .await
+                .map_err(fmt)?
+                .ok_or_else(|| format!("no work order {wo_id}"))?;
+            let from = states::WorkOrderStatus::parse(&wo.status)
+                .ok_or_else(|| format!("unknown status {}", wo.status))?;
+            // Changes requested: back into the rework loop. If the order is
+            // not in review (e.g. already closed another way), the gate
+            // decision still stands — no forced transition.
+            if from == states::WorkOrderStatus::Review {
+                states::transition(from, states::WorkOrderStatus::Running).map_err(fmt)?;
+                self.store
+                    .set_work_order_status(wo_id, states::WorkOrderStatus::Running.as_str())
+                    .await
+                    .map_err(fmt)?;
+            }
+        }
+        self.store
+            .append_audit(
+                "operator",
+                if approve {
+                    "review_gate_approved"
+                } else {
+                    "review_gate_rejected"
+                },
+                &serde_json::json!({
+                    "checkpoint_id": checkpoint_id,
+                    "work_order_id": wo_id,
+                    "verdict": verdict,
+                    "note": note,
+                }),
             )
             .await
             .map_err(fmt)?;
@@ -1215,6 +1290,14 @@ async fn stamp_work_order_lifecycle(
         )
         .await
         .map_err(fmt)?;
+    // Pre-PR review gate (roadmap: checkpoints): entering review raises the
+    // gate the operator must decide before the order can close as done.
+    if target == states::WorkOrderStatus::Review {
+        store
+            .raise_review_gate(wo.id, Some(run_id), "review before landing")
+            .await
+            .map_err(fmt)?;
+    }
     Ok(())
 }
 
@@ -1983,6 +2066,101 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn review_gate_blocks_close_until_approved() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let gate = store
+            .raise_review_gate(wo.id, None, "review before landing")
+            .await
+            .unwrap();
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "all green")
+            .await
+            .unwrap();
+
+        // Evidence alone is not enough: the pre-PR gate must be decided.
+        let err = manager.close_work_order(wo.id).await.unwrap_err();
+        assert!(err.contains("review gate"), "{err}");
+
+        manager
+            .review_gate_decision(gate.id, true, None)
+            .await
+            .unwrap();
+        manager.close_work_order(wo.id).await.unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "done");
+
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "review_gate_approved"));
+    }
+
+    #[tokio::test]
+    async fn review_gate_rejection_returns_order_to_rework() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let gate = store
+            .raise_review_gate(wo.id, None, "review")
+            .await
+            .unwrap();
+
+        manager
+            .review_gate_decision(gate.id, false, Some("tests missing"))
+            .await
+            .unwrap();
+
+        // Changes requested: the order re-enters the rework loop.
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "running");
+        assert!(store.open_review_gates(wo.id).await.unwrap().is_empty());
+
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "review_gate_rejected")
+            .expect("rejection audited");
+        assert!(entry.payload.contains("tests missing"), "{}", entry.payload);
+    }
+
+    #[tokio::test]
+    async fn stamp_final_answer_raises_review_gate() {
+        let (store, _manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        // create_run marks the order running (by design).
+        let run = store.create_run(wo.id).await.unwrap();
+
+        stamp_work_order_lifecycle(&store, run.id, "final_answer")
+            .await
+            .unwrap();
+
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "review");
+        let gates = store.open_review_gates(wo.id).await.unwrap();
+        assert_eq!(gates.len(), 1);
+        assert_eq!(gates[0].run_id, Some(run.id));
     }
 
     #[tokio::test]

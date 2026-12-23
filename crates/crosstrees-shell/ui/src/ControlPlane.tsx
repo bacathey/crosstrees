@@ -15,6 +15,7 @@ import {
   answerClarification,
   overrideResourceGate,
   resolveBlocker,
+  reviewGateDecision,
   saveOrchestratorSettings,
   sendDirective,
   type BlockerRow,
@@ -130,6 +131,20 @@ export default function ControlPlane() {
     setError(null);
     try {
       await overrideResourceGate(workOrderId);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // Pre-PR review gate decision: approve lets the order close; reject
+  // requests changes and re-enters the rework loop (audited backend-side).
+  const onGateDecision = async (b: BlockerRow, approve: boolean) => {
+    setError(null);
+    try {
+      const note = (answers[b.id] ?? "").trim();
+      await reviewGateDecision(b.id, approve, note === "" ? null : note);
+      setAnswers((prev) => ({ ...prev, [b.id]: "" }));
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -337,6 +352,19 @@ export default function ControlPlane() {
                 <button onClick={() => void onOverride(b.work_order_id as number)}>
                   Override
                 </button>
+              )}
+              {b.kind === "review_gate" && (
+                <>
+                  <input
+                    aria-label={`Review note for gate ${b.id}`}
+                    value={answers[b.id] ?? ""}
+                    onChange={(e) =>
+                      setAnswers((prev) => ({ ...prev, [b.id]: e.target.value }))
+                    }
+                    placeholder="Review note (optional)…" />{" "}
+                  <button onClick={() => void onGateDecision(b, true)}>Approve</button>{" "}
+                  <button onClick={() => void onGateDecision(b, false)}>Request changes</button>{" "}
+                </>
               )}{" "}
               <button onClick={() => void onResolve(b.id)}>Resolve</button>
             </li>

@@ -108,6 +108,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     run_work_order: async () => 42,
     override_resource_gate: async () => null,
     answer_clarification: async () => null,
+    review_gate_decision: async () => null,
     close_work_order: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
@@ -261,6 +262,58 @@ describe("ControlPlane", () => {
       expect(invokeMock).toHaveBeenCalledWith("answer_clarification", {
         blockerId: 11,
         answer: "Linux only",
+      }),
+    );
+  });
+
+  it("decides a pre-PR review gate", async () => {
+    defaultRoute({
+      blockers: async () => [
+        {
+          id: 31,
+          kind: "review_gate",
+          work_order_id: 4,
+          run_id: 7,
+          detail: "review before landing",
+          resolved: false,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    const note = await screen.findByLabelText("Review note for gate 31");
+    const gateRow = note.closest("li") as HTMLElement;
+    fireEvent.change(note, { target: { value: "looks good" } });
+    fireEvent.click(within(gateRow).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("review_gate_decision", {
+        checkpointId: 31,
+        approve: true,
+        note: "looks good",
+      }),
+    );
+  });
+
+  it("requests changes on a review gate", async () => {
+    defaultRoute({
+      blockers: async () => [
+        {
+          id: 32,
+          kind: "review_gate",
+          work_order_id: 4,
+          run_id: 8,
+          detail: "review before landing",
+          resolved: false,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    await screen.findByLabelText("Review note for gate 32");
+    fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("review_gate_decision", {
+        checkpointId: 32,
+        approve: false,
+        note: null,
       }),
     );
   });
