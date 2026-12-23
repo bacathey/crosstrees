@@ -10,10 +10,14 @@ use crosstrees_agents_native::{
     default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunOutcome, RunSpec,
     RunWorkspace,
 };
+use crosstrees_core::{
+    decide, states, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerProfile,
+};
 use crosstrees_harness::{
     AnthropicConfig, AnthropicProvider, Health, ModelProvider, OpenAiConfig, OpenAiProvider,
     ProviderBudget, ProviderKind, RunBudget,
 };
+use crosstrees_store::control_plane::{WorkOrderDetail, WorkerProfileRow};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -239,6 +243,118 @@ impl RunManager {
         p.list_models().await.map_err(|e| e.to_string())
     }
 
+    /// The operator's dispatch policy (settings key `dispatch_policy`);
+    /// defaults to `manual_assign_only` until configured.
+    pub async fn dispatch_policy(&self) -> Result<DispatchPolicyKind, String> {
+        match self
+            .store
+            .get_setting(DISPATCH_POLICY_KEY)
+            .await
+            .map_err(fmt)?
+        {
+            Some(s) => DispatchPolicyKind::parse(&s)
+                .ok_or_else(|| format!("unknown dispatch policy {s:?}")),
+            None => Ok(DispatchPolicyKind::ManualOnly),
+        }
+    }
+
+    /// Set the operator's dispatch policy.
+    pub async fn set_dispatch_policy(&self, kind: DispatchPolicyKind) -> Result<(), String> {
+        self.store
+            .set_setting(DISPATCH_POLICY_KEY, kind.as_str())
+            .await
+            .map_err(fmt)
+    }
+
+    /// One dispatch pass: read the ready-queue for the active project, apply
+    /// the current policy to each order, and append every decision to the
+    /// audit log (dispatch provenance — "why this worker?"). When a policy
+    /// picks a worker, the order transitions `approved → dispatched`,
+    /// validated by the core state machine.
+    ///
+    /// Actually launching the agent run for a dispatched order is the
+    /// orchestrator's job (Phase 2 step 4); this pass is policy + log only.
+    pub async fn dispatch_ready(&self) -> Result<Vec<DispatchDecision>, String> {
+        let project = match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => p,
+            None => return Ok(Vec::new()),
+        };
+        let ready = self.store.ready_queue(project.id).await.map_err(fmt)?;
+        if ready.is_empty() {
+            return Ok(Vec::new());
+        }
+        let policy = self.dispatch_policy().await?;
+        let workers: Vec<WorkerProfile> = self
+            .store
+            .list_workers(true)
+            .await
+            .map_err(fmt)?
+            .into_iter()
+            .map(worker_profile_from_row)
+            .collect();
+
+        let mut decisions = Vec::new();
+        for order in &ready {
+            let decision = self
+                .dispatch_one(policy, order, &workers)
+                .await?
+                .ok_or_else(|| "dispatch vanished".to_string())?;
+            decisions.push(decision);
+        }
+        Ok(decisions)
+    }
+
+    /// Decide one ready order and persist its provenance (plus the
+    /// `approved → dispatched` transition when a worker was chosen).
+    async fn dispatch_one(
+        &self,
+        policy: DispatchPolicyKind,
+        order: &WorkOrderDetail,
+        workers: &[WorkerProfile],
+    ) -> Result<Option<DispatchDecision>, String> {
+        let ready_order =
+            ReadyOrder::from_requirements(order.id, &order.title, &order.resource_requirements);
+        let decision = decide(&ready_order, workers, policy);
+
+        self.store
+            .append_audit(
+                "scheduler",
+                "dispatch_decision",
+                &serde_json::to_value(&decision).unwrap_or_default(),
+            )
+            .await
+            .map_err(fmt)?;
+
+        if let Some(worker) = &decision.worker {
+            let from = states::WorkOrderStatus::parse(&order.status).ok_or_else(|| {
+                format!(
+                    "work order {} has unknown status {:?}",
+                    order.id, order.status
+                )
+            })?;
+            states::transition(from, states::WorkOrderStatus::Dispatched)
+                .map_err(|e| e.to_string())?;
+            self.store
+                .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
+                .await
+                .map_err(fmt)?;
+            self.store
+                .append_audit(
+                    "scheduler",
+                    "dispatched",
+                    &serde_json::json!({
+                        "work_order_id": order.id,
+                        "worker": worker,
+                        "policy": policy.as_str(),
+                        "rationale": decision.rationale,
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        Ok(Some(decision))
+    }
+
     /// Events of a run after `after_seq`, in order (spectate polling).
     pub async fn events(&self, run_id: i64, after_seq: i64) -> Result<Vec<RunEvent>, String> {
         let all = self.store.list_run_events(run_id).await.map_err(fmt)?;
@@ -264,6 +380,21 @@ impl RunManager {
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// Settings key holding the operator's dispatch policy.
+pub const DISPATCH_POLICY_KEY: &str = "dispatch_policy";
+
+/// Persisted profile row → core policy input.
+fn worker_profile_from_row(w: WorkerProfileRow) -> WorkerProfile {
+    WorkerProfile {
+        id: w.id,
+        name: w.name,
+        capabilities: w.capabilities,
+        strengths: w.strengths,
+        cost_per_mtok: w.cost_per_mtok,
+        enabled: w.enabled,
+    }
 }
 
 /// Build the adapter for a provider kind from operator-supplied settings.
@@ -623,6 +754,207 @@ mod tests {
         assert_eq!(models[0].id, "claude-a");
         assert_eq!(models[0].display_name.as_deref(), Some("Claude A"));
         assert_eq!(models[1].display_name, None);
+    }
+
+    fn caps(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A manager over a fresh in-memory store (no live runs needed).
+    async fn bare_manager() -> (Store, RunManager) {
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: std::path::PathBuf::from("/tmp/unused-worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        (store, manager)
+    }
+
+    #[tokio::test]
+    async fn dispatch_policy_defaults_to_manual_and_round_trips() {
+        let (_store, manager) = bare_manager().await;
+        assert_eq!(
+            manager.dispatch_policy().await.unwrap(),
+            crosstrees_core::DispatchPolicyKind::ManualOnly
+        );
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CostCap)
+            .await
+            .unwrap();
+        assert_eq!(
+            manager.dispatch_policy().await.unwrap(),
+            crosstrees_core::DispatchPolicyKind::CostCap
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_ready_no_project_is_a_noop() {
+        let (_store, manager) = bare_manager().await;
+        assert!(manager.dispatch_ready().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_ready_manual_only_logs_but_never_assigns() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "build it",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile("rusty", &caps(&["rust"]), &caps(&["rust"]), None, true)
+            .await
+            .unwrap();
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].worker, None); // manual-only: never assigns
+        assert_eq!(
+            decisions[0].policy,
+            crosstrees_core::DispatchPolicyKind::ManualOnly
+        );
+
+        // The decision is on the dispatch log, and the order stayed approved.
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "dispatch_decision"));
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "approved");
+    }
+
+    #[tokio::test]
+    async fn dispatch_ready_capability_match_assigns_and_transitions() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "rust work",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile("cheap", &caps(&["rust"]), &[], Some(5.0), true)
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile(
+                "strong",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                Some(1.0),
+                true,
+            )
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions.len(), 1);
+        let worker = decisions[0].worker.as_ref().expect("worker picked");
+        assert_eq!(worker.name, "strong"); // demonstrated strength wins
+        assert!(decisions[0].rationale.contains("strengths"));
+
+        // approved → dispatched, with provenance on the audit log.
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+        let audit = store.list_audit(10).await.unwrap();
+        let dispatched = audit
+            .iter()
+            .find(|e| e.kind == "dispatched")
+            .expect("dispatched entry");
+        assert!(dispatched.payload.contains("strong"));
+        assert!(dispatched.payload.contains("capability-match"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_ready_honors_ready_queue_gates() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        // Blocked by dependency: not in the ready-queue, no decision.
+        let blocked = store
+            .create_work_order_detail(project.id, None, "blocked", "", &[], &[999], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(blocked.id, "approved")
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert!(decisions.is_empty());
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_ready_cost_cap_records_cap_rationale() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "cheap only",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"], "cost_cap_per_mtok": 0.01}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile("pricey", &caps(&["rust"]), &[], Some(5.0), true)
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CostCap)
+            .await
+            .unwrap();
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].worker, None);
+        assert!(decisions[0].rationale.contains("cost cap"));
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "approved"); // not dispatched
     }
 
     #[tokio::test]

@@ -112,6 +112,31 @@ async fn run_diff(manager: State<'_, RunManager>, run_id: i64) -> Result<String,
     manager.diff(run_id).await
 }
 
+/// The operator's dispatch policy.
+#[tauri::command]
+async fn get_dispatch_policy(
+    manager: State<'_, RunManager>,
+) -> Result<crosstrees_core::DispatchPolicyKind, String> {
+    manager.dispatch_policy().await
+}
+
+/// Set the operator's dispatch policy.
+#[tauri::command]
+async fn set_dispatch_policy(
+    manager: State<'_, RunManager>,
+    policy: crosstrees_core::DispatchPolicyKind,
+) -> Result<(), String> {
+    manager.set_dispatch_policy(policy).await
+}
+
+/// One dispatch pass over the ready-queue; returns the decisions taken.
+#[tauri::command]
+async fn dispatch_ready(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_core::DispatchDecision>, String> {
+    manager.dispatch_ready().await
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -123,7 +148,10 @@ pub fn run() {
             resume_run,
             cancel_run,
             run_events,
-            run_diff
+            run_diff,
+            get_dispatch_policy,
+            set_dispatch_policy,
+            dispatch_ready
         ])
         .setup(|app| {
             let config = manager::default_config();

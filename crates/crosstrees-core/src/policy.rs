@@ -37,6 +37,33 @@ pub struct ReadyOrder {
     pub cost_cap_per_mtok: Option<f64>,
 }
 
+impl ReadyOrder {
+    /// Build from a persisted `resource_requirements` JSON blob (ADR 0010):
+    /// `{"capabilities": [...], "cost_cap_per_mtok": n}`. Missing or invalid
+    /// fields degrade gracefully (no requirements, no cap).
+    pub fn from_requirements(id: i64, title: &str, resource_requirements: &str) -> Self {
+        let v: serde_json::Value = serde_json::from_str(resource_requirements).unwrap_or_default();
+        let required_capabilities = v
+            .get("capabilities")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cost_cap_per_mtok = v
+            .get("cost_cap_per_mtok")
+            .and_then(serde_json::Value::as_f64);
+        ReadyOrder {
+            id,
+            title: title.to_string(),
+            required_capabilities,
+            cost_cap_per_mtok,
+        }
+    }
+}
+
 /// The dispatch policies available in Phase 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -307,6 +334,22 @@ mod tests {
         );
         assert_eq!(d.worker, None);
         assert!(d.rationale.contains("k8s"));
+    }
+
+    #[test]
+    fn ready_order_parses_resource_requirements() {
+        let ro = ReadyOrder::from_requirements(
+            3,
+            "build it",
+            r#"{"capabilities": ["rust", "testing"], "cost_cap_per_mtok": 2.5}"#,
+        );
+        assert_eq!(ro.required_capabilities, vec!["rust", "testing"]);
+        assert_eq!(ro.cost_cap_per_mtok, Some(2.5));
+
+        // Garbage degrades to no requirements.
+        let ro = ReadyOrder::from_requirements(3, "t", "not json");
+        assert!(ro.required_capabilities.is_empty());
+        assert_eq!(ro.cost_cap_per_mtok, None);
     }
 
     #[test]

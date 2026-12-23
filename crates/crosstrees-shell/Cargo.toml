@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 crosstrees-agents-native = { path = "../crosstrees-agents-native" }
+crosstrees-core = { path = "../crosstrees-core" }
 crosstrees-harness = { path = "../crosstrees-harness" }
 crosstrees-store = { path = "../crosstrees-store" }
 serde.workspace = true
