@@ -464,8 +464,15 @@ export default function ControlPlane() {
                   )}
                   {o.status === "review" && (
                     <>
-                      <button onClick={() => void onReview(o.id, "code")}>Review</button>{" "}
-                      <button onClick={() => void onReview(o.id, "tests")}>Test review</button>{" "}
+                      {/* Spikes deliver findings, not code (ADR 0008) — a code
+                          review run over them is wasted budget; they close on
+                          findings evidence + the review-gate decision. */}
+                      {o.kind !== "spike" && (
+                        <>
+                          <button onClick={() => void onReview(o.id, "code")}>Review</button>{" "}
+                          <button onClick={() => void onReview(o.id, "tests")}>Test review</button>{" "}
+                        </>
+                      )}
                       <button onClick={() => void onClose(o.id)}>Close</button>
                     </>
                   )}

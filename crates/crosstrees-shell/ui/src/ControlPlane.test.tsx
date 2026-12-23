@@ -147,6 +147,7 @@ describe("ControlPlane", () => {
       ],
       board: async () => [
         { ...order(7, "spike the grammar", "running"), kind: "spike", milestone_id: 1 },
+        { ...order(8, "spike the wire format", "review"), kind: "spike", milestone_id: 1 },
       ],
     });
     render(<ControlPlane />);
@@ -157,6 +158,11 @@ describe("ControlPlane", () => {
       .getByTestId("board")
       .querySelector('[data-column="In flight"]');
     expect(inFlight?.textContent).toContain("spike");
+    // A spike in review closes on findings + the gate decision — code-review
+    // buttons would only waste budget, so they are not offered.
+    const spikeCard = (await screen.findByTestId("details-8")).closest("article");
+    expect(spikeCard?.textContent).not.toContain("Review");
+    expect(spikeCard?.textContent).toContain("Close");
   });
 
   it("shows a work order's evidence on demand (close gate window)", async () => {
