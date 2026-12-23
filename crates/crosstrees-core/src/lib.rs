@@ -16,6 +16,7 @@ pub use policy::{
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
 pub use states::{
-    require_closeout_evidence, require_review_gate_cleared, require_test_evidence, transition,
-    transition_defect, transition_plan, DefectStatus, PlanStatus, TransitionError, WorkOrderStatus,
+    require_closeout_evidence, require_closeout_for, require_review_gate_cleared,
+    require_spike_closeout, require_test_evidence, transition, transition_defect, transition_plan,
+    DefectStatus, PlanStatus, TransitionError, WorkOrderStatus,
 };

@@ -279,6 +279,14 @@ async fn burn_down(manager: State<'_, RunManager>) -> Result<manager::BurnDown, 
     manager.burn_down().await
 }
 
+/// The pipeline view (ADR 0008 §1): milestones with derived progress.
+#[tauri::command]
+async fn milestones(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<manager::MilestoneProgress>, String> {
+    manager.milestones().await
+}
+
 /// Record or revise a work order's effort estimate (ADR 0012).
 #[tauri::command]
 async fn estimate_work_order(
@@ -395,6 +403,7 @@ pub fn run() {
             review_gate_decision,
             delivery_summary,
             burn_down,
+            milestones,
             estimate_work_order,
             get_trigger_settings,
             set_trigger_settings,

@@ -68,6 +68,31 @@ pub struct WorkOrderDetail {
     pub estimated_hours: Option<f64>,
     /// Confidence label of the standing estimate: low/medium/high; NULL when unestimated.
     pub estimate_confidence: Option<String>,
+    /// Pipeline milestone this order belongs to (ADR 0008); NULL = ungrouped.
+    pub milestone_id: Option<i64>,
+    /// Pipeline kind (ADR 0008): `task` (default) or `spike` (exploration).
+    pub kind: String,
+}
+
+/// A pipeline milestone row (ADR 0008 §1): plans decompose into milestones;
+/// milestones group the spikes and work orders they contain. "Done" is
+/// derived from the orders inside, never stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MilestoneRow {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Owning plan; NULL for project-level milestones.
+    pub plan_id: Option<i64>,
+    /// Title.
+    pub title: String,
+    /// Body (what the milestone delivers).
+    pub body: String,
+    /// Creation stamp (UTC).
+    pub created_at: String,
+    /// Last-update stamp (UTC).
+    pub updated_at: String,
 }
 
 /// Per-order timing facts for the burn-down (ADR 0012).
@@ -390,6 +415,8 @@ impl Store {
             resource_requirements: resource_requirements.to_string(),
             estimated_hours: None,
             estimate_confidence: None,
+            milestone_id: None,
+            kind: "task".into(),
         })
     }
 
@@ -397,7 +424,8 @@ impl Store {
     pub async fn work_order_detail(&self, id: i64) -> Result<Option<WorkOrderDetail>, StoreError> {
         let row = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
+             milestone_id, kind \
              FROM work_orders WHERE id = ?",
         )
         .bind(id)
@@ -413,7 +441,8 @@ impl Store {
     ) -> Result<Vec<WorkOrderDetail>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
+             milestone_id, kind \
              FROM work_orders \
              WHERE project_id = ? ORDER BY priority DESC, id",
         )
@@ -481,6 +510,74 @@ impl Store {
             .collect())
     }
 
+    /// Create a pipeline milestone (ADR 0008 §1) in a project, optionally
+    /// under a plan.
+    pub async fn create_milestone(
+        &self,
+        project_id: i64,
+        plan_id: Option<i64>,
+        title: &str,
+        body: &str,
+    ) -> Result<MilestoneRow, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO milestones (project_id, plan_id, title, body) \
+             VALUES (?, ?, ?, ?) \
+             RETURNING id, project_id, plan_id, title, body, created_at, updated_at",
+        )
+        .bind(project_id)
+        .bind(plan_id)
+        .bind(title)
+        .bind(body)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(milestone_from_row(&row))
+    }
+
+    /// A milestone row by id.
+    pub async fn milestone(&self, id: i64) -> Result<Option<MilestoneRow>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, project_id, plan_id, title, body, created_at, updated_at \
+             FROM milestones WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(milestone_from_row))
+    }
+
+    /// All milestones of a project, in creation order.
+    pub async fn list_milestones(&self, project_id: i64) -> Result<Vec<MilestoneRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, plan_id, title, body, created_at, updated_at \
+             FROM milestones WHERE project_id = ? ORDER BY id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(milestone_from_row).collect())
+    }
+
+    /// Place a work order in the pipeline (ADR 0008 §1): assign its milestone
+    /// and kind (`task` or `spike`). Called right after creation — the schema
+    /// default is already `task`/ungrouped.
+    pub async fn set_work_order_pipeline(
+        &self,
+        id: i64,
+        milestone_id: Option<i64>,
+        kind: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE work_orders SET milestone_id = ?, kind = ?, \
+             updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(milestone_id)
+        .bind(kind)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Persist the standing effort estimate (ADR 0012). **Caller validates**
     /// via `crosstrees-core::validate_estimate` first, and the revision must
     /// be audited by the caller (estimates are never quietly rewritten).
@@ -510,7 +607,8 @@ impl Store {
     pub async fn ready_queue(&self, project_id: i64) -> Result<Vec<WorkOrderDetail>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
+             milestone_id, kind \
              FROM work_orders \
              WHERE project_id = ? AND status = 'approved' ORDER BY priority DESC, id",
         )
@@ -1071,6 +1169,20 @@ fn work_order_from_row(row: &sqlx::sqlite::SqliteRow) -> WorkOrderDetail {
         resource_requirements: row.get("resource_requirements"),
         estimated_hours: row.get("estimated_hours"),
         estimate_confidence: row.get("estimate_confidence"),
+        milestone_id: row.get("milestone_id"),
+        kind: row.get("kind"),
+    }
+}
+
+fn milestone_from_row(row: &sqlx::sqlite::SqliteRow) -> MilestoneRow {
+    MilestoneRow {
+        id: row.get("id"),
+        project_id: row.get("project_id"),
+        plan_id: row.get("plan_id"),
+        title: row.get("title"),
+        body: row.get("body"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
     }
 }
 #[cfg(test)]

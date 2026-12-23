@@ -302,6 +302,36 @@ pub fn require_test_evidence(kinds: &[String]) -> Result<(), String> {
     }
 }
 
+/// The spike closeout gate (ADR 0008 §1): a spike is time-boxed exploration
+/// producing findings/decisions, not merged code — it closes with `findings`
+/// evidence recording what the exploration decided.
+pub fn require_spike_closeout(kinds: &[String]) -> Result<(), String> {
+    if kinds.iter().any(|k| k == "findings") {
+        Ok(())
+    } else {
+        Err("spike gate (ADR 0008): a spike closes with findings evidence — record the findings/decision it produced".into())
+    }
+}
+
+/// The full closeout check for a work order of the given kind, in gate order
+/// (ADR 0008 pipeline + ADR 0017 mandatory tests): any close needs evidence;
+/// tasks need test evidence, spikes need findings evidence; and the pre-PR
+/// review gate must be cleared. The closeout paths (manager + orchestrator)
+/// apply exactly this sequence.
+pub fn require_closeout_for(
+    work_order_kind: &str,
+    evidence_kinds: &[String],
+    open_review_gates: usize,
+) -> Result<(), String> {
+    require_closeout_evidence(!evidence_kinds.is_empty())?;
+    if work_order_kind == "spike" {
+        require_spike_closeout(evidence_kinds)?;
+    } else {
+        require_test_evidence(evidence_kinds)?;
+    }
+    require_review_gate_cleared(open_review_gates)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +347,32 @@ mod tests {
     fn review_gate_must_be_cleared_before_close() {
         assert!(require_review_gate_cleared(0).is_ok());
         let err = require_review_gate_cleared(1).unwrap_err();
+        assert!(err.contains("review gate"), "{err}");
+    }
+
+    #[test]
+    fn spike_closeout_requires_findings() {
+        let s = |v: &str| v.to_string();
+        let err = require_spike_closeout(&[s("test_output")]).unwrap_err();
+        assert!(err.contains("spike gate"), "{err}");
+        assert!(require_spike_closeout(&[s("findings")]).is_ok());
+    }
+
+    #[test]
+    fn closeout_for_applies_kind_specific_gates_in_order() {
+        let s = |v: &str| v.to_string();
+        // No evidence at all: the closeout gate speaks first.
+        let err = require_closeout_for("task", &[], 0).unwrap_err();
+        assert!(err.contains("closeout gate"), "{err}");
+        // Task: non-test evidence does not pass the test gate.
+        let err = require_closeout_for("task", &[s("pr_link")], 0).unwrap_err();
+        assert!(err.contains("test gate"), "{err}");
+        // Spike: findings pass; test evidence does not substitute.
+        assert!(require_closeout_for("spike", &[s("findings")], 0).is_ok());
+        let err = require_closeout_for("spike", &[s("test_output")], 0).unwrap_err();
+        assert!(err.contains("spike gate"), "{err}");
+        // Review gate still applies to both kinds.
+        let err = require_closeout_for("task", &[s("test_output")], 1).unwrap_err();
         assert!(err.contains("review gate"), "{err}");
     }
 

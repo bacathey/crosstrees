@@ -797,6 +797,38 @@ impl RunManager {
         })
     }
 
+    /// The pipeline view (ADR 0008 §1): milestones with derived progress —
+    /// a milestone is `done` exactly when it holds orders and all of them are
+    /// `done`. Never stored, always derived.
+    pub async fn milestones(&self) -> Result<Vec<MilestoneProgress>, String> {
+        let project = self.store.active_project().await.map_err(fmt)?;
+        let Some(project) = project else {
+            return Ok(Vec::new());
+        };
+        let rows = self.store.list_milestones(project.id).await.map_err(fmt)?;
+        let orders = self.store.list_work_orders(project.id).await.map_err(fmt)?;
+        Ok(rows
+            .into_iter()
+            .map(|m| {
+                let inside: Vec<_> = orders
+                    .iter()
+                    .filter(|o| o.milestone_id == Some(m.id) && o.status != "cancelled")
+                    .collect();
+                let total = inside.len();
+                let done = inside.iter().filter(|o| o.status == "done").count();
+                MilestoneProgress {
+                    id: m.id,
+                    plan_id: m.plan_id,
+                    title: m.title,
+                    body: m.body,
+                    total_orders: total,
+                    done_orders: done,
+                    done: total > 0 && done == total,
+                }
+            })
+            .collect())
+    }
+
     /// The burn-down chart (ADR 0012): remaining estimated hours over time,
     /// derived entirely from persisted state — order creation stamps, the
     /// status history, and standing estimates. Unestimated open orders are
@@ -963,9 +995,10 @@ impl RunManager {
         Ok(())
     }
 
-    /// Close a work order in review — the closeout gate (ARCHITECTURE §4):
-    /// `done` requires attached evidence AND a decided pre-PR review gate
-    /// (roadmap: checkpoints); the close is audited.
+    /// Close a work order in review — the closeout gates (ARCHITECTURE §4,
+    /// ADR 0008/0017): `done` requires evidence, kind-appropriate evidence
+    /// (tests for tasks, findings for spikes), AND a decided pre-PR review
+    /// gate; the close is audited.
     pub async fn close_work_order(&self, id: i64) -> Result<(), String> {
         let wo = self
             .store
@@ -977,12 +1010,9 @@ impl RunManager {
             .ok_or_else(|| format!("unknown status {}", wo.status))?;
         states::transition(from, states::WorkOrderStatus::Done).map_err(|e| e.to_string())?;
         let evidence = self.store.list_evidence(id).await.map_err(fmt)?;
-        crosstrees_core::require_closeout_evidence(!evidence.is_empty())?;
-        // Mandatory tests (ADR 0017): test evidence, not just any evidence.
         let kinds: Vec<String> = evidence.iter().map(|e| e.kind.clone()).collect();
-        crosstrees_core::require_test_evidence(&kinds)?;
         let gates = self.store.open_review_gates(id).await.map_err(fmt)?;
-        crosstrees_core::require_review_gate_cleared(gates.len())?;
+        crosstrees_core::require_closeout_for(&wo.kind, &kinds, gates.len())?;
         self.store
             .set_work_order_status(id, states::WorkOrderStatus::Done.as_str())
             .await
@@ -1477,6 +1507,13 @@ pub async fn trigger_loop(store: Store, tick_secs: u64) {
 /// The agent goal for a work order: title, body, and acceptance criteria.
 fn work_order_goal(wo: &WorkOrderDetail) -> String {
     let mut goal = format!("#{} {}", wo.id, wo.title);
+    if wo.kind == "spike" {
+        goal.push_str(
+            "\n\nThis is a spike (ADR 0008): time-boxed exploration. Produce findings \
+             and a decision, not merged code — end your final answer with the findings \
+             spelled out clearly so they can be recorded as findings evidence.",
+        );
+    }
     if !wo.body.trim().is_empty() {
         goal.push('\n');
         goal.push_str(wo.body.trim());
@@ -1690,6 +1727,25 @@ pub struct DeliverySummary {
     pub risk: String,
     /// The observable signals behind the risk level, with numbers.
     pub risk_signals: Vec<String>,
+}
+
+/// A milestone with its derived progress (ADR 0008 §1).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MilestoneProgress {
+    /// Milestone row id.
+    pub id: i64,
+    /// Owning plan; NULL for project-level milestones.
+    pub plan_id: Option<i64>,
+    /// Title.
+    pub title: String,
+    /// Body (what the milestone delivers).
+    pub body: String,
+    /// Orders inside the milestone (cancelled excluded).
+    pub total_orders: usize,
+    /// Of those, orders now `done`.
+    pub done_orders: usize,
+    /// Derived: holds orders and all of them are done.
+    pub done: bool,
 }
 
 /// One point on the burn-down: remaining estimated hours at a moment.
@@ -2379,6 +2435,65 @@ mod tests {
 
         manager.resolve_blocker(blockers[0].id).await.unwrap();
         assert!(manager.blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn milestones_report_derived_progress() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let m = store
+            .create_milestone(project.id, None, "M1: ship the core", "")
+            .await
+            .unwrap();
+        let a = store
+            .create_work_order_detail(project.id, None, "a", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let b = store
+            .create_work_order_detail(project.id, None, "b", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_pipeline(a.id, Some(m.id), "task")
+            .await
+            .unwrap();
+        store
+            .set_work_order_pipeline(b.id, Some(m.id), "spike")
+            .await
+            .unwrap();
+
+        // Empty milestone: honestly not done.
+        let ms = manager.milestones().await.unwrap();
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].total_orders, 2);
+        assert!(!ms[0].done);
+
+        // Derived: done exactly when every order inside is done.
+        for s in [
+            "planned",
+            "approved",
+            "dispatched",
+            "running",
+            "review",
+            "done",
+        ] {
+            store.set_work_order_status(a.id, s).await.unwrap();
+        }
+        let ms = manager.milestones().await.unwrap();
+        assert_eq!(ms[0].done_orders, 1);
+        assert!(!ms[0].done);
+        for s in [
+            "planned",
+            "approved",
+            "dispatched",
+            "running",
+            "review",
+            "done",
+        ] {
+            store.set_work_order_status(b.id, s).await.unwrap();
+        }
+        let ms = manager.milestones().await.unwrap();
+        assert!(ms[0].done);
     }
 
     #[tokio::test]

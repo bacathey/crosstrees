@@ -104,6 +104,21 @@ export interface WorkOrderDetail {
   /** Standing effort estimate in working-hours (ADR 0012); null = unestimated. */
   estimated_hours: number | null;
   estimate_confidence: string | null;
+  /** Pipeline milestone (ADR 0008); null = ungrouped. */
+  milestone_id?: number | null;
+  /** Pipeline kind: "task" or "spike" (ADR 0008). */
+  kind?: string;
+}
+
+/** A milestone with derived progress (ADR 0008 §1). */
+export interface MilestoneProgress {
+  id: number;
+  plan_id: number | null;
+  title: string;
+  body: string;
+  total_orders: number;
+  done_orders: number;
+  done: boolean;
 }
 
 /** A plan row. */
@@ -210,6 +225,11 @@ export interface BurnDown {
 
 export function fetchBurnDown(): Promise<BurnDown> {
   return invoke<BurnDown>("burn_down");
+}
+
+/** The pipeline view (ADR 0008 §1): milestones with derived progress. */
+export function fetchMilestones(): Promise<MilestoneProgress[]> {
+  return invoke<MilestoneProgress[]>("milestones");
 }
 
 /** The operator's trigger settings (timer + git-ref watch). */

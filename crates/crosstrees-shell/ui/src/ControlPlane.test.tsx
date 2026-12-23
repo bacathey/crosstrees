@@ -108,6 +108,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     plans: async () => PLANS,
     delivery_summary: async () => DELIVERY_OK,
     burn_down: async () => BURN_DOWN_EMPTY,
+    milestones: async () => [],
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -133,6 +134,25 @@ describe("ControlPlane", () => {
     defaultRoute();
   });
   afterEach(cleanup);
+
+  it("shows the pipeline with derived milestone progress (ADR 0008)", async () => {
+    defaultRoute({
+      milestones: async () => [
+        { id: 1, plan_id: 5, title: "M1: parser", body: "", total_orders: 2, done_orders: 1, done: false },
+      ],
+      board: async () => [
+        { ...order(7, "spike the grammar", "running"), kind: "spike", milestone_id: 1 },
+      ],
+    });
+    render(<ControlPlane />);
+    const pipeline = await screen.findByTestId("pipeline");
+    expect(pipeline.textContent).toContain("M1: parser");
+    expect(pipeline.textContent).toContain("1/2 orders done");
+    const inFlight = screen
+      .getByTestId("board")
+      .querySelector('[data-column="In flight"]');
+    expect(inFlight?.textContent).toContain("spike");
+  });
 
   it("charts the burn-down when the derived series exists (ADR 0012)", async () => {
     defaultRoute({

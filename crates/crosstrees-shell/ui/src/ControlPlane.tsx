@@ -9,6 +9,7 @@ import {
   fetchBoard,
   fetchBurnDown,
   fetchDelivery,
+  fetchMilestones,
   fetchOrchestratorSettings,
   fetchPlans,
   fetchTriggerSettings,
@@ -23,6 +24,7 @@ import {
   type BlockerRow,
   type BurnDown,
   type DeliverySummary,
+  type MilestoneProgress,
   type PlanRow,
   runWorkOrder,
   type ProviderKind,
@@ -45,6 +47,7 @@ export default function ControlPlane() {
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
   const [burnDown, setBurnDown] = useState<BurnDown | null>(null);
+  const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [error, setError] = useState<string | null>(null);
   // Trigger bus settings (timer + git-ref watch).
   const [timerSecs, setTimerSecs] = useState("0");
@@ -68,19 +71,21 @@ export default function ControlPlane() {
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [board, blockerRows, planRows, deliverySummary, burn] =
+      const [board, blockerRows, planRows, deliverySummary, burn, milestoneRows] =
         await Promise.all([
           fetchBoard(),
           fetchBlockers(),
           fetchPlans(),
           fetchDelivery(),
           fetchBurnDown(),
+          fetchMilestones(),
         ]);
       setOrders(board ?? []);
       setBlockers(blockerRows ?? []);
       setPlans(planRows ?? []);
       setDelivery(deliverySummary ?? null);
       setBurnDown(burn ?? null);
+      setMilestones(milestoneRows ?? []);
     } catch (e) {
       setError(String(e));
     }
@@ -346,6 +351,20 @@ export default function ControlPlane() {
         {triggersMsg !== null && <span role="status">{triggersMsg}</span>}
       </form>
 
+      {milestones.length > 0 && (
+        <div data-testid="pipeline">
+          <h3>Pipeline</h3>
+          <ul>
+            {milestones.map((m) => (
+              <li key={m.id} data-testid={`milestone-${m.id}`}>
+                {m.done ? "✅" : "⬜"} <strong>#{m.id} {m.title}</strong> —{" "}
+                {m.done_orders}/{m.total_orders} orders done
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <h3>Board</h3>
       <div className="board" data-testid="board">
         {COLUMNS.map((col) => {
@@ -359,6 +378,7 @@ export default function ControlPlane() {
                 <article key={o.id} className="card">
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
+                  {o.kind === "spike" && <span className="card-spike">spike</span>}
                   {o.estimated_hours !== null && (
                     <span className="card-estimate">
                       ~{o.estimated_hours}h est · {o.estimate_confidence}

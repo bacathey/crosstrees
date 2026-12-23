@@ -385,6 +385,27 @@ impl Tool for CpTool {
                 let priority = args.get("priority").and_then(Value::as_i64).unwrap_or(0);
                 let plan_id = args.get("plan_id").and_then(Value::as_i64);
                 let requirements = resource_requirements(args);
+                // Pipeline placement (ADR 0008 §1): optional milestone and
+                // kind (task|spike); the schema default is task/ungrouped.
+                let milestone_id = args.get("milestone_id").and_then(Value::as_i64);
+                let kind = args.get("kind").and_then(Value::as_str).unwrap_or("task");
+                if kind != "task" && kind != "spike" {
+                    return Err(ToolError::Invalid(
+                        "kind must be \"task\" or \"spike\"".into(),
+                    ));
+                }
+                if let Some(mid) = milestone_id {
+                    let m = self.store.milestone(mid).await.map_err(store_err)?;
+                    match m {
+                        Some(m) if m.project_id == project.id => {}
+                        Some(_) => {
+                            return Err(ToolError::Invalid(format!(
+                                "milestone {mid} belongs to another project"
+                            )))
+                        }
+                        None => return Err(ToolError::Invalid(format!("no milestone {mid}"))),
+                    }
+                }
                 let wo = self
                     .store
                     .create_work_order_detail(
@@ -399,7 +420,90 @@ impl Tool for CpTool {
                     )
                     .await
                     .map_err(store_err)?;
-                Ok(format!("work order #{} created (draft)", wo.id))
+                self.store
+                    .set_work_order_pipeline(wo.id, milestone_id, kind)
+                    .await
+                    .map_err(store_err)?;
+                Ok(format!(
+                    "work order #{} created (draft, kind={kind}, milestone={})",
+                    wo.id,
+                    milestone_id
+                        .map(|m| m.to_string())
+                        .unwrap_or_else(|| "none".into())
+                ))
+            }
+            "create_milestone" => {
+                let project = active(&self.store).await?;
+                let title = str_arg(args, "title")?;
+                let body = args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let plan_id = args.get("plan_id").and_then(Value::as_i64);
+                if let Some(pid) = plan_id {
+                    let plan = self.store.plan(pid).await.map_err(store_err)?;
+                    match plan {
+                        Some(p) if p.project_id == project.id => {}
+                        Some(_) => {
+                            return Err(ToolError::Invalid(format!(
+                                "plan {pid} belongs to another project"
+                            )))
+                        }
+                        None => return Err(ToolError::Invalid(format!("no plan {pid}"))),
+                    }
+                }
+                let m = self
+                    .store
+                    .create_milestone(project.id, plan_id, &title, &body)
+                    .await
+                    .map_err(store_err)?;
+                self.store
+                    .append_audit(
+                        "orchestrator",
+                        "milestone_created",
+                        &serde_json::json!({
+                            "milestone_id": m.id,
+                            "plan_id": plan_id,
+                            "title": m.title,
+                        }),
+                    )
+                    .await
+                    .map_err(store_err)?;
+                Ok(format!("milestone #{} created: {}", m.id, m.title))
+            }
+            "list_milestones" => {
+                let project = active(&self.store).await?;
+                let rows = self
+                    .store
+                    .list_milestones(project.id)
+                    .await
+                    .map_err(store_err)?;
+                let orders = self
+                    .store
+                    .list_work_orders(project.id)
+                    .await
+                    .map_err(store_err)?;
+                let out: Vec<Value> = rows
+                    .iter()
+                    .map(|m| {
+                        let inside: Vec<_> = orders
+                            .iter()
+                            .filter(|o| o.milestone_id == Some(m.id) && o.status != "cancelled")
+                            .collect();
+                        let done = inside.iter().filter(|o| o.status == "done").count();
+                        serde_json::json!({
+                            "id": m.id,
+                            "plan_id": m.plan_id,
+                            "title": m.title,
+                            "body": m.body,
+                            "total_orders": inside.len(),
+                            "done_orders": done,
+                            "done": !inside.is_empty() && done == inside.len(),
+                        })
+                    })
+                    .collect();
+                Ok(to_json(&out))
             }
             "list_work_orders" => {
                 let project = active(&self.store).await?;
@@ -429,17 +533,14 @@ impl Tool for CpTool {
                 let to = states::WorkOrderStatus::parse(&target)
                     .ok_or_else(|| ToolError::Invalid(format!("unknown status {target}")))?;
                 states::transition(from, to).map_err(|e| ToolError::Invalid(e.to_string()))?;
-                // Closeout gates: `done` requires attached evidence, test
-                // evidence specifically (ADR 0017), and a decided pre-PR
-                // review gate.
+                // Closeout gates (ADR 0008/0017): `done` requires evidence,
+                // kind-appropriate evidence (tests for tasks, findings for
+                // spikes), and a decided pre-PR review gate.
                 if to == states::WorkOrderStatus::Done {
                     let evidence = self.store.list_evidence(id).await.map_err(store_err)?;
-                    crosstrees_core::require_closeout_evidence(!evidence.is_empty())
-                        .map_err(ToolError::Invalid)?;
                     let kinds: Vec<String> = evidence.iter().map(|e| e.kind.clone()).collect();
-                    crosstrees_core::require_test_evidence(&kinds).map_err(ToolError::Invalid)?;
                     let gates = self.store.open_review_gates(id).await.map_err(store_err)?;
-                    crosstrees_core::require_review_gate_cleared(gates.len())
+                    crosstrees_core::require_closeout_for(&wo.kind, &kinds, gates.len())
                         .map_err(ToolError::Invalid)?;
                 }
                 self.store
@@ -649,8 +750,22 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
             json!({"type": "object", "properties": {"plan_id": {"type": "integer"}}, "required": ["plan_id"]}),
         ),
         (
+            "create_milestone",
+            "Create a pipeline milestone (ADR 0008): a grouping of spikes and work orders under a plan (or project-level). Its progress is derived from the orders inside.",
+            json!({"type": "object", "properties": {
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "plan_id": {"type": "integer"},
+            }, "required": ["title"]}),
+        ),
+        (
+            "list_milestones",
+            "List the active project's milestones with derived progress (orders done / total, done flag).",
+            json!({"type": "object", "properties": {}}),
+        ),
+        (
             "create_work_order",
-            "Create a draft work order with acceptance criteria, dependencies and required capabilities.",
+            "Create a draft work order with acceptance criteria, dependencies and required capabilities. kind=\"spike\" marks time-boxed exploration (closes with findings, not code); milestone_id places it in a pipeline milestone.",
             json!({"type": "object", "properties": {
                 "title": {"type": "string"},
                 "body": {"type": "string"},
@@ -660,6 +775,8 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
                 "cost_cap_per_mtok": {"type": "number"},
                 "priority": {"type": "integer"},
                 "plan_id": {"type": "integer"},
+                "milestone_id": {"type": "integer"},
+                "kind": {"type": "string", "enum": ["task", "spike"]},
             }, "required": ["title"]}),
         ),
         (
@@ -1136,6 +1253,85 @@ mod tests {
             .unwrap();
         let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
         assert_eq!(wo.status, "done");
+    }
+
+    #[tokio::test]
+    async fn pipeline_milestones_and_spike_closeout() {
+        let (store, orch) = setup().await;
+        store.create_active_project("p").await.unwrap();
+        let tools = orch.tools();
+        let milestone_tool = find_tool(&tools, "create_milestone");
+        let creator = find_tool(&tools, "create_work_order");
+        let lister = find_tool(&tools, "list_milestones");
+        let mover = find_tool(&tools, "move_work_order");
+
+        // Milestones are created and audited.
+        milestone_tool
+            .execute(&json!({"title": "M1: pick the renderer"}), &ctx())
+            .await
+            .unwrap();
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "milestone_created"));
+
+        // A spike placed in the milestone; unknown kinds are refused.
+        creator
+            .execute(
+                &json!({"title": "explore ECS options", "kind": "spike", "milestone_id": 1}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        let err = creator
+            .execute(&json!({"title": "bad kind", "kind": "lint"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("task"), "{err}");
+
+        let spike_id = store.list_work_orders(1).await.unwrap()[0].id;
+        let spike = store.work_order_detail(spike_id).await.unwrap().unwrap();
+        assert_eq!(spike.kind, "spike");
+        assert_eq!(spike.milestone_id, Some(1));
+
+        // list_milestones reports derived progress.
+        let listing = lister.execute(&json!({}), &ctx()).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listing).unwrap();
+        assert_eq!(v[0]["total_orders"], serde_json::json!(1));
+        assert_eq!(v[0]["done"], serde_json::json!(false));
+
+        // Walk the spike to review: test evidence does NOT close a spike —
+        // findings do (ADR 0008 §1).
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(spike_id, s).await.unwrap();
+        }
+        store
+            .attach_evidence(spike_id, "test_output", "green", "all tests passed")
+            .await
+            .unwrap();
+        let err = mover
+            .execute(
+                &json!({"work_order_id": spike_id, "status": "done"}),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("spike gate"), "{err}");
+
+        store
+            .attach_evidence(spike_id, "findings", "decision", "ECS over inheritance")
+            .await
+            .unwrap();
+        mover
+            .execute(
+                &json!({"work_order_id": spike_id, "status": "done"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+
+        // The milestone is now derived-done.
+        let listing = lister.execute(&json!({}), &ctx()).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listing).unwrap();
+        assert_eq!(v[0]["done"], serde_json::json!(true));
     }
 
     #[tokio::test]
