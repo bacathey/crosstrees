@@ -34,6 +34,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: shell, core, harness, protocol, fleet |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
 | [docs/SKELETON.md](docs/SKELETON.md) | Phase 0 skeleton build-out plan |
+| [docs/FLEET.md](docs/FLEET.md) | Fleet quickstart: controller + peer nodes, pairing, dispatch, recovery |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
 | [docs/adr/](docs/adr/) | Architecture decision records (0000–0022) |
@@ -48,7 +49,7 @@ Crosstrees was chosen after a documented search: several prior candidates (Bosun
 
 ## Status
 
-🚧 Early planning. No code yet — the project is in the **grilling phase** (ADR 0009): systematic interrogation of the base architecture before skeleton build-out. See [docs/ROADMAP.md](docs/ROADMAP.md) Phase 0.
+🚧 Under active build-out. Phases 0–2 of the [ROADMAP](docs/ROADMAP.md) are shipped (skeleton, model harness, control plane with kanban/orchestrator/review gates); Phase 3 (the fleet) is in progress — protocol, peer node runtime, controller runtime, fleet view, and cross-node dispatch have landed. See [docs/FLEET.md](docs/FLEET.md) to run a two-machine fleet.
 
 ## License
 
