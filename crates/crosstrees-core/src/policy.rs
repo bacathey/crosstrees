@@ -244,16 +244,16 @@ mod tests {
 
     #[test]
     fn capability_match_skips_incapable_and_disabled() {
-        let workers = vec![
+        let mut disabled = worker(2, "disabled-capable", &["rust"], &[], None);
+        disabled.enabled = false;
+        let workers = [
             worker(1, "no-caps", &["docs"], &[], None),
-            worker(2, "disabled-capable", &["rust"], &[], None),
+            disabled,
             worker(3, "capable", &["rust"], &[], Some(1.0)),
         ];
-        let mut disabled = workers[1].clone();
-        disabled.enabled = false;
         let d = decide(
             &order(&["rust"], None),
-            &[workers[0].clone(), disabled, workers[2].clone()],
+            &workers,
             DispatchPolicyKind::CapabilityMatch,
         );
         assert_eq!(d.worker.unwrap().id, 3);
