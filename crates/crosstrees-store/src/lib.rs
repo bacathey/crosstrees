@@ -5,6 +5,7 @@
 //! pipeline, and hands out the pool. Repository-level APIs land with the
 //! phases that need them (no speculative surface).
 
+pub mod control_plane;
 pub mod repo;
 
 use std::path::Path;

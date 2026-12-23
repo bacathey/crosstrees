@@ -1,0 +1,1132 @@
+//! Control-plane repository APIs (Phase 2): plans + revisions, full work-order
+//! detail with status persistence, the ready-queue query, worker profiles,
+//! defects, evidence, blockers (backed by `checkpoints`), the audit log, and
+//! settings helpers.
+//!
+//! Division of responsibility: this module **persists**; `crosstrees-core`
+//! **validates**. Status transitions are legal per the state machines in
+//! `crosstrees-core::states`; callers (shell manager / orchestrator) run
+//! `core::transition*` before calling the `set_*_status` methods here. The
+//! store is a dependency leaf and deliberately mirrors no logic.
+
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+
+use crate::{Store, StoreError};
+
+/// A plan row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Title.
+    pub title: String,
+    /// Lifecycle status (see `crosstrees-core::states::PlanStatus`).
+    pub status: String,
+}
+
+/// One plan revision: the full plan document at a point in time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanRevision {
+    /// Row id.
+    pub id: i64,
+    /// Owning plan.
+    pub plan_id: i64,
+    /// 1-based revision number.
+    pub revision: i64,
+    /// The plan document (JSON).
+    pub body: String,
+}
+
+/// A full work-order row (the Phase 1 [`crate::repo::WorkOrder`] stays the
+/// thin shape; this is the control-plane detail view).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkOrderDetail {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Owning plan; NULL for trigger-originated orders.
+    pub plan_id: Option<i64>,
+    /// Title.
+    pub title: String,
+    /// Authoring body (what to do).
+    pub body: String,
+    /// Acceptance criteria (JSON-parsed by callers).
+    pub acceptance_criteria: Vec<String>,
+    /// Lifecycle status (see `crosstrees-core::states::WorkOrderStatus`).
+    pub status: String,
+    /// Higher numbers schedule first.
+    pub priority: i64,
+    /// Work-order ids that must be `done` before this one is ready.
+    pub depends_on: Vec<i64>,
+    /// Resource requirements (ADR 0010), raw JSON.
+    pub resource_requirements: String,
+}
+
+/// A worker capability profile row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerProfileRow {
+    /// Row id.
+    pub id: i64,
+    /// Display name (e.g. a model id); unique.
+    pub name: String,
+    /// Advertised capabilities.
+    pub capabilities: Vec<String>,
+    /// Demonstrated strengths.
+    pub strengths: Vec<String>,
+    /// Cost per million tokens; NULL: unmetered/local.
+    pub cost_per_mtok: Option<f64>,
+    /// Disabled workers are never picked.
+    pub enabled: bool,
+}
+
+/// A defect row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Defect {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Title.
+    pub title: String,
+    /// Detail / reproduction notes.
+    pub detail: String,
+    /// Severity label (`unknown` until triaged).
+    pub severity: String,
+    /// Lifecycle status (see `crosstrees-core::states::DefectStatus`).
+    pub status: String,
+    /// Run that surfaced the defect, when known.
+    pub source_run_id: Option<i64>,
+    /// Rework work order, once scheduled.
+    pub work_order_id: Option<i64>,
+}
+
+/// One piece of closeout evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// Row id.
+    pub id: i64,
+    /// The work order this supports.
+    pub work_order_id: i64,
+    /// Kind (e.g. `test_output`, `log`, `pr`, `screenshot`).
+    pub kind: String,
+    /// Human label.
+    pub label: String,
+    /// JSON payload (verbatim content, link, or summary).
+    pub payload: String,
+}
+
+/// A structured blocker, persisted on the `checkpoints` table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockerRow {
+    /// Row id.
+    pub id: i64,
+    /// Blocker kind (see `crosstrees-core::blockers::BlockerKind`).
+    pub kind: String,
+    /// Blocked work order, when known.
+    pub work_order_id: Option<i64>,
+    /// Blocked run, when known.
+    pub run_id: Option<i64>,
+    /// Detail; for `clarification`, the question asked.
+    pub detail: String,
+    /// Whether resolved.
+    pub resolved: bool,
+}
+
+/// One audit-log entry (dispatch log: "why this worker?").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    /// Row id.
+    pub id: i64,
+    /// UTC timestamp.
+    pub at: String,
+    /// Who acted (`operator`, `orchestrator`, `scheduler`, ...).
+    pub actor: String,
+    /// What happened.
+    pub kind: String,
+    /// JSON payload with provenance.
+    pub payload: String,
+}
+
+/// Parse a JSON array of strings; empty/invalid yields an empty vec.
+fn json_str_array(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// Parse a JSON array of i64; empty/invalid yields an empty vec.
+fn json_i64_array(raw: &str) -> Vec<i64> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// Map a `checkpoints` row into a [`BlockerRow`].
+fn blocker_from_row(row: &sqlx::sqlite::SqliteRow) -> BlockerRow {
+    let payload: String = row.get("payload");
+    let detail = serde_json::from_str::<serde_json::Value>(&payload)
+        .ok()
+        .and_then(|v| {
+            v.get("detail")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    BlockerRow {
+        id: row.get("id"),
+        kind: row.get("kind"),
+        work_order_id: row.get("work_order_id"),
+        run_id: row.get("run_id"),
+        detail,
+        resolved: row.get::<Option<String>, _>("resolved_at").is_some(),
+    }
+}
+
+impl Store {
+    // ---------------------------------------------------------------- plans
+
+    /// Create a draft plan in a project.
+    pub async fn create_plan(&self, project_id: i64, title: &str) -> Result<Plan, StoreError> {
+        let row = sqlx::query("INSERT INTO plans (project_id, title) VALUES (?, ?) RETURNING id")
+            .bind(project_id)
+            .bind(title)
+            .fetch_one(&self.pool)
+            .await?;
+        let id: i64 = row.get(0);
+        Ok(Plan {
+            id,
+            project_id,
+            title: title.to_string(),
+            status: "draft".into(),
+        })
+    }
+
+    /// All plans of a project, oldest first.
+    pub async fn list_plans(&self, project_id: i64) -> Result<Vec<Plan>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, title, status FROM plans WHERE project_id = ? ORDER BY id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| Plan {
+                id: r.get("id"),
+                project_id: r.get("project_id"),
+                title: r.get("title"),
+                status: r.get("status"),
+            })
+            .collect())
+    }
+
+    /// A plan by id.
+    pub async fn plan(&self, id: i64) -> Result<Option<Plan>, StoreError> {
+        let row = sqlx::query("SELECT id, project_id, title, status FROM plans WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.as_ref().map(|r| Plan {
+            id: r.get("id"),
+            project_id: r.get("project_id"),
+            title: r.get("title"),
+            status: r.get("status"),
+        }))
+    }
+
+    /// Append a plan revision (revision numbers are max + 1).
+    pub async fn add_plan_revision(
+        &self,
+        plan_id: i64,
+        body: &str,
+    ) -> Result<PlanRevision, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let next: i64 = sqlx::query(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM plan_revisions WHERE plan_id = ?",
+        )
+        .bind(plan_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get(0);
+        let row = sqlx::query(
+            "INSERT INTO plan_revisions (plan_id, revision, body) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind(plan_id)
+        .bind(next)
+        .bind(body)
+        .fetch_one(&mut *tx)
+        .await?;
+        let id: i64 = row.get(0);
+        sqlx::query("UPDATE plans SET updated_at = datetime('now') WHERE id = ?")
+            .bind(plan_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(PlanRevision {
+            id,
+            plan_id,
+            revision: next,
+            body: body.to_string(),
+        })
+    }
+
+    /// The latest revision of a plan, if any.
+    pub async fn latest_plan_revision(
+        &self,
+        plan_id: i64,
+    ) -> Result<Option<PlanRevision>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, plan_id, revision, body FROM plan_revisions WHERE plan_id = ? \
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(plan_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| PlanRevision {
+            id: r.get("id"),
+            plan_id: r.get("plan_id"),
+            revision: r.get("revision"),
+            body: r.get("body"),
+        }))
+    }
+
+    /// All revisions of a plan, in order.
+    pub async fn list_plan_revisions(&self, plan_id: i64) -> Result<Vec<PlanRevision>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, plan_id, revision, body FROM plan_revisions WHERE plan_id = ? ORDER BY revision",
+        )
+        .bind(plan_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| PlanRevision {
+                id: r.get("id"),
+                plan_id: r.get("plan_id"),
+                revision: r.get("revision"),
+                body: r.get("body"),
+            })
+            .collect())
+    }
+
+    /// Persist a plan status. **Caller validates** via
+    /// `crosstrees-core::states::transition_plan` first.
+    pub async fn set_plan_status(&self, plan_id: i64, status: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE plans SET status = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(status)
+            .bind(plan_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- work orders
+
+    /// Create a full work order: body, acceptance criteria, dependencies,
+    /// priority, and (optionally) a plan.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_work_order_detail(
+        &self,
+        project_id: i64,
+        plan_id: Option<i64>,
+        title: &str,
+        body: &str,
+        acceptance_criteria: &[String],
+        depends_on: &[i64],
+        priority: i64,
+        resource_requirements: &str,
+    ) -> Result<WorkOrderDetail, StoreError> {
+        let criteria = serde_json::to_string(acceptance_criteria)
+            .map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let deps =
+            serde_json::to_string(depends_on).map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let row = sqlx::query(
+            "INSERT INTO work_orders \
+             (project_id, plan_id, title, body, acceptance_criteria, depends_on, priority, resource_requirements) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(project_id)
+        .bind(plan_id)
+        .bind(title)
+        .bind(body)
+        .bind(criteria)
+        .bind(deps)
+        .bind(priority)
+        .bind(resource_requirements)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        Ok(WorkOrderDetail {
+            id,
+            project_id,
+            plan_id,
+            title: title.to_string(),
+            body: body.to_string(),
+            acceptance_criteria: acceptance_criteria.to_vec(),
+            status: "draft".into(),
+            priority,
+            depends_on: depends_on.to_vec(),
+            resource_requirements: resource_requirements.to_string(),
+        })
+    }
+
+    /// A full work-order row by id.
+    pub async fn work_order_detail(&self, id: i64) -> Result<Option<WorkOrderDetail>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
+             priority, depends_on, resource_requirements FROM work_orders WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(work_order_from_row))
+    }
+
+    /// All work orders of a project, ready-queue order (priority desc, then id).
+    pub async fn list_work_orders(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<WorkOrderDetail>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
+             priority, depends_on, resource_requirements FROM work_orders \
+             WHERE project_id = ? ORDER BY priority DESC, id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(work_order_from_row).collect())
+    }
+
+    /// Persist a work-order status. **Caller validates** via
+    /// `crosstrees-core::states::transition` first.
+    pub async fn set_work_order_status(&self, id: i64, status: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE work_orders SET status = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The ready-queue: `approved` work orders whose plan (if any) is
+    /// approved-or-executing and whose dependencies are all `done`. Ordered by
+    /// priority (desc), then creation order.
+    pub async fn ready_queue(&self, project_id: i64) -> Result<Vec<WorkOrderDetail>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
+             priority, depends_on, resource_requirements FROM work_orders \
+             WHERE project_id = ? AND status = 'approved' ORDER BY priority DESC, id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let candidates: Vec<WorkOrderDetail> = rows.iter().map(work_order_from_row).collect();
+        let mut ready = Vec::new();
+        for order in candidates {
+            // Plan gate: no plan, or plan approved/executing.
+            let plan_ok = match order.plan_id {
+                Some(pid) => matches!(
+                    self.plan(pid).await?.map(|p| p.status),
+                    Some(ref s) if s == "approved" || s == "executing"
+                ),
+                None => true,
+            };
+            if !plan_ok {
+                continue;
+            }
+            // Dependency gate: every dependency must be `done`.
+            let mut deps_done = true;
+            for dep in &order.depends_on {
+                let status = self.work_order_detail(*dep).await?.map(|w| w.status);
+                if status.as_deref() != Some("done") {
+                    deps_done = false;
+                    break;
+                }
+            }
+            if deps_done {
+                ready.push(order);
+            }
+        }
+        Ok(ready)
+    }
+
+    // ------------------------------------------------------- worker profiles
+
+    /// Insert or update (by name) a worker profile.
+    pub async fn upsert_worker_profile(
+        &self,
+        name: &str,
+        capabilities: &[String],
+        strengths: &[String],
+        cost_per_mtok: Option<f64>,
+        enabled: bool,
+    ) -> Result<WorkerProfileRow, StoreError> {
+        let caps = serde_json::to_string(capabilities)
+            .map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let strengths =
+            serde_json::to_string(strengths).map_err(|e| StoreError::Serialize(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO worker_profiles (name, capabilities, strengths, cost_per_mtok, enabled) \
+             VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (name) DO UPDATE SET \
+               capabilities = excluded.capabilities, \
+               strengths = excluded.strengths, \
+               cost_per_mtok = excluded.cost_per_mtok, \
+               enabled = excluded.enabled",
+        )
+        .bind(name)
+        .bind(caps)
+        .bind(strengths)
+        .bind(cost_per_mtok)
+        .bind(enabled as i64)
+        .execute(&self.pool)
+        .await?;
+        let row = sqlx::query(
+            "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+             FROM worker_profiles WHERE name = ?",
+        )
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(WorkerProfileRow {
+            id: row.get("id"),
+            name: row.get("name"),
+            capabilities: json_str_array(&row.get::<String, _>("capabilities")),
+            strengths: json_str_array(&row.get::<String, _>("strengths")),
+            cost_per_mtok: row.get("cost_per_mtok"),
+            enabled: row.get::<i64, _>("enabled") != 0,
+        })
+    }
+
+    /// All worker profiles, by name; `only_enabled` filters to enabled ones.
+    pub async fn list_workers(
+        &self,
+        only_enabled: bool,
+    ) -> Result<Vec<WorkerProfileRow>, StoreError> {
+        let rows = if only_enabled {
+            sqlx::query(
+                "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+                 FROM worker_profiles WHERE enabled = 1 ORDER BY name",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, name, capabilities, strengths, cost_per_mtok, enabled \
+                 FROM worker_profiles ORDER BY name",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        Ok(rows
+            .iter()
+            .map(|r| WorkerProfileRow {
+                id: r.get("id"),
+                name: r.get("name"),
+                capabilities: json_str_array(&r.get::<String, _>("capabilities")),
+                strengths: json_str_array(&r.get::<String, _>("strengths")),
+                cost_per_mtok: r.get("cost_per_mtok"),
+                enabled: r.get::<i64, _>("enabled") != 0,
+            })
+            .collect())
+    }
+
+    // ---------------------------------------------------------------- defects
+
+    /// Report a defect (status `open`).
+    pub async fn report_defect(
+        &self,
+        project_id: i64,
+        source_run_id: Option<i64>,
+        title: &str,
+        detail: &str,
+        severity: &str,
+    ) -> Result<Defect, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO defects (project_id, source_run_id, title, detail, severity) \
+             VALUES (?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(project_id)
+        .bind(source_run_id)
+        .bind(title)
+        .bind(detail)
+        .bind(severity)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        Ok(Defect {
+            id,
+            project_id,
+            title: title.to_string(),
+            detail: detail.to_string(),
+            severity: severity.to_string(),
+            status: "open".into(),
+            source_run_id,
+            work_order_id: None,
+        })
+    }
+
+    /// Persist a defect status. **Caller validates** via
+    /// `crosstrees-core::states::transition_defect` first.
+    pub async fn set_defect_status(&self, id: i64, status: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE defects SET status = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Attach the rework work order to a defect (status `scheduled`).
+    pub async fn schedule_defect(&self, id: i64, work_order_id: i64) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE defects SET status = 'scheduled', work_order_id = ?, \
+             updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(work_order_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Defects of a project; `open_only` filters to non-terminal ones
+    /// (`open`/`triaged`/`scheduled`).
+    pub async fn list_defects(
+        &self,
+        project_id: i64,
+        open_only: bool,
+    ) -> Result<Vec<Defect>, StoreError> {
+        let rows = if open_only {
+            sqlx::query(
+                "SELECT id, project_id, title, detail, severity, status, source_run_id, work_order_id \
+                 FROM defects WHERE project_id = ? AND status IN ('open', 'triaged', 'scheduled') \
+                 ORDER BY id",
+            )
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, project_id, title, detail, severity, status, source_run_id, work_order_id \
+                 FROM defects WHERE project_id = ? ORDER BY id",
+            )
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await?
+        };
+        Ok(rows
+            .iter()
+            .map(|r| Defect {
+                id: r.get("id"),
+                project_id: r.get("project_id"),
+                title: r.get("title"),
+                detail: r.get("detail"),
+                severity: r.get("severity"),
+                status: r.get("status"),
+                source_run_id: r.get("source_run_id"),
+                work_order_id: r.get("work_order_id"),
+            })
+            .collect())
+    }
+
+    // --------------------------------------------------------------- evidence
+
+    /// Attach a piece of evidence to a work order.
+    pub async fn attach_evidence(
+        &self,
+        work_order_id: i64,
+        kind: &str,
+        label: &str,
+        payload: &str,
+    ) -> Result<Evidence, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO evidence (work_order_id, kind, label, payload) VALUES (?, ?, ?, ?) \
+             RETURNING id",
+        )
+        .bind(work_order_id)
+        .bind(kind)
+        .bind(label)
+        .bind(payload)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        Ok(Evidence {
+            id,
+            work_order_id,
+            kind: kind.to_string(),
+            label: label.to_string(),
+            payload: payload.to_string(),
+        })
+    }
+
+    /// All evidence attached to a work order.
+    pub async fn list_evidence(&self, work_order_id: i64) -> Result<Vec<Evidence>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, work_order_id, kind, label, payload FROM evidence \
+             WHERE work_order_id = ? ORDER BY id",
+        )
+        .bind(work_order_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| Evidence {
+                id: r.get("id"),
+                work_order_id: r.get("work_order_id"),
+                kind: r.get("kind"),
+                label: r.get("label"),
+                payload: r.get("payload"),
+            })
+            .collect())
+    }
+
+    // --------------------------------------------------------------- blockers
+
+    /// Raise a structured blocker (persisted on `checkpoints`; the payload is
+    /// `{"detail": ...}`).
+    pub async fn raise_blocker(
+        &self,
+        kind: &str,
+        work_order_id: Option<i64>,
+        run_id: Option<i64>,
+        detail: &str,
+    ) -> Result<BlockerRow, StoreError> {
+        let payload = serde_json::json!({ "detail": detail }).to_string();
+        let row = sqlx::query(
+            "INSERT INTO checkpoints (run_id, work_order_id, kind, status, payload) \
+             VALUES (?, ?, ?, 'pending', ?) RETURNING id",
+        )
+        .bind(run_id)
+        .bind(work_order_id)
+        .bind(kind)
+        .bind(payload)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        Ok(BlockerRow {
+            id,
+            kind: kind.to_string(),
+            work_order_id,
+            run_id,
+            detail: detail.to_string(),
+            resolved: false,
+        })
+    }
+
+    /// Resolve a blocker (stamps `resolved_at`, sets status `resolved`).
+    pub async fn resolve_blocker(&self, id: i64) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE checkpoints SET status = 'resolved', resolved_at = datetime('now') WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// All unresolved blockers, oldest first (bird's-eye view).
+    pub async fn list_open_blockers(&self) -> Result<Vec<BlockerRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, run_id, work_order_id, kind, payload, resolved_at FROM checkpoints \
+             WHERE resolved_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(blocker_from_row).collect())
+    }
+
+    // ------------------------------------------------------------- audit log
+
+    /// Append an audit entry (dispatch log / decision provenance).
+    pub async fn append_audit(
+        &self,
+        actor: &str,
+        kind: &str,
+        payload: &serde_json::Value,
+    ) -> Result<AuditEntry, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO audit_log (actor, kind, payload) VALUES (?, ?, ?) RETURNING id",
+        )
+        .bind(actor)
+        .bind(kind)
+        .bind(payload.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        let at: String = sqlx::query("SELECT at FROM audit_log WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?
+            .get(0);
+        Ok(AuditEntry {
+            id,
+            at,
+            actor: actor.to_string(),
+            kind: kind.to_string(),
+            payload: payload.to_string(),
+        })
+    }
+
+    /// The most recent audit entries, newest first.
+    pub async fn list_audit(&self, limit: i64) -> Result<Vec<AuditEntry>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, at, actor, kind, payload FROM audit_log ORDER BY id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| AuditEntry {
+                id: r.get("id"),
+                at: r.get("at"),
+                actor: r.get("actor"),
+                kind: r.get("kind"),
+                payload: r.get("payload"),
+            })
+            .collect())
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    /// Read a setting.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get(0)))
+    }
+
+    /// Write (insert-or-update) a setting.
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, ?) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// Map a full `work_orders` row into [`WorkOrderDetail`].
+fn work_order_from_row(row: &sqlx::sqlite::SqliteRow) -> WorkOrderDetail {
+    WorkOrderDetail {
+        id: row.get("id"),
+        project_id: row.get("project_id"),
+        plan_id: row.get("plan_id"),
+        title: row.get("title"),
+        body: row.get("body"),
+        acceptance_criteria: json_str_array(&row.get::<String, _>("acceptance_criteria")),
+        status: row.get("status"),
+        priority: row.get("priority"),
+        depends_on: json_i64_array(&row.get::<String, _>("depends_on")),
+        resource_requirements: row.get("resource_requirements"),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    async fn project(store: &Store) -> i64 {
+        store.create_active_project("p").await.unwrap().id
+    }
+
+    #[tokio::test]
+    async fn plan_revisions_increment_and_latest_wins() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let plan = store.create_plan(pid, "Phase 2").await.unwrap();
+        assert_eq!(plan.status, "draft");
+
+        let r1 = store
+            .add_plan_revision(plan.id, r#"{"v":1}"#)
+            .await
+            .unwrap();
+        let r2 = store
+            .add_plan_revision(plan.id, r#"{"v":2}"#)
+            .await
+            .unwrap();
+        assert_eq!((r1.revision, r2.revision), (1, 2));
+
+        let latest = store.latest_plan_revision(plan.id).await.unwrap().unwrap();
+        assert_eq!(latest.body, r#"{"v":2}"#);
+
+        let all = store.list_plan_revisions(plan.id).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].revision, 1);
+    }
+
+    #[tokio::test]
+    async fn plan_status_persists_and_lists() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let plan = store.create_plan(pid, "t").await.unwrap();
+        store.set_plan_status(plan.id, "in_review").await.unwrap();
+        let p = store.plan(plan.id).await.unwrap().unwrap();
+        assert_eq!(p.status, "in_review");
+        let plans = store.list_plans(pid).await.unwrap();
+        assert_eq!(plans.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn work_order_detail_round_trips_all_fields() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(
+                pid,
+                None,
+                "build it",
+                "the body",
+                &s(&["tests pass", "docs updated"]),
+                &[7, 9],
+                3,
+                r#"{"capabilities":["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(wo.status, "draft");
+
+        let got = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(got.title, "build it");
+        assert_eq!(got.body, "the body");
+        assert_eq!(got.acceptance_criteria, s(&["tests pass", "docs updated"]));
+        assert_eq!(got.depends_on, vec![7, 9]);
+        assert_eq!(got.priority, 3);
+        assert!(got.resource_requirements.contains("rust"));
+    }
+
+    #[tokio::test]
+    async fn ready_queue_gates_on_plan_approval_and_dependencies() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+
+        // Plan-gated order: not ready while the plan is a draft.
+        let plan = store.create_plan(pid, "p").await.unwrap();
+        let gated = store
+            .create_work_order_detail(pid, Some(plan.id), "gated", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(gated.id, "approved")
+            .await
+            .unwrap();
+        assert!(store.ready_queue(pid).await.unwrap().is_empty());
+
+        // Approve the plan: now the order is ready.
+        store.set_plan_status(plan.id, "approved").await.unwrap();
+        let q = store.ready_queue(pid).await.unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].id, gated.id);
+
+        // Dependency gate: a second order waiting on the first is not ready.
+        let dep = store
+            .create_work_order_detail(pid, None, "dep", "", &[], &[gated.id], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(dep.id, "approved")
+            .await
+            .unwrap();
+        let q = store.ready_queue(pid).await.unwrap();
+        assert_eq!(q.len(), 1); // only `gated`
+        assert_eq!(q[0].id, gated.id);
+
+        // Complete the first: the dependent becomes ready.
+        store.set_work_order_status(gated.id, "done").await.unwrap();
+        let q = store.ready_queue(pid).await.unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].id, dep.id);
+    }
+
+    #[tokio::test]
+    async fn ready_queue_orders_by_priority_then_creation() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let lo = store
+            .create_work_order_detail(pid, None, "lo", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let hi = store
+            .create_work_order_detail(pid, None, "hi", "", &[], &[], 10, "{}")
+            .await
+            .unwrap();
+        for id in [lo.id, hi.id] {
+            store.set_work_order_status(id, "approved").await.unwrap();
+        }
+        let q = store.ready_queue(pid).await.unwrap();
+        assert_eq!(
+            q.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![hi.id, lo.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_profile_upsert_is_idempotent_and_filterable() {
+        let store = Store::open_in_memory().await.unwrap();
+        let w = store
+            .upsert_worker_profile(
+                "qwen",
+                &s(&["rust", "testing"]),
+                &s(&["rust"]),
+                Some(0.0),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(w.enabled);
+        assert_eq!(w.capabilities, s(&["rust", "testing"]));
+
+        // Upsert by name updates in place.
+        let w2 = store
+            .upsert_worker_profile("qwen", &s(&["rust"]), &s(&["rust", "docs"]), None, false)
+            .await
+            .unwrap();
+        assert_eq!(w.id, w2.id);
+        assert!(!w2.enabled);
+        assert_eq!(w2.cost_per_mtok, None);
+
+        let all = store.list_workers(false).await.unwrap();
+        let enabled = store.list_workers(true).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(enabled.is_empty());
+    }
+
+    #[tokio::test]
+    async fn defect_lifecycle_and_rework_link() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let d = store
+            .report_defect(pid, None, "segfault", "on startup", "high")
+            .await
+            .unwrap();
+        assert_eq!(d.status, "open");
+
+        store.set_defect_status(d.id, "triaged").await.unwrap();
+        let rework = store
+            .create_work_order_detail(pid, None, "fix segfault", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store.schedule_defect(d.id, rework.id).await.unwrap();
+
+        let open = store.list_defects(pid, true).await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].work_order_id, Some(rework.id));
+        assert_eq!(open[0].status, "scheduled");
+
+        store.set_defect_status(d.id, "resolved").await.unwrap();
+        let open = store.list_defects(pid, true).await.unwrap();
+        assert!(open.is_empty());
+        let all = store.list_defects(pid, false).await.unwrap();
+        assert_eq!(all.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn evidence_attaches_and_lists() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "18 passed")
+            .await
+            .unwrap();
+        store
+            .attach_evidence(wo.id, "pr", "PR #1", "https://example.invalid/pr/1")
+            .await
+            .unwrap();
+        let ev = store.list_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].kind, "test_output");
+        assert_eq!(ev[1].payload, "https://example.invalid/pr/1");
+    }
+
+    #[tokio::test]
+    async fn blockers_round_trip_through_checkpoints() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        let b = store
+            .raise_blocker(
+                "clarification",
+                Some(wo.id),
+                None,
+                "Which DB should we use?",
+            )
+            .await
+            .unwrap();
+        assert!(!b.resolved);
+        assert_eq!(b.kind, "clarification");
+
+        let open = store.list_open_blockers().await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].detail, "Which DB should we use?");
+        assert_eq!(open[0].work_order_id, Some(wo.id));
+
+        store.resolve_blocker(b.id).await.unwrap();
+        assert!(store.list_open_blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn audit_log_appends_and_lists_newest_first() {
+        let store = Store::open_in_memory().await.unwrap();
+        let e1 = store
+            .append_audit("scheduler", "dispatch", &json!({"worker": "qwen"}))
+            .await
+            .unwrap();
+        let e2 = store
+            .append_audit("operator", "approve", &json!({"plan": 1}))
+            .await
+            .unwrap();
+        assert!(e2.id > e1.id);
+        assert!(!e1.at.is_empty());
+
+        let log = store.list_audit(10).await.unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].actor, "operator"); // newest first
+        assert!(log[1].payload.contains("qwen"));
+    }
+
+    #[tokio::test]
+    async fn settings_round_trip() {
+        let store = Store::open_in_memory().await.unwrap();
+        assert!(store
+            .get_setting("dispatch_policy")
+            .await
+            .unwrap()
+            .is_none());
+        store
+            .set_setting("dispatch_policy", "capability_match")
+            .await
+            .unwrap();
+        store
+            .set_setting("dispatch_policy", "manual_assign_only")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .get_setting("dispatch_policy")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("manual_assign_only")
+        );
+    }
+}
