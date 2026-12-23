@@ -20,3 +20,5 @@ src-tauri/gen/schemas/
 *.sqlite
 *.sqlite3
 .env
+# Crosstrees app runtime state (store DB, run worktrees)
+.crosstrees/
