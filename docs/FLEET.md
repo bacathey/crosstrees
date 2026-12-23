@@ -63,6 +63,16 @@ short **pairing code** — confirm it matches the code the node printed at
 startup (code pairing, SSH-style), then hit **Pair**. One click; no typing.
 Use `--no-mdns` on the node to skip advertising.
 
+**Via a one-time WAN pairing token (anywhere, incl. WAN).** In the Fleet
+section hit **Issue token**: the controller shows a 16-hex token and a
+ready-made node command. Run that command on the peer (or add
+`--pair-token TOKEN` to its existing command line); the node presents the
+token in its handshake hello and the controller **pairs it on the spot** —
+no fingerprint typing. Tokens are single-use and expire after 15 minutes
+(issuance is audited; the token itself never is). The node keeps the token
+for its reconnect loop, harmlessly — after the first successful pairing its
+identity is on the allowlist and the token is ignored.
+
 **Manually (anywhere, incl. WAN).** In the controller's Control plane →
 Fleet section, fill the pairing form:
 
@@ -124,8 +134,10 @@ That is the Phase 3 exit-criteria behavior, end to end.
 - mDNS discovery covers same-LAN pairing; discovery is a *hint* — pairing
   still records the wire identity and the Ed25519 handshake is the proof.
   Same-host or firewalled-multicast networks may not see candidates; the
-  section says so and manual pairing always works. Short-code confirmation
-  display and WAN token pairing are the remaining pairing-UX items.
+  section says so and manual pairing always works. Pairing paths: mDNS
+  one-click (LAN), one-time WAN tokens (issue → node dials → auto-paired),
+  and manual fingerprint entry — all three land on the same Ed25519-trusted
+  registry.
 - Peer run diffs travel over the wire (`run.diff`): the controller fetches
   the peer's worktree diff (committed + dirty + untracked) for live and
   finished peer runs. Both registries are in memory — a **node restart**

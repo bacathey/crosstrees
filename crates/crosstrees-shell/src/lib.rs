@@ -483,6 +483,23 @@ async fn fleet_listener_url(host: State<'_, Arc<fleet_host::FleetHost>>) -> Resu
     Ok(host.bound_url())
 }
 
+/// Issue a one-time WAN pairing token the operator copies onto a peer node
+/// (`crosstrees-node --pair-token`); the node is auto-paired on first dial.
+#[tauri::command]
+async fn fleet_issue_pair_token(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<fleet_host::PairTokenInfo, String> {
+    host.issue_pair_token().await
+}
+
+/// Pairing tokens still valid and unspent.
+#[tauri::command]
+async fn fleet_pair_tokens(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<Vec<fleet_host::PairTokenInfo>, String> {
+    Ok(host.active_pair_tokens().await)
+}
+
 /// Pair a peer node by label + wire identity (ADR 0016).
 #[tauri::command]
 async fn fleet_pair(
@@ -584,6 +601,8 @@ pub fn run() {
             close_work_order,
             fleet_nodes,
             fleet_listener_url,
+            fleet_issue_pair_token,
+            fleet_pair_tokens,
             fleet_discovered,
             fleet_pair,
             fleet_unpair,

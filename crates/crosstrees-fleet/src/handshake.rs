@@ -68,6 +68,10 @@ impl Allowlist {
     }
 }
 
+/// The WAN token admission gate: consulted for unpaired nodes; `Some(())`
+/// admits (and is expected to consume) the presented token.
+pub type TokenAdmission<'a> = &'a (dyn Fn(&str) -> Option<()> + Sync);
+
 /// Verify a presented hello against the issued nonce and the allowlist.
 ///
 /// Checks in order: protocol version, pairing, signature — so the error an
@@ -77,6 +81,22 @@ pub fn verify_hello(
     nonce: &str,
     allowlist: &Allowlist,
 ) -> Result<HelloAck, RpcError> {
+    verify_hello_ext(hello, nonce, allowlist, None).map(|(ack, _)| ack)
+}
+
+/// Verify a hello, admitting unpaired nodes that present a valid pairing
+/// token (WAN pairing: the controller invites, the token is the invitation).
+///
+/// `token_admission` is consulted **only** for nodes not on the allowlist;
+/// `Some(())` admits, `None` rejects. It is expected to *consume* the token
+/// (single use) — a hello whose signature then fails has spent the token,
+/// which is honest: the holder proved nothing but possession of the invite.
+pub fn verify_hello_ext(
+    hello: &Hello,
+    nonce: &str,
+    allowlist: &Allowlist,
+    token_admission: Option<TokenAdmission<'_>>,
+) -> Result<(HelloAck, Option<String>), RpcError> {
     if !is_version_supported(hello.protocol_version) {
         return Err(RpcError::new(
             error_code::UNSUPPORTED_VERSION,
@@ -86,11 +106,25 @@ pub fn verify_hello(
             ),
         ));
     }
+    // Pairing: the allowlist, or a valid one-time token for unknown nodes.
+    let mut paired_via_token = None;
     if !allowlist.is_paired(&hello.node_id) {
-        return Err(RpcError::new(
-            error_code::NOT_PAIRED,
-            "node id is not on the pairing allowlist",
-        ));
+        let token = hello.pair_token.as_deref().ok_or_else(|| {
+            RpcError::new(
+                error_code::NOT_PAIRED,
+                "node id is not on the pairing allowlist",
+            )
+        })?;
+        match token_admission {
+            Some(admit) if admit(token).is_some() => {}
+            _ => {
+                return Err(RpcError::new(
+                    error_code::NOT_PAIRED,
+                    "pairing token is invalid, expired, or already used",
+                ))
+            }
+        }
+        paired_via_token = Some(token.to_string());
     }
     NodeIdentity::verify(&hello.node_id, nonce, &hello.signature).map_err(|e| {
         RpcError::new(
@@ -98,10 +132,11 @@ pub fn verify_hello(
             format!("identity proof failed: {e:?}"),
         )
     })?;
-    Ok(HelloAck {
+    let ack = HelloAck {
         protocol_version: hello.protocol_version,
         session_id: random_nonce(),
-    })
+    };
+    Ok((ack, paired_via_token))
 }
 
 /// Controller side: challenge a freshly connected peer and verify its hello.
@@ -113,6 +148,20 @@ pub async fn controller_handshake(
     session: &Session,
     allowlist: &Allowlist,
 ) -> Result<(Hello, HelloAck), RpcError> {
+    controller_handshake_ext(session, allowlist, None)
+        .await
+        .map(|(hello, ack, _)| (hello, ack))
+}
+
+/// Controller side with WAN token pairing: unpaired nodes may present a
+/// one-time pairing token (see [`verify_hello_ext`]). The third tuple element
+/// is the token that admitted the node — the caller persists the pairing it
+/// just witnessed.
+pub async fn controller_handshake_ext(
+    session: &Session,
+    allowlist: &Allowlist,
+    token_admission: Option<TokenAdmission<'_>>,
+) -> Result<(Hello, HelloAck, Option<String>), RpcError> {
     let nonce = random_nonce();
     session.notify(
         method::AUTH_CHALLENGE,
@@ -143,13 +192,13 @@ pub async fn controller_handshake(
     let hello: Hello = serde_json::from_value(request.params.clone().unwrap_or(json!(null)))
         .map_err(|e| RpcError::new(error_code::INVALID_PARAMS, format!("malformed hello: {e}")))?;
 
-    match verify_hello(&hello, &nonce, allowlist) {
-        Ok(ack) => {
+    match verify_hello_ext(&hello, &nonce, allowlist, token_admission) {
+        Ok((ack, paired_via_token)) => {
             session.respond(
                 request.id,
                 serde_json::to_value(&ack).expect("ack is valid JSON"),
             )?;
-            Ok((hello, ack))
+            Ok((hello, ack, paired_via_token))
         }
         Err(error) => {
             session.respond_err(request.id.clone(), error.clone())?;
@@ -166,6 +215,19 @@ pub async fn node_handshake(
     node_name: &str,
     kind: NodeKind,
     capabilities: NodeCapabilities,
+) -> Result<HelloAck, RpcError> {
+    node_handshake_ext(session, identity, node_name, kind, capabilities, None).await
+}
+
+/// Node side presenting a one-time WAN pairing token so a controller that
+/// has never seen this node can pair it on the spot.
+pub async fn node_handshake_ext(
+    session: &Session,
+    identity: &NodeIdentity,
+    node_name: &str,
+    kind: NodeKind,
+    capabilities: NodeCapabilities,
+    pair_token: Option<String>,
 ) -> Result<HelloAck, RpcError> {
     let incoming = session.next_incoming().await.ok_or_else(|| {
         RpcError::new(
@@ -204,6 +266,7 @@ pub async fn node_handshake(
         kind,
         signature: identity.sign(&challenge.nonce),
         capabilities,
+        pair_token,
     };
     let result = session
         .call(
@@ -228,6 +291,7 @@ mod tests {
             kind: NodeKind::Peer,
             signature: identity.sign(nonce),
             capabilities: NodeCapabilities::default(),
+            pair_token: None,
         }
     }
 
@@ -322,6 +386,97 @@ mod tests {
         assert_eq!(hello.node_id, identity.node_id());
         assert_eq!(controller_ack.session_id, ack.session_id);
         drop(session);
+    }
+
+    #[test]
+    fn token_pairs_unpaired_nodes_and_is_consulted_only_when_needed() {
+        let identity = NodeIdentity::generate();
+        let stranger = NodeIdentity::generate();
+        let mut allowlist = Allowlist::new();
+        allowlist.pair(&identity.node_id(), "workshop");
+
+        // The admission gate: knows exactly one token.
+        let admit = |token: &str| -> Option<()> {
+            if token == "good-token" {
+                Some(())
+            } else {
+                None
+            }
+        };
+
+        // Unpaired + valid token → admitted, and the token rides back.
+        let mut hello = hello_from(&stranger, "nonce", 1);
+        hello.pair_token = Some("good-token".into());
+        let (_ack, used) = verify_hello_ext(&hello, "nonce", &allowlist, Some(&admit)).unwrap();
+        assert_eq!(used.as_deref(), Some("good-token"));
+
+        // Unpaired + bad token → NOT_PAIRED.
+        let mut bad = hello.clone();
+        bad.pair_token = Some("bad-token".into());
+        let err = verify_hello_ext(&bad, "nonce", &allowlist, Some(&admit)).unwrap_err();
+        assert_eq!(err.code, error_code::NOT_PAIRED);
+
+        // Unpaired + no token → NOT_PAIRED (the classic path).
+        let err = verify_hello_ext(
+            &hello_from(&stranger, "nonce", 1),
+            "nonce",
+            &allowlist,
+            Some(&admit),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, error_code::NOT_PAIRED);
+
+        // No admission gate configured at all → tokens mean nothing.
+        let err = verify_hello_ext(&hello, "nonce", &allowlist, None).unwrap_err();
+        assert_eq!(err.code, error_code::NOT_PAIRED);
+
+        // Already-paired node: the token is ignored, nothing reported used.
+        let mut paired_hello = hello_from(&identity, "nonce", 1);
+        paired_hello.pair_token = Some("never-consumed".into());
+        let (_ack, used) =
+            verify_hello_ext(&paired_hello, "nonce", &allowlist, Some(&admit)).unwrap();
+        assert_eq!(used, None, "paired nodes do not consume tokens");
+
+        // Token does not excuse a bad signature.
+        let mut forged = hello.clone();
+        forged.pair_token = Some("good-token".into());
+        forged.signature = identity.sign("nonce"); // wrong key over stranger's id
+        let err = verify_hello_ext(&forged, "nonce", &allowlist, Some(&admit)).unwrap_err();
+        assert_eq!(err.code, error_code::AUTH_FAILED);
+    }
+
+    #[tokio::test]
+    async fn token_pairing_over_a_websocket_end_to_end() {
+        let listener = crate::transport::Listener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // The controller knows no one; one token invites one node.
+        let controller = tokio::spawn(async move {
+            let (session, _) = listener.accept().await.unwrap();
+            let admit = |token: &str| -> Option<()> { (token == "invite").then_some(()) };
+            controller_handshake_ext(&session, &Allowlist::new(), Some(&admit)).await
+        });
+
+        let identity = NodeIdentity::generate();
+        let node_session = crate::transport::Session::connect(&format!("ws://{addr}"))
+            .await
+            .unwrap();
+        let ack = node_handshake_ext(
+            &node_session,
+            &identity,
+            "wan box",
+            NodeKind::Peer,
+            NodeCapabilities::default(),
+            Some("invite".into()),
+        )
+        .await
+        .expect("token pairing succeeds");
+        assert_eq!(ack.protocol_version, 1);
+
+        let (_hello, _ack, used) = controller.await.unwrap().expect("controller accepts");
+        assert_eq!(used.as_deref(), Some("invite"));
     }
 
     #[tokio::test]

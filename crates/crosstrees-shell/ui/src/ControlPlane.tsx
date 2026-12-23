@@ -17,7 +17,9 @@ import {
   fetchFleetDiscovered,
   fetchFleetListenerUrl,
   fetchFleetNodes,
+  fetchFleetPairTokens,
   fetchFleetSettings,
+  issueFleetPairToken,
   fetchMilestones,
   fleetPair,
   fleetUnpair,
@@ -42,6 +44,7 @@ import {
   type EvidenceRow,
   type DiscoveredNode,
   type FleetNodeSummary,
+  type PairTokenInfo,
   type MilestoneProgress,
   type PlanRow,
   runWorkOrder,
@@ -246,6 +249,7 @@ export default function ControlPlane() {
   const [fleetNodes, setFleetNodes] = useState<FleetNodeSummary[]>([]);
   const [fleetDiscovered, setFleetDiscovered] = useState<DiscoveredNode[]>([]);
   const [fleetListenerUrl, setFleetListenerUrl] = useState("");
+  const [pairTokens, setPairTokens] = useState<PairTokenInfo[]>([]);
   const [fleetLabel, setFleetLabel] = useState("");
   const [fleetNodeId, setFleetNodeId] = useState("");
   const [fleetEndpoint, setFleetEndpoint] = useState("");
@@ -304,21 +308,25 @@ export default function ControlPlane() {
   // a fleet hiccup never breaks the board, and the board never breaks the fleet.
   const refreshFleet = useCallback(async () => {
     try {
-      const [nodes, listenerUrl, settings, discovered] = await Promise.all([
-        fetchFleetNodes(),
-        fetchFleetListenerUrl(),
-        fetchFleetSettings(),
-        fetchFleetDiscovered(),
-      ]);
+      const [nodes, listenerUrl, settings, discovered, tokens] =
+        await Promise.all([
+          fetchFleetNodes(),
+          fetchFleetListenerUrl(),
+          fetchFleetSettings(),
+          fetchFleetDiscovered(),
+          fetchFleetPairTokens(),
+        ]);
       setFleetNodes(nodes ?? []);
       setFleetDiscovered(discovered ?? []);
       setFleetListenerUrl(listenerUrl ?? "");
       setFleetRepo(settings?.repo ?? "");
       setFleetModel(settings?.model ?? "");
+      setPairTokens(tokens ?? []);
     } catch {
       /* the fleet host may not be running; the section says so */
       setFleetNodes([]);
       setFleetDiscovered([]);
+      setPairTokens([]);
     }
   }, []);
 
@@ -414,6 +422,19 @@ export default function ControlPlane() {
       await refreshFleet();
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  // Issue a one-time WAN pairing token: the operator pastes it onto a peer,
+  // whose node dials in and is auto-paired on the spot.
+  const onIssuePairToken = async () => {
+    setFleetMsg(null);
+    try {
+      const info = await issueFleetPairToken();
+      setPairTokens((prev) => [...prev, info]);
+      setFleetMsg(`token issued (valid ${info.expires_in_secs}s)`);
+    } catch (e) {
+      setFleetMsg(String(e));
     }
   };
 
@@ -742,6 +763,33 @@ export default function ControlPlane() {
             Listener: <code data-testid="fleet-listener-url">{fleetListenerUrl}</code>
           </p>
         )}
+        <div data-testid="fleet-tokens">
+          <h4>WAN pairing tokens</h4>
+          <button
+            data-testid="issue-pair-token"
+            onClick={() => void onIssuePairToken()}
+          >
+            Issue token
+          </button>
+          {pairTokens.length === 0 ? (
+            <p>No active tokens.</p>
+          ) : (
+            <ul data-testid="pair-token-list">
+              {pairTokens.map((t) => (
+                <li key={t.token} data-testid={`pair-token-${t.token}`}>
+                  <code data-testid={`pair-token-value-${t.token}`}>
+                    {t.token}
+                  </code>{" "}
+                  <span>({t.expires_in_secs}s left)</span>{" "}
+                  <code data-testid={`pair-token-cmd-${t.token}`}>
+                    crosstrees-node --controller {fleetListenerUrl || "ws://HOST:PORT"} --name
+                    PEER --base-url URL --pair-token {t.token}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         <div data-testid="fleet-discovered">
           <h4>Discovered on the LAN</h4>
           {fleetDiscovered.length === 0 ? (

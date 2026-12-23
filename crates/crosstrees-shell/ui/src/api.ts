@@ -402,6 +402,22 @@ export function fetchFleetListenerUrl(): Promise<string> {
   return invoke<string>("fleet_listener_url");
 }
 
+/** A one-time WAN pairing token (single use, expiring). */
+export interface PairTokenInfo {
+  token: string;
+  expires_in_secs: number;
+}
+
+/** Issue a one-time WAN pairing token for a peer to dial in with. */
+export function issueFleetPairToken(): Promise<PairTokenInfo> {
+  return invoke<PairTokenInfo>("fleet_issue_pair_token");
+}
+
+/** Pairing tokens still valid and unspent. */
+export function fetchFleetPairTokens(): Promise<PairTokenInfo[]> {
+  return invoke<PairTokenInfo[]>("fleet_pair_tokens");
+}
+
 /** Pair a peer node by label + wire identity (ADR 0016). */
 export function fleetPair(args: {
   label: string;

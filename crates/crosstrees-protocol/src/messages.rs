@@ -86,6 +86,11 @@ pub struct Hello {
     /// What this node can run and how well.
     #[serde(default)]
     pub capabilities: NodeCapabilities,
+    /// One-time WAN pairing token issued by the controller: lets the
+    /// controller auto-pair a node it has never seen. Ignored (and not
+    /// required) when the node is already on the allowlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_token: Option<String>,
 }
 
 /// The controller's answer to a hello: version settled, session opened.
@@ -372,8 +377,16 @@ mod tests {
                 resources: BTreeMap::from([("gpu".to_string(), "1080".to_string())]),
                 locality: Some("same LAN".into()),
             },
+            pair_token: None,
         };
         round_trip(&hello);
+        // An absent pair token stays absent on the wire (no null noise), and
+        // a presented one survives the round trip.
+        let text = serde_json::to_string(&hello).unwrap();
+        assert!(!text.contains("pair_token"), "{text}");
+        let mut with_token = hello.clone();
+        with_token.pair_token = Some("tok-1".into());
+        round_trip(&with_token);
         round_trip(&HelloAck {
             protocol_version: 1,
             session_id: "sess-1".into(),

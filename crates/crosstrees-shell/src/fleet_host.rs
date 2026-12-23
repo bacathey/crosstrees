@@ -108,6 +108,24 @@ pub struct PeerDispatch {
     pub max_tokens: Option<u64>,
 }
 
+/// How long an issued WAN pairing token stays valid.
+pub const PAIR_TOKEN_TTL_SECS: u64 = 900;
+
+/// One issued WAN pairing token: single-use, expiring.
+#[derive(Debug, Clone)]
+struct PairToken {
+    expires_at: std::time::Instant,
+}
+
+/// An issued pairing token, for the operator to copy onto a peer node.
+#[derive(Debug, Clone, Serialize)]
+pub struct PairTokenInfo {
+    /// The token itself — a secret until used or expired.
+    pub token: String,
+    /// Seconds of validity remaining at issue/list time.
+    pub expires_in_secs: u64,
+}
+
 /// A live peer session: the wire handle plus the runs it currently holds.
 struct PeerConn {
     node_row_id: i64,
@@ -132,6 +150,10 @@ pub struct FleetHost {
     /// peer that ran it. In-memory: the record lasts the controller's
     /// lifetime, matching the node's own (also in-memory) diff registry.
     run_peers: Arc<Mutex<HashMap<i64, String>>>,
+    /// One-time WAN pairing tokens: token → expiry. Std mutex because the
+    /// handshake admission gate consumes tokens from a synchronous closure.
+    /// In-memory by design: tokens are short-lived invitations, not records.
+    pair_tokens: Arc<std::sync::Mutex<HashMap<String, PairToken>>>,
     /// LAN mDNS browser (None when disabled or multicast is unavailable).
     browser: Mutex<Option<Browser>>,
 }
@@ -161,6 +183,7 @@ impl FleetHost {
             peers: Arc::new(Mutex::new(HashMap::new())),
             run_owner: Arc::new(Mutex::new(HashMap::new())),
             run_peers: Arc::new(Mutex::new(HashMap::new())),
+            pair_tokens: Arc::new(std::sync::Mutex::new(HashMap::new())),
             browser: Mutex::new(None),
         });
         if host.config.enable_discovery {
@@ -213,6 +236,55 @@ impl FleetHost {
             .await
             .map_err(fmt)?;
         Ok(row_id)
+    }
+
+    /// Issue a one-time WAN pairing token (single use, 15-minute validity):
+    /// the operator copies it to a peer, whose `crosstrees-node --pair-token`
+    /// presents it during the handshake and gets auto-paired on the spot.
+    /// The token is never persisted — invitations are ephemeral.
+    pub async fn issue_pair_token(&self) -> Result<PairTokenInfo, String> {
+        // 16 hex chars (64 bits) — pasteable, and unguessable enough for an
+        // invitation that expires in minutes.
+        let token: String = crosstrees_fleet::handshake::random_nonce()
+            .chars()
+            .take(16)
+            .collect();
+        let now = std::time::Instant::now();
+        self.pair_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                token.clone(),
+                PairToken {
+                    expires_at: now + std::time::Duration::from_secs(PAIR_TOKEN_TTL_SECS),
+                },
+            );
+        // Audit the *issuance*, never the token itself.
+        self.store
+            .append_audit(
+                "operator",
+                "pair_token_issued",
+                &serde_json::json!({ "expires_in_secs": PAIR_TOKEN_TTL_SECS }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(PairTokenInfo {
+            token,
+            expires_in_secs: PAIR_TOKEN_TTL_SECS,
+        })
+    }
+
+    /// Tokens still valid (and not yet spent); expired ones are pruned.
+    pub async fn active_pair_tokens(&self) -> Vec<PairTokenInfo> {
+        let mut map = self.pair_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        map.retain(|_, entry| entry.expires_at > now);
+        map.iter()
+            .map(|(token, entry)| PairTokenInfo {
+                token: token.clone(),
+                expires_in_secs: (entry.expires_at - now).as_secs(),
+            })
+            .collect()
     }
 
     /// Unpair (revoke) a node: drop it from the registry and the allowlist,
@@ -839,9 +911,44 @@ async fn accept_loop(host: Arc<FleetHost>, listener: Listener) {
             }
         };
         let hello = {
-            let allowlist = host.allowlist.lock().await;
-            match crosstrees_fleet::controller_handshake(&session, &allowlist).await {
-                Ok((hello, _ack)) => hello,
+            // Snapshot the allowlist: the handshake only reads it, and the
+            // token path pairs through `host.pair` after verification.
+            let allowlist = host.allowlist.lock().await.clone();
+            let tokens = Arc::clone(&host.pair_tokens);
+            // The admission gate: single-use — presentation consumes the
+            // token whether or not it has expired.
+            let admit = move |token: &str| -> Option<()> {
+                let mut map = tokens.lock().unwrap_or_else(|e| e.into_inner());
+                match map.remove(token) {
+                    Some(entry) if entry.expires_at > std::time::Instant::now() => Some(()),
+                    _ => None,
+                }
+            };
+            match crosstrees_fleet::controller_handshake_ext(&session, &allowlist, Some(&admit))
+                .await
+            {
+                Ok((hello, _ack, paired_via_token)) => {
+                    if paired_via_token.is_some() {
+                        // Token pairing: persist the pairing we just witnessed.
+                        // Empty endpoint — the node dials outbound; WAN peers
+                        // have no inbound address to record.
+                        let label = if hello.node_name.trim().is_empty() {
+                            "wan peer".to_string()
+                        } else {
+                            hello.node_name.clone()
+                        };
+                        match host.pair(&label, &hello.node_id, "").await {
+                            Ok(_) => eprintln!(
+                                "crosstrees: paired \"{label}\" via one-time token ({})",
+                                hello.node_id
+                            ),
+                            Err(error) => eprintln!(
+                                "crosstrees: token pairing verified but persisting failed: {error}"
+                            ),
+                        }
+                    }
+                    hello
+                }
                 Err(error) => {
                     eprintln!("crosstrees: rejected peer {addr}: {error}");
                     drop(session); // closes the socket; the peer retries
@@ -1042,7 +1149,7 @@ pub struct FleetNodeSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosstrees_fleet::{node_handshake, NodeIdentity};
+    use crosstrees_fleet::{node_handshake, node_handshake_ext, NodeIdentity};
     use crosstrees_protocol::messages::{
         NodeKind, RunEvent, RunEventKind, RunOutcome as WireOutcome,
     };
@@ -1616,6 +1723,109 @@ mod tests {
             .expect_err("unknown run");
         assert!(err.contains("no peer run"), "{err}");
         node.abort();
+    }
+
+    #[tokio::test]
+    async fn one_time_token_pairs_an_unknown_node_exactly_once() {
+        let (host, store) = test_host().await;
+        let info = host.issue_pair_token().await.unwrap();
+        assert_eq!(info.expires_in_secs, PAIR_TOKEN_TTL_SECS);
+        assert_eq!(host.active_pair_tokens().await.len(), 1);
+        // Issuance is audited — but never the token itself.
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "pair_token_issued"));
+        assert!(
+            !audit.iter().any(|e| e.payload.contains(&info.token)),
+            "the token itself is never logged"
+        );
+
+        // A stranger dials in presenting the token: auto-paired on the spot.
+        let stranger = NodeIdentity::generate();
+        let session = Session::connect(&host.bound_url()).await.unwrap();
+        let ack = node_handshake_ext(
+            &session,
+            &stranger,
+            "wan box",
+            NodeKind::Peer,
+            Default::default(),
+            Some(info.token.clone()),
+        )
+        .await
+        .expect("token pairing succeeds");
+        assert_eq!(ack.protocol_version, 1);
+
+        // The pairing is persisted with the node's own name as label.
+        let row = store
+            .node_by_identity(&stranger.node_id())
+            .await
+            .unwrap()
+            .expect("token pairing persisted a registry row");
+        assert_eq!(row.label, "wan box");
+        // Single use: the token is spent.
+        assert!(host.active_pair_tokens().await.is_empty());
+
+        // The same token cannot pair a second stranger.
+        let other = NodeIdentity::generate();
+        let session2 = Session::connect(&host.bound_url()).await.unwrap();
+        let err = node_handshake_ext(
+            &session2,
+            &other,
+            "second box",
+            NodeKind::Peer,
+            Default::default(),
+            Some(info.token),
+        )
+        .await
+        .expect_err("a spent token pairs no one");
+        assert_eq!(
+            err.code,
+            crosstrees_protocol::jsonrpc::error_code::NOT_PAIRED,
+            "{err}"
+        );
+
+        // The paired stranger reconnects with no token at all: allowlisted.
+        let session3 = Session::connect(&host.bound_url()).await.unwrap();
+        node_handshake(
+            &session3,
+            &stranger,
+            "wan box",
+            NodeKind::Peer,
+            Default::default(),
+        )
+        .await
+        .expect("paired nodes need no token");
+    }
+
+    #[tokio::test]
+    async fn expired_pair_tokens_are_pruned_and_refused() {
+        let (host, _store) = test_host().await;
+        let info = host.issue_pair_token().await.unwrap();
+        // Force expiry by back-dating the entry (test-only access).
+        {
+            let mut map = host.pair_tokens.lock().unwrap();
+            map.get_mut(&info.token)
+                .expect("the issued token exists")
+                .expires_at = std::time::Instant::now();
+        }
+        assert!(host.active_pair_tokens().await.is_empty(), "pruned");
+
+        let stranger = NodeIdentity::generate();
+        let session = Session::connect(&host.bound_url()).await.unwrap();
+        let err = node_handshake_ext(
+            &session,
+            &stranger,
+            "late box",
+            NodeKind::Peer,
+            Default::default(),
+            Some(info.token),
+        )
+        .await
+        .expect_err("an expired token is refused");
+        assert_eq!(
+            err.code,
+            crosstrees_protocol::jsonrpc::error_code::NOT_PAIRED,
+            "{err}"
+        );
     }
 
     #[tokio::test]

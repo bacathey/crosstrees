@@ -12,6 +12,8 @@ pub mod identity;
 pub mod transport;
 
 pub use discovery::{Advertiser, Browser, DiscoveredNode};
-pub use handshake::{controller_handshake, node_handshake, Allowlist};
+pub use handshake::{
+    controller_handshake, controller_handshake_ext, node_handshake, node_handshake_ext, Allowlist,
+};
 pub use identity::NodeIdentity;
 pub use transport::{Listener, Session};

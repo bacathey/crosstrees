@@ -133,6 +133,8 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     fleet_nodes: async () => [],
     fleet_discovered: async () => [],
     fleet_listener_url: async () => "ws://127.0.0.1:8710",
+    fleet_pair_tokens: async () => [],
+    fleet_issue_pair_token: async () => ({ token: "abcd1234ef567890", expires_in_secs: 900 }),
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
     get_fleet_settings: async () => ({ repo: "", model: "" }),
@@ -882,6 +884,38 @@ describe("ControlPlane", () => {
       "paired",
     );
     expect(screen.queryByTestId(`fleet-discover-pair-${id}`)).toBeNull();
+  });
+
+  it("issues a WAN pairing token with a copyable node command", async () => {
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    expect(screen.getByTestId("fleet-tokens").textContent).toContain(
+      "No active tokens",
+    );
+    fireEvent.click(screen.getByTestId("issue-pair-token"));
+    const token = await screen.findByTestId("pair-token-value-abcd1234ef567890");
+    expect(token.textContent).toBe("abcd1234ef567890");
+    // The command hint carries the listener URL and the token.
+    const cmd = screen.getByTestId("pair-token-cmd-abcd1234ef567890");
+    expect(cmd.textContent).toContain("--pair-token abcd1234ef567890");
+    expect(cmd.textContent).toContain("--controller ws://127.0.0.1:8710");
+    const msg = await screen.findByTestId("fleet-msg");
+    await waitFor(() =>
+      expect(msg.textContent).toBe("token issued (valid 900s)"),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("fleet_issue_pair_token");
+  });
+
+  it("lists already-active pairing tokens on load", async () => {
+    defaultRoute({
+      fleet_pair_tokens: async () => [{ token: "deadbeef", expires_in_secs: 42 }],
+    });
+    render(<ControlPlane />);
+    const token = await screen.findByTestId("pair-token-value-deadbeef");
+    expect(token.textContent).toBe("deadbeef");
+    expect(screen.getByTestId("pair-token-deadbeef").textContent).toContain(
+      "42s left",
+    );
   });
 
   it("says so when no nodes are discovered on the LAN", async () => {

@@ -33,11 +33,12 @@ fn main() -> ExitCode {
         models,
         locality,
         no_mdns,
+        pair_token,
     } = match parse_args(&args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("crosstrees-node: {message}");
-            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] [--model ID]... [--locality HINT]");
+            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] [--model ID]... [--locality HINT] [--pair-token TOKEN]");
             return ExitCode::FAILURE;
         }
     };
@@ -96,6 +97,7 @@ fn main() -> ExitCode {
         openai_api_key: api_key,
         workspaces_dir,
         heartbeat_secs,
+        pair_token,
     };
 
     // PeerNode::run never returns: it reconnects with backoff forever.
@@ -121,6 +123,8 @@ struct Options {
     locality: Option<String>,
     /// Skip LAN mDNS advertising (manual pairing only).
     no_mdns: bool,
+    /// One-time WAN pairing token issued by the controller.
+    pair_token: Option<String>,
 }
 
 /// Minimal hand-rolled flag parser (the CLI surface is small and fixed).
@@ -135,6 +139,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut models = Vec::new();
     let mut locality = None;
     let mut no_mdns = false;
+    let mut pair_token = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -155,6 +160,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--model" => models.push(value(flag)?),
             "--locality" => locality = Some(value(flag)?),
             "--no-mdns" => no_mdns = true,
+            "--pair-token" => pair_token = Some(value(flag)?),
             "--heartbeat" => {
                 heartbeat_secs = value(flag)?
                     .parse()
@@ -163,7 +169,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--help" | "-h" => {
                 return Err("--controller ws://HOST:PORT --name NAME --base-url URL \
                      [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] \
-                     [--model ID]... [--locality HINT] [--no-mdns]"
+                     [--model ID]... [--locality HINT] [--no-mdns] [--pair-token TOKEN]"
                     .to_string())
             }
             other => return Err(format!("unknown flag {other}")),
@@ -188,6 +194,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         models,
         locality,
         no_mdns,
+        pair_token,
     })
 }
 

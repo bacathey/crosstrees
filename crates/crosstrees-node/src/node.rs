@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, Mutex};
 use crosstrees_agents_native::{
     default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec, RunWorkspace,
 };
-use crosstrees_fleet::{node_handshake, NodeIdentity, Session};
+use crosstrees_fleet::{node_handshake_ext, NodeIdentity, Session};
 use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
@@ -48,6 +48,12 @@ pub struct PeerNodeConfig {
     pub workspaces_dir: PathBuf,
     /// Heartbeat interval in seconds.
     pub heartbeat_secs: u64,
+    /// One-time WAN pairing token: presented in the hello so a controller
+    /// that has never seen this node can pair it on the spot. Ignored by
+    /// controllers that already have the node paired (or don't do token
+    /// pairing). Kept in config and re-presented on every reconnect —
+    /// harmless once spent, since the identity is then allowlisted.
+    pub pair_token: Option<String>,
 }
 
 /// A headless peer executor.
@@ -107,12 +113,13 @@ impl PeerNode {
 
     async fn connect_and_serve(&self) -> Result<(), RpcError> {
         let session = Session::connect(&self.config.controller_url).await?;
-        node_handshake(
+        node_handshake_ext(
             &session,
             &self.config.identity,
             &self.config.node_name,
             NodeKind::Peer,
             self.config.capabilities.clone(),
+            self.config.pair_token.clone(),
         )
         .await?;
         eprintln!(
@@ -661,6 +668,7 @@ mod tests {
             openai_api_key: None,
             workspaces_dir,
             heartbeat_secs: 1,
+            pair_token: None,
         }
     }
 
