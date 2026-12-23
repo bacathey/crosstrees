@@ -31,26 +31,28 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 ## Phase 2 — Projects, plans, orchestration (the control plane)
 
-- [ ] Kanban / sprint board: work orders as cards — states, dependencies, assignment, PR status.
-- [ ] Orchestrator conversation surface: operator directives flow through the orchestrator agent (chain of command, ADR 0007); pause/kill remain direct.
-- [ ] Pipeline manager: system documents → phases/milestones/spikes/work orders; staged release on readiness gates (ADR 0008).
-- [ ] Capability profiles + strength-based routing in dispatch policies.
-- [ ] Clarification request flow: orchestrator ↔ operator Q&A; runs block safely; blockers surfaced inline.
-- [ ] Bird's-eye pipeline view: all in-flight work with blockers front and center.
-- [ ] Delivery observability: honest outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and overall worker performance — derived from the dispatch log, available at any time (ADR 0012).
-- [ ] Resource-requirement awareness: work orders declare hardware/local-resource/shared-resource/network needs; `resource wait` blockers gate dispatch (ADR 0010).
-- [ ] Multi-project scoping: all operational data scoped per project; v1 default is a **single active project** (ADR 0011, ratified Q5) — parallel lanes are a later policy flip.
-- [ ] Review/merge coordination + closeout: work items close only with acceptance criteria met and evidence attached.
-- [ ] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders.
-- [ ] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only).
-- [ ] Triggers: plan-approved dispatch, git-ref watch, timers.
-- [ ] Checkpoints: pre-PR and destructive-op review gates.
-- [ ] Orchestrator agent re-evaluation loop: continue / re-decompose / rework / amend at phase completion (ADR 0005).
+- [x] Kanban / sprint board: work orders as cards — states, dependencies, assignment, PR status. *(Built 2026-12-23: lifecycle-grouped board in the Control plane view; assignment via worker profiles; PR status deferred with PR-gated landing.)*
+- [x] Orchestrator conversation surface: operator directives flow through the orchestrator agent (chain of command, ADR 0007); pause/kill remain direct. *(Built: directive chat over 17 store-backed control-plane tools; pause/kill remain direct in the run console.)*
+- [ ] Pipeline manager: system documents → phases/milestones/spikes/work orders; staged release on readiness gates (ADR 0008). *(Deferred: no system-doc→pipeline automation yet; plans decompose manually/agent-assisted.)*
+- [x] Capability profiles + strength-based routing in dispatch policies. *(Built: `worker_profiles` + capability/strength match in core `decide()`.)*
+- [ ] Clarification request flow: orchestrator ↔ operator Q&A; runs block safely; blockers surfaced inline. *(Partial: blockers surface on the bird's-eye view, but no orchestrator↔operator Q&A flow and no run-blocking.)*
+- [x] Bird's-eye pipeline view: all in-flight work with blockers front and center. *(Built: board + blocker list with resolve, Control plane view.)*
+- [ ] Delivery observability: honest outstanding-effort estimates vs. actual results, burn-down charts, project risk levels, and overall worker performance — derived from the dispatch log, available at any time (ADR 0012). *(Deferred: audit/dispatch data exists; no analytics UI yet.)*
+- [ ] Resource-requirement awareness: work orders declare hardware/local-resource/shared-resource/network needs; `resource wait` blockers gate dispatch (ADR 0010). *(Partial: ADR 0010 resource blobs are parsed in core; no `resource wait` gating of dispatch yet.)*
+- [ ] Multi-project scoping: all operational data scoped per project; v1 default is a **single active project** (ADR 0011, ratified Q5) — parallel lanes are a later policy flip. *(Deferred: v1 operates single-project by construction.)*
+- [x] Review/merge coordination + closeout: work items close only with acceptance criteria met and evidence attached. *(Built 2026-12-23: review→done closeout requires attached evidence, enforced in core, orchestrator tools, manager, and UI.)*
+- [x] Plan artifacts: authoring, revision/diff, approval gating; agent-assisted decomposition of a plan into work orders. *(Built: plan revisions, audited operator approval gate, orchestrator `create_work_order` decomposition.)*
+- [x] Scheduler + first dispatch policies (capability match, cost cap, manual-assign-only). *(Built: ready-queue → core `decide()` dispatch pass; `dispatch_policy` setting, manual-assign-only default.)*
+- [ ] Triggers: plan-approved dispatch, git-ref watch, timers. *(Deferred.)*
+- [ ] Checkpoints: pre-PR and destructive-op review gates. *(Deferred; blockers reuse the checkpoints table but review-gate checkpoints are not enforced.)*
+- [x] Orchestrator agent re-evaluation loop: continue / re-decompose / rework / amend at phase completion (ADR 0005). *(Built: `reevaluate()` at RunFinished — model verdict with deterministic baseline fallback; Rework→defect+rework order, Amend→plan-amended; auto-runs on failed runs.)*
 - [ ] PR-gated landing enforcement + adversarial cross-model review gate (ADR 0006).
 - [ ] Mandatory tests + test review gate: code and test review by dissimilar models (orchestrator may review in small setups); test gaps generate tracked Defects (ADR 0017).
-- [ ] Dispatch log with policy provenance ("why this agent?").
+- [x] Dispatch log with policy provenance ("why this agent?"). *(Built: every dispatch/verdict/approval audited to `audit_log` with policy and rationale.)*
 
 **Exit criteria:** the v1 success scenario from PLAN.md §7, minus remote nodes: approve a plan → pipeline decomposes it → N work orders routed by strength → parallel local runs on the board → PRs reviewed by dissimilar models → items closed out with evidence; a discovered bug becomes a rework work order via re-evaluation without manual triage; and a blocked run shows its blocker (and clarification question) on the bird's-eye view until resolved.
+
+**Phase 2 status (in progress, 2026-12-23):** control-plane build-out steps 1–6 shipped (store migration 0002, core state machines/policy/evidence gates, dispatch wiring, orchestrator agent with re-evaluation, control-plane backend + UI, review/closeout gates). Done: board, orchestrator chat, bird's-eye view, capability profiles, plan artifacts + approval gate, scheduler/dispatch policies, re-evaluation loop (auto on failed runs), evidence-gated closeout, audited dispatch log. Remaining toward exit criteria: auto-execution of dispatched work orders as runs, PR/landing gates + dissimilar-model review, triggers, clarification Q&A flow, delivery observability, and resource-wait gating.
 
 ## Phase 3 — The fleet (distributed agents)
 
