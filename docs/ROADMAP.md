@@ -56,14 +56,14 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 ## Phase 3 — The fleet (distributed agents)
 
-- [ ] Wire protocol v1 (hello/capabilities/assignment/run-events/control/heartbeat/lease) over WebSocket + JSON-RPC 2.0 (ADR 0020), TLS + identity challenge-response (ADR 0016/0020). *(Partial 2026-12-23: `crosstrees-protocol` wire types shipped — JSON-RPC 2.0 envelope with request/notification/response discrimination and app error codes, every fleet payload (hello/capabilities, assignment + lease, heartbeat, run control, run-event stream mirroring the local AgentEvent shape), method names, and version negotiation. Remaining: WebSocket transport in `crosstrees-fleet` and TLS + challenge-response.)*
-- [ ] `crosstrees-node` headless mode: run a Crosstrees instance as a peer executor.
+- [ ] Wire protocol v1 (hello/capabilities/assignment/run-events/control/heartbeat/lease) over WebSocket + JSON-RPC 2.0 (ADR 0020), TLS + identity challenge-response (ADR 0016/0020). *(Partial 2026-12-23: `crosstrees-protocol` wire types, the `crosstrees-fleet` WebSocket session transport, and Ed25519 challenge-response handshake all shipped. Remaining: TLS (`wss://`) for WAN links — LAN pairing currently rides plaintext WebSocket with the signed challenge as the trust anchor.)*
+- [x] `crosstrees-node` headless mode: run a Crosstrees instance as a peer executor. *(Shipped 2026-12-23: `PeerNode` serves an authenticated fleet session — assign/pause/resume/kill, per-run worktree + lease renewal with lapse-cancellation, gapless seq-numbered `run.event` streaming, heartbeats, reconnect-with-backoff — plus the `crosstrees-node` CLI with a persisted identity file.)*
 - [ ] Pairing UX: LAN mDNS discovery + code pairing; manual WAN pairing with token.
 - [ ] Fleet view: nodes, load, capabilities, locality.
 - [ ] Cross-node dispatch: work orders assigned to peer nodes; lease-based reclaim on node loss.
 - [ ] External CLI agent adapter (Claude Code or Codex first) with honest telemetry-fidelity labeling.
 
-**Phase 3 status (in progress, 2026-12-23):** step 1 shipped — protocol wire types (leaf crate, serde-only, 12 tests): JSON-RPC 2.0 envelope, all payloads, additive version negotiation (`PROTOCOL_VERSION = 1`). Next: WebSocket transport, TLS + identity challenge-response, then `crosstrees-node` headless mode.
+**Phase 3 status (in progress, 2026-12-23):** steps 1–4b shipped — protocol wire types (12 tests), WebSocket session transport over real sockets (6 tests), Ed25519 identity + challenge-response handshake with a self-describing allowlist (ADR 0016; 5 tests), fleet persistence (nodes allowlist + lease lifecycle, 6 tests), and the `crosstrees-node` headless runtime + CLI (5 tests, incl. end-to-end assignment over real WebSockets and lease-lapse cancellation). Convention worth knowing: a lease is 1:1 with its assignment — `lease_id == assignment_id`. Next: controller-side fleet runtime in the shell (accept peers, dispatch assignments, lease reclaim + re-dispatch, `run.event` observability), then fleet view and pairing UX.
 
 **Exit criteria:** two Crosstrees instances on a LAN; a plan dispatches half its work orders to the peer; killing the peer mid-run triggers reclaim and re-dispatch.
 
