@@ -232,6 +232,31 @@ async fn resolve_blocker(manager: State<'_, RunManager>, id: i64) -> Result<(), 
     manager.resolve_blocker(id).await
 }
 
+/// The defect triage view (ADR 0017): non-terminal defects of the active project.
+#[tauri::command]
+async fn defects(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::control_plane::Defect>, String> {
+    manager.defects().await
+}
+
+/// The operator triages a defect: "triage" (assess as real) or
+/// "wont_fix" (accept unfixed). State-machine validated, audited.
+#[tauri::command]
+async fn triage_defect(
+    manager: State<'_, RunManager>,
+    id: i64,
+    verdict: String,
+) -> Result<(), String> {
+    manager.triage_defect(id, &verdict).await
+}
+
+/// The operator resolves a scheduled defect once its rework order is verified.
+#[tauri::command]
+async fn resolve_defect(manager: State<'_, RunManager>, id: i64) -> Result<(), String> {
+    manager.resolve_defect(id).await
+}
+
 /// Operator override of the resource-wait hard gate (ADR 0010).
 #[tauri::command]
 async fn override_resource_gate(
@@ -398,6 +423,9 @@ pub fn run() {
             board,
             blockers,
             resolve_blocker,
+            defects,
+            triage_defect,
+            resolve_defect,
             override_resource_gate,
             answer_clarification,
             review_gate_decision,

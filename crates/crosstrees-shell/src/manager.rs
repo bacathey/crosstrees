@@ -18,7 +18,7 @@ use crosstrees_harness::{
     ProviderBudget, ProviderKind, RunBudget,
 };
 use crosstrees_store::control_plane::{
-    BlockerRow, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
+    BlockerRow, Defect, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
 };
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
@@ -657,6 +657,102 @@ impl RunManager {
                     "blocker_id": blocker_id,
                     "work_order_id": b.work_order_id,
                     "answer": answer,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// The defect triage view (ADR 0017): every non-terminal defect of the
+    /// active project. Review/test-review findings and escaped bugs are left
+    /// open *for operator triage* — this is that surface.
+    pub async fn defects(&self) -> Result<Vec<Defect>, String> {
+        match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => self.store.list_defects(p.id, true).await.map_err(fmt),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Look up a defect and validate the operator's intended transition
+    /// against the defect state machine before anything is persisted.
+    async fn defect_with_transition(
+        &self,
+        id: i64,
+        target: states::DefectStatus,
+    ) -> Result<Defect, String> {
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        let all = self
+            .store
+            .list_defects(project.id, false)
+            .await
+            .map_err(fmt)?;
+        let d = all
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| format!("no defect {id}"))?;
+        let from = states::DefectStatus::parse(&d.status)
+            .ok_or_else(|| format!("defect {id} has unparseable status {}", d.status))?;
+        states::transition_defect(from, target)
+            .map_err(|e| format!("defect {id}: {} → {} refused ({})", e.from, e.to, e.reason))?;
+        Ok(d)
+    }
+
+    /// The operator triages a defect: assess it as real (`triage`) or accept
+    /// it unfixed (`wont_fix`). The state machine validates the edge and the
+    /// decision is audited. Scheduling rework happens through the
+    /// orchestrator (chain of command, ADR 0007); resolution happens here
+    /// once the rework order is verified.
+    pub async fn triage_defect(&self, id: i64, verdict: &str) -> Result<(), String> {
+        let target = match verdict {
+            "triage" => states::DefectStatus::Triaged,
+            "wont_fix" => states::DefectStatus::WontFix,
+            other => return Err(format!("unknown defect verdict {other}")),
+        };
+        let d = self.defect_with_transition(id, target).await?;
+        self.store
+            .set_defect_status(id, target.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "defect_triaged",
+                &serde_json::json!({
+                    "defect_id": id,
+                    "verdict": target.as_str(),
+                    "title": d.title,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// The operator resolves a defect once its rework order is verified — the
+    /// state machine only admits `scheduled → resolved`, so an unscheduled
+    /// defect cannot be quietly closed.
+    pub async fn resolve_defect(&self, id: i64) -> Result<(), String> {
+        let d = self
+            .defect_with_transition(id, states::DefectStatus::Resolved)
+            .await?;
+        self.store
+            .set_defect_status(id, states::DefectStatus::Resolved.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "defect_resolved",
+                &serde_json::json!({
+                    "defect_id": id,
+                    "work_order_id": d.work_order_id,
+                    "title": d.title,
                 }),
             )
             .await
@@ -3136,6 +3232,67 @@ mod tests {
             .await
             .unwrap();
         assert!(store.list_evidence(task.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn defect_triage_surface_validates_and_audits() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        store
+            .report_defect(project.id, None, "flaky parser", "detail", "unknown")
+            .await
+            .unwrap();
+        store
+            .report_defect(project.id, None, "cosmetic issue", "detail", "low")
+            .await
+            .unwrap();
+
+        // The triage view lists exactly the open defects.
+        let open = manager.defects().await.unwrap();
+        assert_eq!(open.len(), 2);
+
+        // Triage: open → triaged; wont_fix is a legal edge from either.
+        manager.triage_defect(open[0].id, "triage").await.unwrap();
+        manager.triage_defect(open[1].id, "wont_fix").await.unwrap();
+        assert_eq!(manager.defects().await.unwrap().len(), 1);
+
+        // Resolving an unscheduled defect is refused — the state machine
+        // only admits scheduled → resolved, so nothing is quietly closed.
+        let err = manager.resolve_defect(open[0].id).await.unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+
+        // Unknown verdicts are refused outright.
+        let err = manager
+            .triage_defect(open[0].id, "vibes")
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown defect verdict"), "{err}");
+
+        // Scheduling links a rework order (the orchestrator's path); then
+        // resolution is admissible and the triage view empties.
+        let rework = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "Rework: flaky parser",
+                "",
+                &[],
+                &[],
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
+        store.schedule_defect(open[0].id, rework.id).await.unwrap();
+        manager.resolve_defect(open[0].id).await.unwrap();
+        assert!(manager.defects().await.unwrap().is_empty());
+
+        let audit = store.list_audit(20).await.unwrap();
+        assert_eq!(
+            audit.iter().filter(|e| e.kind == "defect_triaged").count(),
+            2
+        );
+        assert!(audit.iter().any(|e| e.kind == "defect_resolved"));
     }
 
     #[tokio::test]

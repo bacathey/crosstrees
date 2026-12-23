@@ -18,6 +18,7 @@ import App from "./App";
 import ControlPlane from "./ControlPlane";
 import type {
   BlockerRow,
+  DefectRow,
   DeliverySummary,
   PlanRow,
   WorkOrderDetail,
@@ -109,6 +110,9 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     delivery_summary: async () => DELIVERY_OK,
     burn_down: async () => BURN_DOWN_EMPTY,
     milestones: async () => [],
+    defects: async () => [],
+    triage_defect: async () => null,
+    resolve_defect: async () => null,
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -152,6 +156,55 @@ describe("ControlPlane", () => {
       .getByTestId("board")
       .querySelector('[data-column="In flight"]');
     expect(inFlight?.textContent).toContain("spike");
+  });
+
+  it("triages open defects inline (ADR 0017)", async () => {
+    const defects: DefectRow[] = [
+      {
+        id: 21,
+        project_id: 1,
+        title: "test gaps on #4: no tests for the error path",
+        detail: "1. error path untested",
+        severity: "unknown",
+        status: "open",
+        source_run_id: null,
+        work_order_id: null,
+      },
+      {
+        id: 22,
+        project_id: 1,
+        title: "review findings on #2",
+        detail: "1. unhandled panic",
+        severity: "high",
+        status: "scheduled",
+        source_run_id: null,
+        work_order_id: 9,
+      },
+    ];
+    let triaged: string[] = [];
+    defaultRoute({
+      defects: async () => defects,
+      triage_defect: async (args: any) => {
+        triaged.push(`${args.id}:${args.verdict}`);
+        defects[0] = { ...defects[0], status: "triaged" };
+      },
+      resolve_defect: async (args: any) => {
+        defects[1] = { ...defects[1], status: "resolved" };
+        expect(args.id).toBe(22);
+      },
+    });
+    render(<ControlPlane />);
+    const list = await screen.findByTestId("defects");
+    expect(list.textContent).toContain("test gaps on #4");
+    expect(list.textContent).toContain("rework order #9");
+
+    // Triage a fresh defect: the row re-renders with the Won't-fix path.
+    fireEvent.click(within(screen.getByTestId("defect-21")).getByText("Triage"));
+    await waitFor(() => expect(triaged).toEqual(["21:triage"]));
+
+    // A scheduled defect resolves once its rework order is verified.
+    fireEvent.click(within(screen.getByTestId("defect-22")).getByText("Resolve"));
+    await waitFor(() => expect(defects[1].status).toBe("resolved"));
   });
 
   it("charts the burn-down when the derived series exists (ADR 0012)", async () => {

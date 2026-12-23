@@ -184,6 +184,33 @@ export function resolveBlocker(id: number): Promise<void> {
   return invoke<void>("resolve_blocker", { id });
 }
 
+/** A non-terminal defect awaiting operator triage (ADR 0017). */
+export interface DefectRow {
+  id: number;
+  project_id: number;
+  title: string;
+  detail: string;
+  severity: string;
+  status: string;
+  source_run_id: number | null;
+  work_order_id: number | null;
+}
+
+/** The defect triage view: non-terminal defects of the active project. */
+export function fetchDefects(): Promise<DefectRow[]> {
+  return invoke<DefectRow[]>("defects");
+}
+
+/** Triage a defect: "triage" (assess as real) or "wont_fix" (accept unfixed). */
+export function triageDefect(id: number, verdict: string): Promise<void> {
+  return invoke<void>("triage_defect", { id, verdict });
+}
+
+/** Resolve a scheduled defect once its rework order is verified. */
+export function resolveDefect(id: number): Promise<void> {
+  return invoke<void>("resolve_defect", { id });
+}
+
 /** Operator override of the resource-wait hard gate (ADR 0010). */
 export function overrideResourceGate(workOrderId: number): Promise<void> {
   return invoke<void>("override_resource_gate", { workOrderId });

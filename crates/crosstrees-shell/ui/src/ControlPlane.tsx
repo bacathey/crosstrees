@@ -8,6 +8,7 @@ import {
   fetchBlockers,
   fetchBoard,
   fetchBurnDown,
+  fetchDefects,
   fetchDelivery,
   fetchMilestones,
   fetchOrchestratorSettings,
@@ -17,11 +18,14 @@ import {
   answerClarification,
   overrideResourceGate,
   resolveBlocker,
+  resolveDefect,
   reviewGateDecision,
   reviewWorkOrder,
   saveOrchestratorSettings,
   sendDirective,
+  triageDefect,
   type BlockerRow,
+  type DefectRow,
   type BurnDown,
   type DeliverySummary,
   type MilestoneProgress,
@@ -44,6 +48,7 @@ const COLUMNS: { label: string; statuses: string[] }[] = [
 export default function ControlPlane() {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [blockers, setBlockers] = useState<BlockerRow[]>([]);
+  const [defects, setDefects] = useState<DefectRow[]>([]);
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
   const [burnDown, setBurnDown] = useState<BurnDown | null>(null);
@@ -71,7 +76,7 @@ export default function ControlPlane() {
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [board, blockerRows, planRows, deliverySummary, burn, milestoneRows] =
+      const [board, blockerRows, planRows, deliverySummary, burn, milestoneRows, defectRows] =
         await Promise.all([
           fetchBoard(),
           fetchBlockers(),
@@ -79,9 +84,11 @@ export default function ControlPlane() {
           fetchDelivery(),
           fetchBurnDown(),
           fetchMilestones(),
+          fetchDefects(),
         ]);
       setOrders(board ?? []);
       setBlockers(blockerRows ?? []);
+      setDefects(defectRows ?? []);
       setPlans(planRows ?? []);
       setDelivery(deliverySummary ?? null);
       setBurnDown(burn ?? null);
@@ -122,6 +129,22 @@ export default function ControlPlane() {
   const onResolve = async (id: number) => {
     await resolveBlocker(id);
     await refresh();
+  };
+
+  // Defect triage (ADR 0017): assess as real, accept unfixed, or resolve a
+  // scheduled defect once its rework order is verified.
+  const onDefectTriage = async (id: number, verdict: string) => {
+    setError(null);
+    try {
+      if (verdict === "resolve") {
+        await resolveDefect(id);
+      } else {
+        await triageDefect(id, verdict);
+      }
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   // The operator answers a clarification question: resolves the blocker and
@@ -443,6 +466,35 @@ export default function ControlPlane() {
                 </>
               )}{" "}
               <button onClick={() => void onResolve(b.id)}>Resolve</button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3>Defects</h3>
+      {defects.length === 0 ? (
+        <p>No open defects.</p>
+      ) : (
+        <ul data-testid="defects">
+          {defects.map((d) => (
+            <li key={d.id} data-testid={`defect-${d.id}`}>
+              <strong>#{d.id} {d.title}</strong>{" "}
+              <span className="badge">{d.severity}</span>{" "}
+              <span className="badge">{d.status}</span>{" "}
+              {d.work_order_id !== null && <span>rework order #{d.work_order_id} </span>}
+              {(d.status === "open" || d.status === "triaged") && (
+                <>
+                  {d.status === "open" && (
+                    <button onClick={() => void onDefectTriage(d.id, "triage")}>Triage</button>
+                  )}{" "}
+                  <button onClick={() => void onDefectTriage(d.id, "wont_fix")}>
+                    Won't fix
+                  </button>
+                </>
+              )}{" "}
+              {d.status === "scheduled" && (
+                <button onClick={() => void onDefectTriage(d.id, "resolve")}>Resolve</button>
+              )}
             </li>
           ))}
         </ul>
