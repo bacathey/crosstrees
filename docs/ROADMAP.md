@@ -27,7 +27,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 **Exit criteria:** define a task in the UI; a Crosstrees-native agent executes it in a worktree; user watches, pauses, kills, and sees the diff.
 
-**Phase 1 status: implemented 2026-12-22, awaiting operator sign-off.** All exit-criteria machinery is in place and covered by tests (unit + wiremock-backed E2E of the run lifecycle: start → tools → finish/cancel, with events persisted and status stamped). Remaining for formal close: one live end-to-end pass against a real provider endpoint (no local engine or API key was available on the build host; stub-provider E2E stands in until then).
+**Phase 1 status: CLOSED 2026-12-22.** All exit-criteria machinery is in place and covered by tests (unit + wiremock-backed E2E of the run lifecycle: start → tools → finish/cancel, with events persisted and status stamped), and the operator completed a **live end-to-end pass**: run 18 against a local Ollama engine (`qwen2.5-coder:7b`) — task defined in the UI, agent executed in a worktree, operator watched the streamed transcript, and the run finished with persisted usage and a stamped terminal status (operator confirmation same day). The Anthropic adapter's live auth path was proven on the same evening (structured API responses through the native adapter). Observed and noted, not blocking: a small local model may emit tool calls as JSON *text* instead of native tool-calling; the harness handles it correctly (the turn ends as a final answer), but a tool-capable model exercises the full loop.
 
 ## Phase 2 — Projects, plans, orchestration (the control plane)
 
