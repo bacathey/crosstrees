@@ -43,6 +43,5 @@ tokio = { version = "1", features = [
     "io-util",
 ] }
 tokio-util = "0.7"
-uuid = { version = "1", features = ["v4", "serde"] }
 wiremock = "0.6"
 tempfile = "3"

@@ -9,12 +9,16 @@ pub mod budgets;
 pub mod error;
 pub mod openai;
 pub mod provider;
+pub mod supervise;
 pub mod types;
 
 pub use budgets::{ProviderBudget, RunBudget};
 pub use error::HarnessError;
 pub use openai::{OpenAiConfig, OpenAiProvider};
 pub use provider::ModelProvider;
+pub use supervise::{
+    HealthCheck, ManagedHandle, ProcessSpec, ProcessState, SupervisionEvent, Supervisor,
+};
 pub use types::{
     CompletionRequest, Health, Message, ModelInfo, ProviderId, StreamEvent, ToolCall, ToolSpec,
     Usage,

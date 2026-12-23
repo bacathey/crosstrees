@@ -68,7 +68,7 @@ fn sandboxed_path(workspace: &Path, raw: &str) -> Result<PathBuf, ToolError> {
         .canonicalize()
         .map_err(|e| ToolError::Invalid(format!("workspace unavailable: {e}")))?;
     let canonical = if clean.exists() {
-        clean.canonicalize().map_err(|e| ToolError::Io(e))?
+        clean.canonicalize().map_err(ToolError::Io)?
     } else {
         // For paths that don't exist yet, canonicalize the deepest existing
         // ancestor and re-attach the not-yet-created suffix.
@@ -84,7 +84,7 @@ fn sandboxed_path(workspace: &Path, raw: &str) -> Result<PathBuf, ToolError> {
                 .parent()
                 .ok_or_else(|| ToolError::Invalid(format!("path escapes workspace: {raw}")))?;
         }
-        let mut canonical = probe.canonicalize().map_err(|e| ToolError::Io(e))?;
+        let mut canonical = probe.canonicalize().map_err(ToolError::Io)?;
         for comp in missing.into_iter().rev() {
             canonical.push(comp);
         }
@@ -127,7 +127,7 @@ async fn run_captured(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd.spawn()?;
+    let child = cmd.spawn()?;
     let waited = child.wait_with_output();
     let cancel = control.cancel_token();
     let output = tokio::select! {

@@ -117,7 +117,7 @@ mod tests {
         };
         c.cancel();
         assert!(c.is_cancelled());
-        tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
             .await
             .expect("cancel unblocks the waiter");
     }

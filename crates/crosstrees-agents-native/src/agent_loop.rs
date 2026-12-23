@@ -287,8 +287,7 @@ async fn drive_turn(
 
     let tool_calls = calls
         .into_iter()
-        .enumerate()
-        .map(|(pos, (index, (id, name, args)))| {
+        .map(|(index, (id, name, args))| {
             let arguments: serde_json::Value = if args.trim().is_empty() {
                 serde_json::Value::Object(Default::default())
             } else {
