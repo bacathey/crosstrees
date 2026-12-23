@@ -273,6 +273,12 @@ async fn delivery_summary(
     manager.delivery_summary().await
 }
 
+/// The burn-down chart (ADR 0012): remaining estimated hours over time.
+#[tauri::command]
+async fn burn_down(manager: State<'_, RunManager>) -> Result<manager::BurnDown, String> {
+    manager.burn_down().await
+}
+
 /// Record or revise a work order's effort estimate (ADR 0012).
 #[tauri::command]
 async fn estimate_work_order(
@@ -388,6 +394,7 @@ pub fn run() {
             answer_clarification,
             review_gate_decision,
             delivery_summary,
+            burn_down,
             estimate_work_order,
             get_trigger_settings,
             set_trigger_settings,

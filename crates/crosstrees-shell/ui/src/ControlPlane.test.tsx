@@ -69,6 +69,14 @@ const PLANS: PlanRow[] = [
   { id: 5, project_id: 1, title: "Parser pipeline", status: "in_review" },
 ];
 
+const BURN_DOWN_EMPTY = {
+  points: [],
+  total_hours: 0,
+  remaining_hours: 0,
+  done_hours: 0,
+  unestimated_open: 0,
+};
+
 const DELIVERY_OK: DeliverySummary = {
   open_orders: 0,
   done_orders: 0,
@@ -99,6 +107,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     blockers: async () => BLOCKERS,
     plans: async () => PLANS,
     delivery_summary: async () => DELIVERY_OK,
+    burn_down: async () => BURN_DOWN_EMPTY,
     get_orchestrator_settings: async () => null,
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
@@ -124,6 +133,26 @@ describe("ControlPlane", () => {
     defaultRoute();
   });
   afterEach(cleanup);
+
+  it("charts the burn-down when the derived series exists (ADR 0012)", async () => {
+    defaultRoute({
+      burn_down: async () => ({
+        points: [
+          { at: "2026-01-01 00:00:00", remaining_hours: 5 },
+          { at: "2026-01-02 00:00:00", remaining_hours: 3 },
+        ],
+        total_hours: 5,
+        remaining_hours: 3,
+        done_hours: 2,
+        unestimated_open: 1,
+      }),
+    });
+    render(<ControlPlane />);
+    const chart = await screen.findByTestId("burn-down");
+    expect(chart.querySelector("svg")).not.toBeNull();
+    expect(chart.textContent).toContain("5.0h → 3.0h");
+    expect(chart.textContent).toContain("1 unestimated open order(s) not charted");
+  });
 
   it("renders the kanban board grouped by lifecycle", async () => {
     render(<ControlPlane />);

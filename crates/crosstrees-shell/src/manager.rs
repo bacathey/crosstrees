@@ -17,7 +17,9 @@ use crosstrees_harness::{
     AnthropicConfig, AnthropicProvider, Health, ModelProvider, OpenAiConfig, OpenAiProvider,
     ProviderBudget, ProviderKind, RunBudget,
 };
-use crosstrees_store::control_plane::{BlockerRow, Plan, WorkOrderDetail, WorkerProfileRow};
+use crosstrees_store::control_plane::{
+    BlockerRow, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
+};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -792,6 +794,86 @@ impl RunManager {
             workers: workers.into_values().collect(),
             risk: risk.to_string(),
             risk_signals: signals,
+        })
+    }
+
+    /// The burn-down chart (ADR 0012): remaining estimated hours over time,
+    /// derived entirely from persisted state — order creation stamps, the
+    /// status history, and standing estimates. Unestimated open orders are
+    /// excluded from the curve but counted honestly. An honest limit: the
+    /// standing estimate is assumed to have applied since creation; estimate
+    /// revisions are audited but not replayed onto the curve.
+    pub async fn burn_down(&self) -> Result<BurnDown, String> {
+        let project = self.store.active_project().await.map_err(fmt)?;
+        let Some(project) = project else {
+            return Ok(BurnDown {
+                points: Vec::new(),
+                total_hours: 0.0,
+                remaining_hours: 0.0,
+                done_hours: 0.0,
+                unestimated_open: 0,
+            });
+        };
+        let timings = self
+            .store
+            .work_order_timings(project.id)
+            .await
+            .map_err(fmt)?;
+        let done_times = self.store.done_times().await.map_err(fmt)?;
+
+        // Chart scope: everything not cancelled — cancelled work never
+        // counted toward the burn.
+        let scoped: Vec<OrderTiming> = timings
+            .iter()
+            .filter(|t| t.status != "cancelled")
+            .cloned()
+            .collect();
+
+        // When an order left the chart: status history where recorded; the
+        // last-update stamp as a fallback for orders done before migration
+        // 0006 existed.
+        let done_at = |t: &OrderTiming| -> Option<String> {
+            done_times
+                .get(&t.id)
+                .cloned()
+                .or_else(|| (t.status == "done").then(|| t.updated_at.clone()))
+        };
+
+        let mut events: Vec<String> = scoped.iter().map(|t| t.created_at.clone()).collect();
+        events.extend(scoped.iter().filter_map(done_at));
+        events.sort();
+        events.dedup();
+
+        let mut points = Vec::new();
+        for at in &events {
+            let remaining: f64 = scoped
+                .iter()
+                .filter(|t| {
+                    t.created_at.as_str() <= at.as_str()
+                        && !done_at(t)
+                            .map(|d| d.as_str() <= at.as_str())
+                            .unwrap_or(false)
+                })
+                .filter_map(|t| t.estimated_hours)
+                .sum();
+            points.push(BurnDownPoint {
+                at: at.clone(),
+                remaining_hours: remaining,
+            });
+        }
+
+        let total_hours: f64 = scoped.iter().filter_map(|t| t.estimated_hours).sum();
+        let remaining_hours = points.last().map(|p| p.remaining_hours).unwrap_or(0.0);
+        let unestimated_open = scoped
+            .iter()
+            .filter(|t| t.status != "done" && t.estimated_hours.is_none())
+            .count();
+        Ok(BurnDown {
+            points,
+            total_hours,
+            remaining_hours,
+            done_hours: (total_hours - remaining_hours).max(0.0),
+            unestimated_open,
         })
     }
 
@@ -1610,6 +1692,31 @@ pub struct DeliverySummary {
     pub risk_signals: Vec<String>,
 }
 
+/// One point on the burn-down: remaining estimated hours at a moment.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BurnDownPoint {
+    /// UTC stamp (SQLite `datetime('now')` format).
+    pub at: String,
+    /// Remaining estimated working-hours of not-yet-done orders at that moment.
+    pub remaining_hours: f64,
+}
+
+/// The burn-down reckoning (ADR 0012): remaining estimated work charted
+/// against time, derived from persisted state — never hand-entered.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BurnDown {
+    /// Step series over time, oldest first.
+    pub points: Vec<BurnDownPoint>,
+    /// Total estimated hours of all orders in the chart's scope.
+    pub total_hours: f64,
+    /// Remaining estimated hours at the latest point.
+    pub remaining_hours: f64,
+    /// Estimated hours burned down so far.
+    pub done_hours: f64,
+    /// Open orders that were never estimated — excluded from the curve.
+    pub unestimated_open: usize,
+}
+
 /// Settings key holding the operator's dispatch policy.
 pub const DISPATCH_POLICY_KEY: &str = "dispatch_policy";
 
@@ -2272,6 +2379,76 @@ mod tests {
 
         manager.resolve_blocker(blockers[0].id).await.unwrap();
         assert!(manager.blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn burn_down_derives_remaining_hours_over_time() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let a = store
+            .create_work_order_detail(project.id, None, "a", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let b = store
+            .create_work_order_detail(project.id, None, "b", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let c = store
+            .create_work_order_detail(project.id, None, "c", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        // a: 2h est, done on day 2; b: 3h est, open; c: unestimated, day 3.
+        store.set_estimate(a.id, 2.0, "medium").await.unwrap();
+        store.set_estimate(b.id, 3.0, "low").await.unwrap();
+        for s in [
+            "planned",
+            "approved",
+            "dispatched",
+            "running",
+            "review",
+            "done",
+        ] {
+            store.set_work_order_status(a.id, s).await.unwrap();
+        }
+        // Backdate the stamps so the series has real spread (SQLite writes
+        // everything as "now" in a fast test).
+        sqlx::query("UPDATE work_orders SET created_at = '2026-01-01 00:00:00' WHERE id IN (?, ?)")
+            .bind(a.id)
+            .bind(b.id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE work_orders SET created_at = '2026-01-03 00:00:00' WHERE id = ?")
+            .bind(c.id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE status_history SET at = '2026-01-02 00:00:00' \
+             WHERE work_order_id = ? AND status = 'done'",
+        )
+        .bind(a.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+
+        let bd = manager.burn_down().await.unwrap();
+        let ats: Vec<&str> = bd.points.iter().map(|p| p.at.as_str()).collect();
+        assert_eq!(
+            ats,
+            vec![
+                "2026-01-01 00:00:00",
+                "2026-01-02 00:00:00",
+                "2026-01-03 00:00:00"
+            ]
+        );
+        assert_eq!(bd.points[0].remaining_hours, 5.0); // a + b still open
+        assert_eq!(bd.points[1].remaining_hours, 3.0); // a burned down
+        assert_eq!(bd.points[2].remaining_hours, 3.0); // c is unestimated
+        assert_eq!(bd.total_hours, 5.0);
+        assert_eq!(bd.remaining_hours, 3.0);
+        assert_eq!(bd.done_hours, 2.0);
+        assert_eq!(bd.unestimated_open, 1);
     }
 
     #[tokio::test]

@@ -70,6 +70,21 @@ pub struct WorkOrderDetail {
     pub estimate_confidence: Option<String>,
 }
 
+/// Per-order timing facts for the burn-down (ADR 0012).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderTiming {
+    /// Work-order id.
+    pub id: i64,
+    /// Current lifecycle status.
+    pub status: String,
+    /// Standing effort estimate in working-hours; NULL = never estimated.
+    pub estimated_hours: Option<f64>,
+    /// Creation stamp (UTC, SQLite `datetime('now')` format).
+    pub created_at: String,
+    /// Last-update stamp (UTC, SQLite `datetime('now')` format).
+    pub updated_at: String,
+}
+
 /// A worker capability profile row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerProfileRow {
@@ -409,14 +424,61 @@ impl Store {
     }
 
     /// Persist a work-order status. **Caller validates** via
-    /// `crosstrees-core::states::transition` first.
+    /// `crosstrees-core::states::transition` first. Every write is recorded in
+    /// `status_history` (ADR 0012 burn-down fuel).
     pub async fn set_work_order_status(&self, id: i64, status: &str) -> Result<(), StoreError> {
         sqlx::query("UPDATE work_orders SET status = ?, updated_at = datetime('now') WHERE id = ?")
             .bind(status)
             .bind(id)
             .execute(&self.pool)
             .await?;
+        sqlx::query("INSERT INTO status_history (work_order_id, status) VALUES (?, ?)")
+            .bind(id)
+            .bind(status)
+            .execute(&self.pool)
+            .await?;
         Ok(())
+    }
+
+    /// Per-order timing facts for the burn-down (ADR 0012): status, standing
+    /// estimate, and creation/last-update stamps for one project's orders.
+    pub async fn work_order_timings(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<OrderTiming>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, status, estimated_hours, created_at, updated_at \
+             FROM work_orders WHERE project_id = ? ORDER BY id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| OrderTiming {
+                id: r.get("id"),
+                status: r.get("status"),
+                estimated_hours: r.get("estimated_hours"),
+                created_at: r.get("created_at"),
+                updated_at: r.get("updated_at"),
+            })
+            .collect())
+    }
+
+    /// The first time each work order reached `done`, from the status history
+    /// (migration 0006). Orders done before the history existed are absent;
+    /// callers fall back to `updated_at` for those.
+    pub async fn done_times(&self) -> Result<std::collections::HashMap<i64, String>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT work_order_id, MIN(at) AS at FROM status_history \
+             WHERE status = 'done' GROUP BY work_order_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("work_order_id"), r.get("at")))
+            .collect())
     }
 
     /// Persist the standing effort estimate (ADR 0012). **Caller validates**
@@ -1133,6 +1195,46 @@ mod tests {
             (1.9..=2.1).contains(&hours),
             "expected ~2h of run telemetry, got {hours}"
         );
+    }
+
+    #[tokio::test]
+    async fn status_history_fuels_the_burn_down() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let a = store
+            .create_work_order_detail(pid, None, "a", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let b = store
+            .create_work_order_detail(pid, None, "b", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Timings: every order carries creation/last-update stamps; estimates
+        // ride along for the burn-down chart.
+        store.set_estimate(a.id, 2.0, "medium").await.unwrap();
+        let timings = store.work_order_timings(pid).await.unwrap();
+        assert_eq!(timings.len(), 2);
+        let ta = timings.iter().find(|t| t.id == a.id).unwrap();
+        assert_eq!(ta.estimated_hours, Some(2.0));
+        assert!(!ta.created_at.is_empty() && !ta.updated_at.is_empty());
+
+        // Every status write is recorded; done_times sees the first `done`.
+        for s in [
+            "planned",
+            "approved",
+            "dispatched",
+            "running",
+            "review",
+            "done",
+        ] {
+            store.set_work_order_status(a.id, s).await.unwrap();
+        }
+        store.set_work_order_status(b.id, "planned").await.unwrap();
+        let done = store.done_times().await.unwrap();
+        assert_eq!(done.len(), 1, "only the done order appears");
+        assert!(done.contains_key(&a.id));
+        assert!(!done.contains_key(&b.id));
     }
 
     #[tokio::test]

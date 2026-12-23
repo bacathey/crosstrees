@@ -193,6 +193,25 @@ export function fetchDelivery(): Promise<DeliverySummary> {
   return invoke<DeliverySummary>("delivery_summary");
 }
 
+/** One point on the burn-down: remaining estimated hours at a moment. */
+export interface BurnDownPoint {
+  at: string;
+  remaining_hours: number;
+}
+
+/** The burn-down chart (ADR 0012): remaining estimated work over time. */
+export interface BurnDown {
+  points: BurnDownPoint[];
+  total_hours: number;
+  remaining_hours: number;
+  done_hours: number;
+  unestimated_open: number;
+}
+
+export function fetchBurnDown(): Promise<BurnDown> {
+  return invoke<BurnDown>("burn_down");
+}
+
 /** The operator's trigger settings (timer + git-ref watch). */
 export interface TriggerSettings {
   /** Timer interval in seconds; 0 = disabled. */
