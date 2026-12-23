@@ -234,6 +234,11 @@ export default function ControlPlane() {
                 <article key={o.id} className="card">
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
+                  {o.estimated_hours !== null && (
+                    <span className="card-estimate">
+                      ~{o.estimated_hours}h est · {o.estimate_confidence}
+                    </span>
+                  )}
                   {o.status === "dispatched" && (
                     <button onClick={() => void onRunOrder(o.id)}>Run</button>
                   )}
@@ -307,6 +312,11 @@ export default function ControlPlane() {
             {delivery.open_orders} open / {delivery.done_orders} done orders{" "}
             · {delivery.open_blockers} open blocker(s) · {delivery.open_defects} open
             defect(s) · runs: {delivery.runs_finished} finished, {delivery.runs_failed} failed
+          </p>
+          <p data-testid="effort-reckoning">
+            outstanding ≈{delivery.estimated_open_hours.toFixed(1)}h estimated ({' '}
+            {delivery.unestimated_open_orders} unestimated) vs ≈{delivery.actual_run_hours.toFixed(1)}h{' '}
+            actual run time
           </p>
           {delivery.risk_signals.length > 0 && (
             <ul data-testid="risk-signals">

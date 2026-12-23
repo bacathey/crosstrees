@@ -219,6 +219,19 @@ async fn delivery_summary(
     manager.delivery_summary().await
 }
 
+/// Record or revise a work order's effort estimate (ADR 0012).
+#[tauri::command]
+async fn estimate_work_order(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+    hours: f64,
+    confidence: String,
+) -> Result<(), String> {
+    manager
+        .estimate_work_order(work_order_id, hours, &confidence)
+        .await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -301,6 +314,7 @@ pub fn run() {
             override_resource_gate,
             answer_clarification,
             delivery_summary,
+            estimate_work_order,
             plans,
             plan_body,
             approve_plan,

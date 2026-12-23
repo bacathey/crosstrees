@@ -64,6 +64,10 @@ pub struct WorkOrderDetail {
     pub depends_on: Vec<i64>,
     /// Resource requirements (ADR 0010), raw JSON.
     pub resource_requirements: String,
+    /// Standing effort estimate in working-hours (ADR 0012); NULL = never estimated.
+    pub estimated_hours: Option<f64>,
+    /// Confidence label of the standing estimate: low/medium/high; NULL when unestimated.
+    pub estimate_confidence: Option<String>,
 }
 
 /// A worker capability profile row.
@@ -369,6 +373,8 @@ impl Store {
             priority,
             depends_on: depends_on.to_vec(),
             resource_requirements: resource_requirements.to_string(),
+            estimated_hours: None,
+            estimate_confidence: None,
         })
     }
 
@@ -376,7 +382,8 @@ impl Store {
     pub async fn work_order_detail(&self, id: i64) -> Result<Option<WorkOrderDetail>, StoreError> {
         let row = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements FROM work_orders WHERE id = ?",
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             FROM work_orders WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -391,7 +398,8 @@ impl Store {
     ) -> Result<Vec<WorkOrderDetail>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements FROM work_orders \
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             FROM work_orders \
              WHERE project_id = ? ORDER BY priority DESC, id",
         )
         .bind(project_id)
@@ -411,6 +419,27 @@ impl Store {
         Ok(())
     }
 
+    /// Persist the standing effort estimate (ADR 0012). **Caller validates**
+    /// via `crosstrees-core::validate_estimate` first, and the revision must
+    /// be audited by the caller (estimates are never quietly rewritten).
+    pub async fn set_estimate(
+        &self,
+        id: i64,
+        hours: f64,
+        confidence: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE work_orders SET estimated_hours = ?, estimate_confidence = ?, \
+             updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(hours)
+        .bind(confidence)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The ready-queue: `approved` work orders whose plan (if any) is
     /// approved-or-executing, whose dependencies are all `done`, and which
     /// have no open clarification question (ADR 0013: work blocks safely
@@ -419,7 +448,8 @@ impl Store {
     pub async fn ready_queue(&self, project_id: i64) -> Result<Vec<WorkOrderDetail>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
-             priority, depends_on, resource_requirements FROM work_orders \
+             priority, depends_on, resource_requirements, estimated_hours, estimate_confidence \
+             FROM work_orders \
              WHERE project_id = ? AND status = 'approved' ORDER BY priority DESC, id",
         )
         .bind(project_id)
@@ -775,6 +805,19 @@ impl Store {
 
     // --------------------------------------------------- delivery analytics
 
+    /// Actual run effort in wall-clock hours (ADR 0012): the sum of
+    /// `finished_at - created_at` over every run with a terminal stamp.
+    /// Derived from run telemetry — the juxtaposition target for estimates.
+    pub async fn actual_run_hours(&self) -> Result<f64, StoreError> {
+        let hours: Option<f64> = sqlx::query_scalar(
+            "SELECT SUM((julianday(finished_at) - julianday(created_at)) * 24.0) \
+             FROM runs WHERE finished_at IS NOT NULL",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(hours.unwrap_or(0.0).max(0.0))
+    }
+
     /// Run counts per status (delivery observability, ADR 0012 — derived
     /// from persisted runs, never hand-entered).
     pub async fn run_status_counts(
@@ -895,6 +938,8 @@ fn work_order_from_row(row: &sqlx::sqlite::SqliteRow) -> WorkOrderDetail {
         priority: row.get("priority"),
         depends_on: json_i64_array(&row.get::<String, _>("depends_on")),
         resource_requirements: row.get("resource_requirements"),
+        estimated_hours: row.get("estimated_hours"),
+        estimate_confidence: row.get("estimate_confidence"),
     }
 }
 #[cfg(test)]
@@ -973,6 +1018,52 @@ mod tests {
         assert_eq!(got.depends_on, vec![7, 9]);
         assert_eq!(got.priority, 3);
         assert!(got.resource_requirements.contains("rust"));
+    }
+
+    #[tokio::test]
+    async fn estimates_and_actual_hours_round_trip() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "estimate me", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        // Never estimated: honest NULLs.
+        let got = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(got.estimated_hours, None);
+        assert_eq!(got.estimate_confidence, None);
+
+        // The standing estimate persists through every projection.
+        store.set_estimate(wo.id, 6.5, "medium").await.unwrap();
+        let got = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(got.estimated_hours, Some(6.5));
+        assert_eq!(got.estimate_confidence.as_deref(), Some("medium"));
+        let listed = store.list_work_orders(pid).await.unwrap();
+        let listed = listed.iter().find(|o| o.id == wo.id).unwrap();
+        assert_eq!(listed.estimated_hours, Some(6.5));
+
+        // Revision: the standing value is replaced (history is the audit log).
+        store.set_estimate(wo.id, 3.0, "high").await.unwrap();
+        let got = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(got.estimated_hours, Some(3.0));
+        assert_eq!(got.estimate_confidence.as_deref(), Some("high"));
+
+        // Actual run effort derives from run telemetry timestamps.
+        assert_eq!(store.actual_run_hours().await.unwrap(), 0.0);
+        let run = store.create_run(wo.id).await.unwrap();
+        sqlx::query(
+            "UPDATE runs SET created_at = datetime('now', '-2 hours'), \
+             finished_at = datetime('now'), status = 'finished' WHERE id = ?",
+        )
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let hours = store.actual_run_hours().await.unwrap();
+        assert!(
+            (1.9..=2.1).contains(&hours),
+            "expected ~2h of run telemetry, got {hours}"
+        );
     }
 
     #[tokio::test]

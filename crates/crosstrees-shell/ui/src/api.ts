@@ -101,6 +101,9 @@ export interface WorkOrderDetail {
   priority: number;
   depends_on: number[];
   resource_requirements: string;
+  /** Standing effort estimate in working-hours (ADR 0012); null = unestimated. */
+  estimated_hours: number | null;
+  estimate_confidence: string | null;
 }
 
 /** A plan row. */
@@ -136,6 +139,9 @@ export interface DeliverySummary {
   open_blockers: number;
   oldest_blocker_hours: number | null;
   open_defects: number;
+  estimated_open_hours: number;
+  unestimated_open_orders: number;
+  actual_run_hours: number;
   runs_finished: number;
   runs_failed: number;
   workers: WorkerDelivery[];

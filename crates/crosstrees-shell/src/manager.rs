@@ -596,10 +596,17 @@ impl RunManager {
             None => Vec::new(),
         };
         let done_orders = orders.iter().filter(|o| o.status == "done").count();
-        let open_orders = orders
+        let open: Vec<_> = orders
             .iter()
             .filter(|o| o.status != "done" && o.status != "cancelled")
-            .count();
+            .collect();
+        let open_orders = open.len();
+        // Effort reckoning (ADR 0012): outstanding estimated hours against the
+        // honest count of orders nobody has ever estimated; actuals come from
+        // run telemetry.
+        let estimated_open_hours: f64 = open.iter().filter_map(|o| o.estimated_hours).sum();
+        let unestimated_open_orders = open.iter().filter(|o| o.estimated_hours.is_none()).count();
+        let actual_run_hours = self.store.actual_run_hours().await.map_err(fmt)?;
 
         let blockers = self.store.list_open_blockers().await.map_err(fmt)?;
         let oldest_blocker_hours = self.store.oldest_blocker_age_hours().await.map_err(fmt)?;
@@ -704,12 +711,52 @@ impl RunManager {
             open_blockers: blockers.len(),
             oldest_blocker_hours,
             open_defects,
+            estimated_open_hours,
+            unestimated_open_orders,
+            actual_run_hours,
             runs_finished,
             runs_failed,
             workers: workers.into_values().collect(),
             risk: risk.to_string(),
             risk_signals: signals,
         })
+    }
+
+    /// Record (or revise) a work order's effort estimate (ADR 0012).
+    /// Validation lives in core; every revision is audited with its previous
+    /// value — an estimate is never quietly rewritten.
+    pub async fn estimate_work_order(
+        &self,
+        work_order_id: i64,
+        hours: f64,
+        confidence: &str,
+    ) -> Result<(), String> {
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        crosstrees_core::validate_estimate(hours, confidence).map_err(|e| e.to_string())?;
+        self.store
+            .set_estimate(work_order_id, hours, confidence)
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "estimate_recorded",
+                &serde_json::json!({
+                    "work_order_id": work_order_id,
+                    "hours": hours,
+                    "confidence": confidence,
+                    "previous_hours": wo.estimated_hours,
+                    "previous_confidence": wo.estimate_confidence,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
     }
 
     /// All plans of the active project.
@@ -1005,6 +1052,12 @@ pub struct DeliverySummary {
     pub oldest_blocker_hours: Option<f64>,
     /// Open (unresolved) defects.
     pub open_defects: usize,
+    /// Sum of standing estimates (working-hours) over open orders that have one (ADR 0012).
+    pub estimated_open_hours: f64,
+    /// Open orders that have never been estimated — honest gaps in the reckoning.
+    pub unestimated_open_orders: usize,
+    /// Actual run effort in wall-clock hours from run telemetry (ADR 0012).
+    pub actual_run_hours: f64,
     /// Runs that finished with a final answer.
     pub runs_finished: i64,
     /// Runs that failed.
@@ -1792,6 +1845,70 @@ mod tests {
         assert_eq!(s.workers[0].name, "rusty");
         assert_eq!(s.workers[0].dispatched, 1);
         assert_eq!(s.workers[0].closed, 1);
+    }
+
+    #[tokio::test]
+    async fn estimate_work_order_validates_audits_and_feeds_reckoning() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "estimate me", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        // A second, never-estimated open order: the honest gap in the reckoning.
+        store
+            .create_work_order_detail(project.id, None, "no estimate", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Core validation rules refuse bad estimates before anything persists.
+        let err = manager
+            .estimate_work_order(wo.id, 0.0, "low")
+            .await
+            .unwrap_err();
+        assert!(err.contains("working-hours"), "{err}");
+        let err = manager
+            .estimate_work_order(wo.id, 4.0, "sure")
+            .await
+            .unwrap_err();
+        assert!(err.contains("confidence"), "{err}");
+        let err = manager
+            .estimate_work_order(wo.id + 999, 4.0, "low")
+            .await
+            .unwrap_err();
+        assert!(err.contains("no work order"), "{err}");
+
+        // First estimate: standing value + audited with null provenance.
+        manager
+            .estimate_work_order(wo.id, 8.0, "medium")
+            .await
+            .unwrap();
+        let got = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(got.estimated_hours, Some(8.0));
+        assert_eq!(got.estimate_confidence.as_deref(), Some("medium"));
+
+        // Revision: the standing value is replaced, never quietly — the audit
+        // trail keeps the previous estimate.
+        manager
+            .estimate_work_order(wo.id, 3.0, "high")
+            .await
+            .unwrap();
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "estimate_recorded")
+            .expect("revision audited");
+        let v: serde_json::Value = serde_json::from_str(&entry.payload).unwrap();
+        assert_eq!(v["hours"], serde_json::json!(3.0));
+        assert_eq!(v["previous_hours"], serde_json::json!(8.0));
+        assert_eq!(v["previous_confidence"], serde_json::json!("medium"));
+
+        // The reckoning juxtaposes outstanding estimates with honest gaps.
+        let s = manager.delivery_summary().await.unwrap();
+        assert_eq!(s.open_orders, 2);
+        assert_eq!(s.estimated_open_hours, 3.0);
+        assert_eq!(s.unestimated_open_orders, 1);
+        assert!(s.actual_run_hours >= 0.0);
     }
 
     #[tokio::test]

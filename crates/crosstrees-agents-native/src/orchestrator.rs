@@ -35,7 +35,9 @@ blockers, and close items out with evidence. Rules: keep plans and work orders s
 and verifiable; every work order needs concrete acceptance criteria; never move a work \
 order or plan to a status the control plane rejects; when work is blocked, raise a \
 structured blocker with the exact question instead of guessing; when a run fails, \
-file the defect and schedule rework. Reply concisely; prefer tool calls over prose.";
+file the defect and schedule rework; estimate every work order in working-hours \
+with a confidence label and revise estimates as evidence arrives. Reply concisely; \
+prefer tool calls over prose.";
 
 /// Orchestrator configuration.
 #[derive(Debug, Clone)]
@@ -554,6 +556,44 @@ impl Tool for CpTool {
                     ev.id
                 ))
             }
+            "estimate_work_order" => {
+                let id = i64_arg(args, "work_order_id")?;
+                let hours = args
+                    .get("hours")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| ToolError::Invalid("missing `hours`".into()))?;
+                let confidence = str_arg(args, "confidence")?;
+                let wo = self
+                    .store
+                    .work_order_detail(id)
+                    .await
+                    .map_err(store_err)?
+                    .ok_or_else(|| ToolError::Invalid(format!("no work order {id}")))?;
+                crosstrees_core::validate_estimate(hours, &confidence)
+                    .map_err(ToolError::Invalid)?;
+                self.store
+                    .set_estimate(id, hours, &confidence)
+                    .await
+                    .map_err(store_err)?;
+                // Revisions are never quiet: the previous estimate rides along.
+                self.store
+                    .append_audit(
+                        "orchestrator",
+                        "estimate_recorded",
+                        &json!({
+                            "work_order_id": id,
+                            "hours": hours,
+                            "confidence": confidence,
+                            "previous_hours": wo.estimated_hours,
+                            "previous_confidence": wo.estimate_confidence,
+                        }),
+                    )
+                    .await
+                    .map_err(store_err)?;
+                Ok(format!(
+                    "work order {id}: estimated {hours}h ({confidence})"
+                ))
+            }
             "note" => {
                 let kind = str_arg(args, "kind")?;
                 let detail = str_arg(args, "detail")?;
@@ -672,6 +712,15 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
                 "label": {"type": "string"},
                 "payload": {"type": "string"},
             }, "required": ["work_order_id", "kind"]}),
+        ),
+        (
+            "estimate_work_order",
+            "Record or revise a work order's effort estimate: time-boxed working-hours with a confidence label (low/medium/high). Revisions are audited with the previous value; estimate every work order you create.",
+            json!({"type": "object", "properties": {
+                "work_order_id": {"type": "integer"},
+                "hours": {"type": "number"},
+                "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+            }, "required": ["work_order_id", "hours", "confidence"]}),
         ),
         (
             "note",
@@ -995,6 +1044,59 @@ mod tests {
         let ready = store.ready_queue(1).await.unwrap();
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn estimate_tool_records_and_audits_revisions() {
+        let (store, orch) = setup().await;
+        store.create_active_project("p").await.unwrap();
+        let tools = orch.tools();
+        let maker = find_tool(&tools, "create_work_order");
+        maker
+            .execute(&json!({"title": "the order"}), &ctx())
+            .await
+            .unwrap();
+        let id = store.list_work_orders(1).await.unwrap()[0].id;
+        let estimator = find_tool(&tools, "estimate_work_order");
+
+        // Bad estimates are refused by the core rules.
+        let err = estimator
+            .execute(
+                &json!({"work_order_id": id, "hours": 0, "confidence": "low"}),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("working-hours"), "{err:?}");
+
+        // First estimate sticks and audits.
+        estimator
+            .execute(
+                &json!({"work_order_id": id, "hours": 5, "confidence": "medium"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        let wo = store.work_order_detail(id).await.unwrap().unwrap();
+        assert_eq!(wo.estimated_hours, Some(5.0));
+
+        // Revision: audited with the previous value carried along.
+        estimator
+            .execute(
+                &json!({"work_order_id": id, "hours": 2, "confidence": "high"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        let wo = store.work_order_detail(id).await.unwrap().unwrap();
+        assert_eq!(wo.estimated_hours, Some(2.0));
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "estimate_recorded")
+            .expect("revision audited");
+        let v: serde_json::Value = serde_json::from_str(&entry.payload).unwrap();
+        assert_eq!(v["previous_hours"], serde_json::json!(5.0));
     }
 
     #[tokio::test]

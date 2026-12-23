@@ -51,6 +51,28 @@ pub fn resources_satisfied(requested: &[(String, f64)], supply: &[(String, f64)]
     })
 }
 
+/// The confidence labels an effort estimate may carry (ADR 0012, Q6).
+pub const ESTIMATE_CONFIDENCES: [&str; 3] = ["low", "medium", "high"];
+
+/// Validate an effort estimate (ADR 0012): time-boxed working-hours must be
+/// finite and positive; confidence must be one of the settled labels. An
+/// estimate that cannot be checked against actuals is decoration — so hours
+/// must be a number someone could one day be wrong about.
+pub fn validate_estimate(hours: f64, confidence: &str) -> Result<(), String> {
+    if !hours.is_finite() || hours <= 0.0 {
+        return Err(format!(
+            "estimate must be a finite positive number of working-hours (got {hours})"
+        ));
+    }
+    if !ESTIMATE_CONFIDENCES.contains(&confidence) {
+        return Err(format!(
+            "estimate confidence must be one of {:?} (got `{confidence}`)",
+            ESTIMATE_CONFIDENCES
+        ));
+    }
+    Ok(())
+}
+
 /// A work order sitting in the ready-queue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadyOrder {
@@ -494,6 +516,26 @@ mod tests {
         let ro = ReadyOrder::from_requirements(3, "t", "not json");
         assert!(ro.required_capabilities.is_empty());
         assert_eq!(ro.cost_cap_per_mtok, None);
+    }
+
+    #[test]
+    fn validate_estimate_rules() {
+        // Positive hours + settled labels: accepted.
+        assert!(validate_estimate(4.0, "medium").is_ok());
+        assert!(validate_estimate(0.5, "low").is_ok());
+        assert!(validate_estimate(120.0, "high").is_ok());
+
+        // Zero, negative, and non-finite hours: refused — an estimate must be
+        // a number someone could one day be wrong about.
+        assert!(validate_estimate(0.0, "low").is_err());
+        assert!(validate_estimate(-3.0, "high").is_err());
+        assert!(validate_estimate(f64::NAN, "low").is_err());
+        assert!(validate_estimate(f64::INFINITY, "low").is_err());
+
+        // Only the settled confidence labels are accepted.
+        assert!(validate_estimate(4.0, "sure").is_err());
+        assert!(validate_estimate(4.0, "").is_err());
+        assert!(validate_estimate(4.0, "Medium").is_err());
     }
 
     #[test]

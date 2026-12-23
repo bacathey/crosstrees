@@ -23,7 +23,13 @@ import type {
   WorkOrderDetail,
 } from "./api";
 
-function order(id: number, title: string, status: string): WorkOrderDetail {
+function order(
+  id: number,
+  title: string,
+  status: string,
+  estimated_hours: number | null = null,
+  estimate_confidence: string | null = null,
+): WorkOrderDetail {
   return {
     id,
     project_id: 1,
@@ -35,12 +41,14 @@ function order(id: number, title: string, status: string): WorkOrderDetail {
     priority: 0,
     depends_on: [],
     resource_requirements: "{}",
+    estimated_hours,
+    estimate_confidence,
   };
 }
 
 const ORDERS: WorkOrderDetail[] = [
   order(1, "scaffold the parser", "done"),
-  order(2, "build the lexer", "running"),
+  order(2, "build the lexer", "running", 6, "medium"),
   order(3, "write the grammar tests", "approved"),
   order(4, "polish the docs", "review"),
   order(6, "wire up the REPL", "dispatched"),
@@ -67,6 +75,9 @@ const DELIVERY_OK: DeliverySummary = {
   open_blockers: 0,
   oldest_blocker_hours: null,
   open_defects: 0,
+  estimated_open_hours: 0,
+  unestimated_open_orders: 0,
+  actual_run_hours: 0,
   runs_finished: 0,
   runs_failed: 0,
   workers: [],
@@ -119,6 +130,8 @@ describe("ControlPlane", () => {
     expect(ready?.textContent).toContain("write the grammar tests");
     const closed = board.querySelector('[data-column="Closed"]');
     expect(closed?.textContent).toContain("scaffold the parser");
+    // The standing effort estimate rides on the card (ADR 0012).
+    expect(inFlight?.textContent).toContain("~6h est · medium");
   });
 
   it("renders the delivery reckoning with risk signals and worker stats", async () => {
@@ -129,6 +142,9 @@ describe("ControlPlane", () => {
         open_blockers: 2,
         oldest_blocker_hours: 30.5,
         open_defects: 1,
+        estimated_open_hours: 14.5,
+        unestimated_open_orders: 1,
+        actual_run_hours: 2.25,
         runs_finished: 1,
         runs_failed: 1,
         workers: [
@@ -149,6 +165,11 @@ describe("ControlPlane", () => {
     const signals = screen.getByTestId("risk-signals");
     expect(signals.textContent).toContain("oldest blocker open 30h");
     expect(delivery.textContent).toContain("rusty");
+    // The effort reckoning juxtaposes outstanding estimates with actuals.
+    const effort = screen.getByTestId("effort-reckoning");
+    expect(effort.textContent).toContain("14.5h estimated");
+    expect(effort.textContent).toContain("1 unestimated");
+    expect(effort.textContent).toContain("2.3h actual run time");
   });
 
   it("closes a work order that is in review", async () => {
