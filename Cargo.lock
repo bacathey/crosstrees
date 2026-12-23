@@ -570,6 +570,7 @@ name = "crosstrees-store"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",

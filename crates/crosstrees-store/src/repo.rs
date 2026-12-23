@@ -1,0 +1,340 @@
+//! Repository APIs over schema v1 (Phase 1 surface): projects, work orders,
+//! runs, and the run event log. Deliberately narrow — only what Phase 1
+//! needs; Phase 2 grows the rest (no speculative surface).
+
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+
+use crate::{Store, StoreError};
+
+/// A project row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    /// Row id.
+    pub id: i64,
+    /// Display name.
+    pub name: String,
+    /// Whether this is the single active project (ADR 0011).
+    pub is_active: bool,
+}
+
+/// A work order row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkOrder {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Title.
+    pub title: String,
+    /// Status (draft/ready/running/done/…; Phase 2 defines the state machine).
+    pub status: String,
+}
+
+/// A run row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// Row id.
+    pub id: i64,
+    /// The work order this run executes.
+    pub work_order_id: i64,
+    /// Lifecycle status (`pending`, `running`, `paused`, `finished`, `failed`, `cancelled`).
+    pub status: String,
+}
+
+/// One persisted run event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunEvent {
+    /// Row id.
+    pub id: i64,
+    /// Monotonic per-run sequence number.
+    pub seq: i64,
+    /// Event kind (matches `AgentEvent` tag names).
+    pub kind: String,
+    /// JSON payload.
+    pub payload: String,
+}
+
+impl Store {
+    /// Create (and activate) a project. Deactivates any other active project,
+    /// per the single-active-project rule (ADR 0011).
+    pub async fn create_active_project(&self, name: &str) -> Result<Project, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE projects SET is_active = 0 WHERE is_active = 1")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO projects (name, is_active) VALUES (?, 1)")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        let id = sqlx::query("SELECT last_insert_rowid()")
+            .fetch_one(&mut *tx)
+            .await?
+            .get::<i64, _>(0);
+        tx.commit().await?;
+        Ok(Project {
+            id,
+            name: name.to_string(),
+            is_active: true,
+        })
+    }
+
+    /// The currently active project, if any.
+    pub async fn active_project(&self) -> Result<Option<Project>, StoreError> {
+        let row = sqlx::query("SELECT id, name, is_active FROM projects WHERE is_active = 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| Project {
+            id: r.get("id"),
+            name: r.get("name"),
+            is_active: r.get::<i64, _>("is_active") != 0,
+        }))
+    }
+
+    /// Create a work order in a project.
+    pub async fn create_work_order(
+        &self,
+        project_id: i64,
+        title: &str,
+    ) -> Result<WorkOrder, StoreError> {
+        sqlx::query("INSERT INTO work_orders (project_id, title) VALUES (?, ?)")
+            .bind(project_id)
+            .bind(title)
+            .execute(&self.pool)
+            .await?;
+        let id = sqlx::query("SELECT last_insert_rowid()")
+            .fetch_one(&self.pool)
+            .await?
+            .get::<i64, _>(0);
+        Ok(WorkOrder {
+            id,
+            project_id,
+            title: title.to_string(),
+            status: "draft".into(),
+        })
+    }
+
+    /// A work order by id.
+    pub async fn work_order(&self, id: i64) -> Result<Option<WorkOrder>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, project_id, title, status FROM work_orders WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| WorkOrder {
+            id: r.get("id"),
+            project_id: r.get("project_id"),
+            title: r.get("title"),
+            status: r.get("status"),
+        }))
+    }
+
+    /// Create a pending run for a work order; marks the order `running`.
+    pub async fn create_run(&self, work_order_id: i64) -> Result<Run, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO runs (work_order_id) VALUES (?)")
+            .bind(work_order_id)
+            .execute(&mut *tx)
+            .await?;
+        let id = sqlx::query("SELECT last_insert_rowid()")
+            .fetch_one(&mut *tx)
+            .await?
+            .get::<i64, _>(0);
+        sqlx::query("UPDATE work_orders SET status = 'running', updated_at = datetime('now') WHERE id = ?")
+            .bind(work_order_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Run {
+            id,
+            work_order_id,
+            status: "pending".into(),
+        })
+    }
+
+    /// Update a run's status; sets `finished_at` for terminal statuses.
+    pub async fn set_run_status(&self, run_id: i64, status: &str) -> Result<(), StoreError> {
+        let terminal = matches!(status, "finished" | "failed" | "cancelled");
+        if terminal {
+            sqlx::query(
+                "UPDATE runs SET status = ?, finished_at = datetime('now') WHERE id = ?",
+            )
+            .bind(status)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query("UPDATE runs SET status = ? WHERE id = ?")
+                .bind(status)
+                .bind(run_id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Append one event to a run's log; sequence numbers are assigned
+    /// automatically (max + 1).
+    pub async fn append_run_event(
+        &self,
+        run_id: i64,
+        kind: &str,
+        payload: &str,
+    ) -> Result<RunEvent, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let next: i64 =
+            sqlx::query("SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?")
+                .bind(run_id)
+                .fetch_one(&mut *tx)
+                .await?
+                .get(0);
+        sqlx::query(
+            "INSERT INTO run_events (run_id, seq, kind, payload) VALUES (?, ?, ?, ?)",
+        )
+        .bind(run_id)
+        .bind(next)
+        .bind(kind)
+        .bind(payload)
+        .execute(&mut *tx)
+        .await?;
+        let id = sqlx::query("SELECT last_insert_rowid()")
+            .fetch_one(&mut *tx)
+            .await?
+            .get::<i64, _>(0);
+        tx.commit().await?;
+        Ok(RunEvent {
+            id,
+            seq: next,
+            kind: kind.to_string(),
+            payload: payload.to_string(),
+        })
+    }
+
+    /// All events of a run, in sequence order.
+    pub async fn list_run_events(&self, run_id: i64) -> Result<Vec<RunEvent>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, seq, kind, payload FROM run_events WHERE run_id = ? ORDER BY seq",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RunEvent {
+                id: r.get("id"),
+                seq: r.get("seq"),
+                kind: r.get("kind"),
+                payload: r.get("payload"),
+            })
+            .collect())
+    }
+
+    /// Persist one [`AgentEvent`] (serialized) against a run.
+    pub async fn record_agent_event<S: Serialize>(
+        &self,
+        run_id: i64,
+        event: &S,
+    ) -> Result<(), StoreError> {
+        let payload = serde_json::to_string(event)
+            .map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let kind = event_kind(event);
+        self.append_run_event(run_id, &kind, &payload).await?;
+        Ok(())
+    }
+}
+
+/// Derive the event kind from an `AgentEvent`-shaped value (tag "kind").
+fn event_kind<S: Serialize>(event: &S) -> String {
+    serde_json::to_value(event)
+        .ok()
+        .and_then(|v| {
+            v.get("kind")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn project_lifecycle_single_active() {
+        let store = Store::open_in_memory().await.unwrap();
+        let p1 = store.create_active_project("first").await.unwrap();
+        assert!(p1.is_active);
+        let p2 = store.create_active_project("second").await.unwrap();
+        // ADR 0011: only one active project at a time.
+        let active = store.active_project().await.unwrap().unwrap();
+        assert_eq!(active.id, p2.id);
+        assert_eq!(active.name, "second");
+    }
+
+    #[tokio::test]
+    async fn run_creation_marks_work_order_running() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "fix the bug").await.unwrap();
+        assert_eq!(wo.status, "draft");
+        let run = store.create_run(wo.id).await.unwrap();
+        assert_eq!(run.status, "pending");
+        let wo = store.work_order(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "running");
+    }
+
+    #[tokio::test]
+    async fn run_events_are_sequential_and_ordered() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "t").await.unwrap();
+        let run = store.create_run(wo.id).await.unwrap();
+
+        for kind in ["run_started", "turn_started", "content_delta"] {
+            store
+                .append_run_event(run.id, kind, r#"{"x":1}"#)
+                .await
+                .unwrap();
+        }
+        let events = store.list_run_events(run.id).await.unwrap();
+        let seqs: Vec<i64> = events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(events[2].kind, "content_delta");
+    }
+
+    #[tokio::test]
+    async fn agent_events_persist_with_kind_from_tag() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "t").await.unwrap();
+        let run = store.create_run(wo.id).await.unwrap();
+
+        let ev = json!({"kind": "tool_result", "call_id": "c1", "ok": true});
+        store.record_agent_event(run.id, &ev).await.unwrap();
+        let events = store.list_run_events(run.id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "tool_result");
+        assert!(events[0].payload.contains("c1"));
+    }
+
+    #[tokio::test]
+    async fn terminal_run_status_stamps_finished_at() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "t").await.unwrap();
+        let run = store.create_run(wo.id).await.unwrap();
+        store.set_run_status(run.id, "running").await.unwrap();
+        store.set_run_status(run.id, "finished").await.unwrap();
+        let row = sqlx::query("SELECT status, finished_at FROM runs WHERE id = ?")
+            .bind(run.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let status: String = sqlx::Row::get(&row, "status");
+        let finished: Option<String> = sqlx::Row::get(&row, "finished_at");
+        assert_eq!(status, "finished");
+        assert!(finished.is_some());
+    }
+}

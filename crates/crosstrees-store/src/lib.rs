@@ -5,6 +5,8 @@
 //! pipeline, and hands out the pool. Repository-level APIs land with the
 //! phases that need them (no speculative surface).
 
+pub mod repo;
+
 use std::path::Path;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -18,6 +20,9 @@ pub enum StoreError {
     /// A migration failed to apply.
     #[error("migration error: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    /// An event payload could not be serialized.
+    #[error("serialization error: {0}")]
+    Serialize(String),
 }
 
 /// A Crosstrees installation store: a migrated SQLite pool.
