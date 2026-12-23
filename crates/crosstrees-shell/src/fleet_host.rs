@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 use crosstrees_core::states;
 
 use crosstrees_fleet::handshake::random_nonce;
-use crosstrees_fleet::{transport::Listener, Allowlist, Session};
+use crosstrees_fleet::{transport::Listener, Allowlist, Browser, DiscoveredNode, Session};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
     method, Assignment, AssignmentAck, ControlAck, Heartbeat, HeartbeatAck, LeaseRenew,
@@ -66,6 +66,9 @@ pub struct FleetHostConfig {
     pub lease_ttl_secs: u64,
     /// How often the reclaim sweep runs, in seconds.
     pub reclaim_interval_secs: u64,
+    /// Whether to browse the LAN for mDNS pairing candidates. Failure to
+    /// join multicast degrades to manual pairing either way.
+    pub enable_discovery: bool,
 }
 
 impl Default for FleetHostConfig {
@@ -74,6 +77,7 @@ impl Default for FleetHostConfig {
             listen_addr: "0.0.0.0:8710".into(),
             lease_ttl_secs: 60,
             reclaim_interval_secs: 5,
+            enable_discovery: true,
         }
     }
 }
@@ -122,6 +126,8 @@ pub struct FleetHost {
     peers: Arc<Mutex<HashMap<String, Arc<PeerConn>>>>,
     /// run_id → node_id, for control messages and reclaim cleanup.
     run_owner: Arc<Mutex<HashMap<i64, String>>>,
+    /// LAN mDNS browser (None when disabled or multicast is unavailable).
+    browser: Mutex<Option<Browser>>,
 }
 
 impl FleetHost {
@@ -148,7 +154,20 @@ impl FleetHost {
             allowlist: Arc::new(Mutex::new(allowlist)),
             peers: Arc::new(Mutex::new(HashMap::new())),
             run_owner: Arc::new(Mutex::new(HashMap::new())),
+            browser: Mutex::new(None),
         });
+        if host.config.enable_discovery {
+            // Best-effort: without multicast the fleet simply relies on
+            // manual pairing (the UI says so via an empty candidate list).
+            match crosstrees_fleet::discovery::Browser::start() {
+                Ok(browser) => *host.browser.lock().await = Some(browser),
+                Err(error) => {
+                    eprintln!(
+                        "crosstrees: LAN discovery unavailable ({error}); manual pairing only"
+                    )
+                }
+            }
+        }
         {
             let host = Arc::clone(&host);
             tokio::spawn(async move { accept_loop(host, listener).await });
@@ -420,6 +439,19 @@ impl FleetHost {
             }
         }
         Ok(records)
+    }
+
+    /// LAN pairing candidates discovered via mDNS. Polls the browser
+    /// (non-blocking) so each call reflects the latest announcements.
+    pub async fn discovered(&self) -> Vec<DiscoveredNode> {
+        let mut browser = self.browser.lock().await;
+        match &mut *browser {
+            Some(browser) => {
+                browser.poll();
+                browser.discovered()
+            }
+            None => Vec::new(),
+        }
     }
 
     /// Nodes with a live, handshaken session right now.
@@ -967,6 +999,8 @@ mod tests {
                 listen_addr: "127.0.0.1:0".into(),
                 lease_ttl_secs: 60,
                 reclaim_interval_secs: 3600,
+                // Keep tests off the multicast wire.
+                enable_discovery: false,
             },
         )
         .await
@@ -1468,5 +1502,12 @@ mod tests {
         assert_eq!(run.status, "failed", "the lost attempt is stamped failed");
         let order = store.work_order_detail(order_id).await.unwrap().unwrap();
         assert_eq!(order.status, "dispatched", "the work returns to the pool");
+    }
+
+    #[tokio::test]
+    async fn discovery_is_off_without_multicast_and_degrades_quietly() {
+        // Tests run with discovery disabled: no browser, empty candidate list.
+        let (host, _store) = test_host().await;
+        assert!(host.discovered().await.is_empty());
     }
 }

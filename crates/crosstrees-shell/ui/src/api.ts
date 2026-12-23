@@ -379,6 +379,20 @@ export function fetchFleetNodes(): Promise<FleetNodeSummary[]> {
   return invoke<FleetNodeSummary[]>("fleet_nodes");
 }
 
+/** A node discovered on the LAN via mDNS (a hint, not a credential). */
+export interface DiscoveredNode {
+  instance: string;
+  label: string;
+  node_id: string;
+  addresses: string[];
+  port: number;
+}
+
+/** LAN pairing candidates from mDNS discovery (empty when unavailable). */
+export function fetchFleetDiscovered(): Promise<DiscoveredNode[]> {
+  return invoke<DiscoveredNode[]>("fleet_discovered");
+}
+
 /** The WebSocket URL the fleet listener bound (what peers dial). */
 export function fetchFleetListenerUrl(): Promise<string> {
   return invoke<string>("fleet_listener_url");

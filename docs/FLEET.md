@@ -55,7 +55,14 @@ advertised model/capability/locality shows on the node's Fleet row.
 
 ## 3. Pair the node
 
-In the controller's Control plane → Fleet section, fill the pairing form:
+**Via mDNS discovery (same LAN).** The node advertises itself on the LAN
+(`_crosstrees._tcp.local`, with its fingerprint in the TXT record). The
+controller's Fleet section lists it under **Discovered on the LAN** — check
+the fingerprint hint and hit **Pair**. One click; no typing. Use `--no-mdns`
+on the node to skip advertising.
+
+**Manually (anywhere, incl. WAN).** In the controller's Control plane →
+Fleet section, fill the pairing form:
 
 - **Label** — e.g. `workshop-laptop`
 - **Node ID** — the 64-hex fingerprint from the node
@@ -107,8 +114,11 @@ That is the Phase 3 exit-criteria behavior, end to end.
 
 - Transport is plaintext WebSocket with signed challenge-response; `wss://`
   (TLS) is the remaining wire-protocol item for WAN links.
-- Pairing is manual (fingerprint copy). mDNS discovery + code pairing is the
-  remaining pairing-UX item.
+- mDNS discovery covers same-LAN pairing; discovery is a *hint* — pairing
+  still records the wire identity and the Ed25519 handshake is the proof.
+  Same-host or firewalled-multicast networks may not see candidates; the
+  section says so and manual pairing always works. Short-code confirmation
+  display and WAN token pairing are the remaining pairing-UX items.
 - Peer runs report events and outcomes; the peer's *diff* stays in its
   worktree on the peer machine until a diff-fetch wire method lands.
 - The controller must be able to reach the peer's *controller* port only —

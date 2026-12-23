@@ -131,6 +131,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
     fleet_nodes: async () => [],
+    fleet_discovered: async () => [],
     fleet_listener_url: async () => "ws://127.0.0.1:8710",
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
@@ -797,6 +798,85 @@ describe("ControlPlane", () => {
     // The refreshed list shows the newly paired node.
     expect(await screen.findByText("workshop-laptop")).toBeTruthy();
     expect(screen.getByTestId("fleet-msg").textContent).toBe("paired");
+  });
+
+  it("pairs a discovered LAN candidate with one click", async () => {
+    const id = "ab".repeat(32);
+    defaultRoute({
+      fleet_discovered: async () => [
+        {
+          instance: "workshop",
+          label: "workshop-laptop",
+          node_id: id,
+          addresses: ["192.168.1.50"],
+          port: 0,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    // The candidate shows its label, fingerprint hint, and address.
+    expect(screen.getByTestId(`fleet-discovered-${id}`).textContent).toContain(
+      "workshop-laptop",
+    );
+    expect(screen.getByTestId(`fleet-discovered-addr-${id}`).textContent).toContain(
+      "192.168.1.50",
+    );
+    fireEvent.click(screen.getByTestId(`fleet-discover-pair-${id}`));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("fleet_pair", {
+        label: "workshop-laptop",
+        nodeId: id,
+        endpoint: "",
+      }),
+    );
+    expect(await screen.findByText("paired workshop-laptop")).toBeTruthy();
+  });
+
+  it("marks discovered candidates that are already paired", async () => {
+    const id = "cd".repeat(32);
+    defaultRoute({
+      fleet_discovered: async () => [
+        {
+          instance: "studio",
+          label: "studio-desktop",
+          node_id: id,
+          addresses: [],
+          port: 0,
+        },
+      ],
+      fleet_nodes: async () => [
+        {
+          node: {
+            id: 1,
+            kind: "peer",
+            label: "studio-desktop",
+            endpoint: null,
+            status: "paired",
+            node_id: id,
+            capabilities: "{}",
+            last_heartbeat_at: null,
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: false,
+          active_runs: 0,
+        },
+      ],
+    });
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    expect(screen.getByTestId(`fleet-discovered-${id}`).textContent).toContain(
+      "paired",
+    );
+    expect(screen.queryByTestId(`fleet-discover-pair-${id}`)).toBeNull();
+  });
+
+  it("says so when no nodes are discovered on the LAN", async () => {
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    expect(screen.getByTestId("fleet-discovered").textContent).toContain(
+      "No nodes discovered",
+    );
   });
 
   it("routes dispatched orders to the fleet", async () => {

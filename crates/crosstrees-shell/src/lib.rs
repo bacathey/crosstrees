@@ -484,6 +484,15 @@ async fn fleet_pair(
     host.pair(&label, &node_id, &endpoint).await
 }
 
+/// LAN pairing candidates discovered via mDNS (hints; pairing still
+/// requires the wire identity, and the handshake proves it).
+#[tauri::command]
+async fn fleet_discovered(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<Vec<crosstrees_fleet::discovery::DiscoveredNode>, String> {
+    Ok(host.discovered().await)
+}
+
 /// Revoke a paired node (fails while it still owns runs or leases).
 #[tauri::command]
 async fn fleet_unpair(
@@ -565,6 +574,7 @@ pub fn run() {
             close_work_order,
             fleet_nodes,
             fleet_listener_url,
+            fleet_discovered,
             fleet_pair,
             fleet_unpair,
             get_fleet_settings,

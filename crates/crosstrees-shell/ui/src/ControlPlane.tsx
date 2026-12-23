@@ -14,6 +14,7 @@ import {
   fetchDelivery,
   fetchEvidence,
   dispatchToFleet,
+  fetchFleetDiscovered,
   fetchFleetListenerUrl,
   fetchFleetNodes,
   fetchFleetSettings,
@@ -39,6 +40,7 @@ import {
   type BurnDown,
   type DeliverySummary,
   type EvidenceRow,
+  type DiscoveredNode,
   type FleetNodeSummary,
   type MilestoneProgress,
   type PlanRow,
@@ -242,6 +244,7 @@ export default function ControlPlane() {
   const [error, setError] = useState<string | null>(null);
   // Fleet view (Phase 3): paired nodes, live state, listener URL, pair form.
   const [fleetNodes, setFleetNodes] = useState<FleetNodeSummary[]>([]);
+  const [fleetDiscovered, setFleetDiscovered] = useState<DiscoveredNode[]>([]);
   const [fleetListenerUrl, setFleetListenerUrl] = useState("");
   const [fleetLabel, setFleetLabel] = useState("");
   const [fleetNodeId, setFleetNodeId] = useState("");
@@ -301,18 +304,21 @@ export default function ControlPlane() {
   // a fleet hiccup never breaks the board, and the board never breaks the fleet.
   const refreshFleet = useCallback(async () => {
     try {
-      const [nodes, listenerUrl, settings] = await Promise.all([
+      const [nodes, listenerUrl, settings, discovered] = await Promise.all([
         fetchFleetNodes(),
         fetchFleetListenerUrl(),
         fetchFleetSettings(),
+        fetchFleetDiscovered(),
       ]);
       setFleetNodes(nodes ?? []);
+      setFleetDiscovered(discovered ?? []);
       setFleetListenerUrl(listenerUrl ?? "");
       setFleetRepo(settings?.repo ?? "");
       setFleetModel(settings?.model ?? "");
     } catch {
       /* the fleet host may not be running; the section says so */
       setFleetNodes([]);
+      setFleetDiscovered([]);
     }
   }, []);
 
@@ -390,6 +396,21 @@ export default function ControlPlane() {
           : `routed ${records.length} order(s) to the fleet`,
       );
       await refresh();
+      await refreshFleet();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // One-click pairing of an mDNS-discovered candidate: the fingerprint in
+  // the list is the one being paired, so the manual form's fields are
+  // redundant. Endpoint stays empty — the node dials this controller.
+  const onPairDiscovered = async (d: DiscoveredNode) => {
+    setFleetMsg(null);
+    setError(null);
+    try {
+      await fleetPair({ label: d.label, nodeId: d.node_id, endpoint: "" });
+      setFleetMsg(`paired ${d.label}`);
       await refreshFleet();
     } catch (e) {
       setError(String(e));
@@ -721,6 +742,41 @@ export default function ControlPlane() {
             Listener: <code data-testid="fleet-listener-url">{fleetListenerUrl}</code>
           </p>
         )}
+        <div data-testid="fleet-discovered">
+          <h4>Discovered on the LAN</h4>
+          {fleetDiscovered.length === 0 ? (
+            <p>No nodes discovered (mDNS off, or none advertising).</p>
+          ) : (
+            <ul data-testid="fleet-discovered-list">
+              {fleetDiscovered.map((d) => {
+                const paired = fleetNodes.some(
+                  (n) => n.node.node_id === d.node_id,
+                );
+                return (
+                  <li key={d.node_id} data-testid={`fleet-discovered-${d.node_id}`}>
+                    <strong>{d.label}</strong>{" "}
+                    <code title={d.node_id}>{d.node_id.slice(0, 12)}…</code>{" "}
+                    {d.addresses.length > 0 && (
+                      <span data-testid={`fleet-discovered-addr-${d.node_id}`}>
+                        ({d.addresses.join(", ")})
+                      </span>
+                    )}{" "}
+                    {paired ? (
+                      <span className="badge">paired</span>
+                    ) : (
+                      <button
+                        data-testid={`fleet-discover-pair-${d.node_id}`}
+                        onClick={() => void onPairDiscovered(d)}
+                      >
+                        Pair
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
         {fleetNodes.length === 0 ? (
           <p>No paired nodes.</p>
         ) : (

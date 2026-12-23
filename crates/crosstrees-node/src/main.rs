@@ -6,6 +6,7 @@
 //!                 --name workshop \
 //!                 --base-url http://localhost:11434/v1 \
 //!                 [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS]
+//!                 [--model ID]... [--locality HINT] [--no-mdns]
 //! ```
 //!
 //! The identity file holds the 32-byte Ed25519 signing key as 64 hex
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         heartbeat_secs,
         models,
         locality,
+        no_mdns,
     } = match parse_args(&args) {
         Ok(options) => options,
         Err(message) => {
@@ -51,6 +53,23 @@ fn main() -> ExitCode {
         "crosstrees-node: identity {} (share this fingerprint with the controller to pair)",
         identity.node_id()
     );
+
+    // LAN discovery: advertise so controllers can surface this node as a
+    // pairing candidate. Best-effort — manual pairing still works without it.
+    let advertiser = if no_mdns {
+        None
+    } else {
+        match crosstrees_fleet::discovery::advertise(&node_name, &identity.node_id()) {
+            Ok(advertiser) => {
+                eprintln!("crosstrees-node: advertising \"{node_name}\" on the LAN (mDNS)");
+                Some(advertiser)
+            }
+            Err(error) => {
+                eprintln!("crosstrees-node: mDNS advertising unavailable ({error}); pair manually");
+                None
+            }
+        }
+    };
 
     if let Err(error) = std::fs::create_dir_all(&workspaces_dir) {
         eprintln!(
@@ -76,6 +95,7 @@ fn main() -> ExitCode {
     };
 
     // PeerNode::run never returns: it reconnects with backoff forever.
+    let _advertiser = advertiser; // keep the mDNS advertisement alive
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -95,6 +115,8 @@ struct Options {
     models: Vec<String>,
     /// Locality hint (e.g. "same LAN"), advertised as-is.
     locality: Option<String>,
+    /// Skip LAN mDNS advertising (manual pairing only).
+    no_mdns: bool,
 }
 
 /// Minimal hand-rolled flag parser (the CLI surface is small and fixed).
@@ -108,6 +130,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut heartbeat_secs = 5u64;
     let mut models = Vec::new();
     let mut locality = None;
+    let mut no_mdns = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -127,6 +150,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--workspaces" => workspaces_dir = Some(PathBuf::from(value(flag)?)),
             "--model" => models.push(value(flag)?),
             "--locality" => locality = Some(value(flag)?),
+            "--no-mdns" => no_mdns = true,
             "--heartbeat" => {
                 heartbeat_secs = value(flag)?
                     .parse()
@@ -135,7 +159,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--help" | "-h" => {
                 return Err("--controller ws://HOST:PORT --name NAME --base-url URL \
                      [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] \
-                     [--model ID]... [--locality HINT]"
+                     [--model ID]... [--locality HINT] [--no-mdns]"
                     .to_string())
             }
             other => return Err(format!("unknown flag {other}")),
@@ -159,6 +183,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         heartbeat_secs: heartbeat_secs.max(1),
         models,
         locality,
+        no_mdns,
     })
 }
 
