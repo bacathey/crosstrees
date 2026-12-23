@@ -712,6 +712,7 @@ describe("ControlPlane", () => {
           },
           connected: true,
           active_runs: 2,
+          short_code: "1234-5678",
         },
         {
           node: {
@@ -727,6 +728,7 @@ describe("ControlPlane", () => {
           },
           connected: false,
           active_runs: 0,
+          short_code: null,
         },
       ],
     });
@@ -735,6 +737,11 @@ describe("ControlPlane", () => {
     expect(screen.getByTestId("fleet-listener-url").textContent).toBe(
       "ws://127.0.0.1:8710",
     );
+    // The verification code shows on paired rows that have an identity.
+    expect(screen.getByTestId("fleet-code-3").textContent).toContain(
+      "1234-5678",
+    );
+    expect(screen.queryByTestId("fleet-code-4")).toBeNull();
     expect(fleet.textContent).toContain("workshop-laptop");
     expect(screen.getByTestId("fleet-status-3").textContent).toBe("online");
     expect(screen.getByTestId("fleet-active-3").textContent).toContain(
@@ -808,6 +815,7 @@ describe("ControlPlane", () => {
           instance: "workshop",
           label: "workshop-laptop",
           node_id: id,
+          short_code: "a1b2-c3d4",
           addresses: ["192.168.1.50"],
           port: 0,
         },
@@ -819,6 +827,10 @@ describe("ControlPlane", () => {
     expect(screen.getByTestId(`fleet-discovered-${id}`).textContent).toContain(
       "workshop-laptop",
     );
+    // The pairing code is visible for out-of-band confirmation.
+    expect(
+      screen.getByTestId(`fleet-discovered-code-${id}`).textContent,
+    ).toContain("a1b2-c3d4");
     expect(screen.getByTestId(`fleet-discovered-addr-${id}`).textContent).toContain(
       "192.168.1.50",
     );
@@ -841,6 +853,7 @@ describe("ControlPlane", () => {
           instance: "studio",
           label: "studio-desktop",
           node_id: id,
+          short_code: "e5f6-a7b8",
           addresses: [],
           port: 0,
         },

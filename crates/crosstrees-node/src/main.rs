@@ -53,6 +53,10 @@ fn main() -> ExitCode {
         "crosstrees-node: identity {} (share this fingerprint with the controller to pair)",
         identity.node_id()
     );
+    eprintln!(
+        "crosstrees-node: pairing code {} — confirm it matches the code the controller shows",
+        identity.short_code()
+    );
 
     // LAN discovery: advertise so controllers can surface this node as a
     // pairing candidate. Best-effort — manual pairing still works without it.

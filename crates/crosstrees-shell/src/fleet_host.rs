@@ -475,10 +475,15 @@ impl FleetHost {
                 Some(conn) => (true, conn.live.lock().await.len()),
                 None => (false, 0),
             };
+            let short_code = node
+                .node_id
+                .as_deref()
+                .and_then(crosstrees_fleet::identity::NodeIdentity::short_code_from_node_id);
             out.push(FleetNodeSummary {
                 node,
                 connected,
                 active_runs,
+                short_code,
             });
         }
         Ok(out)
@@ -979,6 +984,9 @@ pub struct FleetNodeSummary {
     pub connected: bool,
     /// Runs currently executing on the peer.
     pub active_runs: usize,
+    /// The SSH-style short verification code for the node's identity
+    /// (code pairing; `None` for rows without an identity yet).
+    pub short_code: Option<String>,
 }
 
 #[cfg(test)]

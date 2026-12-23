@@ -756,6 +756,9 @@ export default function ControlPlane() {
                   <li key={d.node_id} data-testid={`fleet-discovered-${d.node_id}`}>
                     <strong>{d.label}</strong>{" "}
                     <code title={d.node_id}>{d.node_id.slice(0, 12)}…</code>{" "}
+                    <span data-testid={`fleet-discovered-code-${d.node_id}`}>
+                      code {d.short_code}
+                    </span>{" "}
                     {d.addresses.length > 0 && (
                       <span data-testid={`fleet-discovered-addr-${d.node_id}`}>
                         ({d.addresses.join(", ")})
@@ -802,6 +805,11 @@ export default function ControlPlane() {
                     <code title={n.node.node_id}>
                       {n.node.node_id.slice(0, 12)}…
                     </code>
+                  )}{" "}
+                  {n.short_code !== null && (
+                    <span data-testid={`fleet-code-${n.node.id}`}>
+                      code {n.short_code}
+                    </span>
                   )}{" "}
                   <span data-testid={`fleet-active-${n.node.id}`}>
                     active runs: {n.active_runs}

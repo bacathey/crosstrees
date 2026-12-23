@@ -50,6 +50,31 @@ impl NodeIdentity {
         hex(&self.verifying_bytes())
     }
 
+    /// The short verification code ([`Self::short_code_from_node_id`]): an
+    /// SSH-style human-comparable digest of the identity, shown on both
+    /// sides at pairing time so the operator confirms the match out-of-band.
+    pub fn short_code(&self) -> String {
+        Self::short_code_from_node_id(&self.node_id())
+            .expect("a fresh identity always yields a code")
+    }
+
+    /// Derive the short verification code from a hex node id. Format:
+    /// `xxxx-xxxx` — the first four bytes of SHA-256 over the *decoded*
+    /// public key, hex-encoded. Deterministic on both sides; not a secret
+    /// (the public key is), just a digest an operator can compare by eye.
+    pub fn short_code_from_node_id(node_id: &str) -> Option<String> {
+        let key = hex_decode(node_id)?;
+        if key.len() != 32 {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&key);
+        Some(format!(
+            "{:02x}{:02x}-{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3]
+        ))
+    }
+
     /// Sign a challenge nonce; the controller verifies against [`Self::node_id`].
     pub fn sign(&self, nonce: &str) -> String {
         let signature: Signature = self.signing.sign(nonce.as_bytes());
@@ -153,5 +178,21 @@ mod tests {
         let id = identity.node_id();
         assert_eq!(id.len(), 64);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn short_code_is_deterministic_and_shape_safe() {
+        let identity = NodeIdentity::generate();
+        let id = identity.node_id();
+        let code = identity.short_code();
+        assert_eq!(code, NodeIdentity::short_code_from_node_id(&id).unwrap());
+        // Restored identity yields the same code (both sides derive alike).
+        let restored = NodeIdentity::from_signing_bytes(&identity.to_signing_bytes());
+        assert_eq!(restored.short_code(), code);
+        assert_eq!(code.len(), 9); // xxxx-xxxx
+        assert_eq!(code.as_bytes()[4], b'-');
+        // Garbage ids yield no code.
+        assert!(NodeIdentity::short_code_from_node_id("nope").is_none());
+        assert!(NodeIdentity::short_code_from_node_id(&"ab".repeat(16)).is_none());
     }
 }

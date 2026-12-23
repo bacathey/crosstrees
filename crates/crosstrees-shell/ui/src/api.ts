@@ -372,6 +372,8 @@ export interface FleetNodeSummary {
   node: FleetNodeRow;
   connected: boolean;
   active_runs: number;
+  /** SSH-style verification code for the node's identity (code pairing). */
+  short_code: string | null;
 }
 
 /** The fleet view: every paired node joined with its live state. */
@@ -384,6 +386,8 @@ export interface DiscoveredNode {
   instance: string;
   label: string;
   node_id: string;
+  /** SSH-style verification code to confirm against the node's printout. */
+  short_code: string;
   addresses: string[];
   port: number;
 }

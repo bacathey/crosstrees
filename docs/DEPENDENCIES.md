@@ -29,7 +29,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | `thiserror` 2.0.21 | Error types | 0 | Landed with store |
 | `tokio-tungstenite` + `serde_json` | Peer/cloud transport (WebSocket + JSON-RPC 2.0) | 3 | Confirmed (ADR 0020) |
 | `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed + ratified (Q9); app-layer challenge-response on node identity keys |
-| `ed25519-dalek` 2.2 + `getrandom` 0.3 | Node identity keys + handshake nonces (ADR 0016) — **security-critical** | 3 | Landed 2026-12-23: identity = Ed25519 keypair, node id = hex public key, session proof = signature over controller nonce |
+| `ed25519-dalek` 2.2 + `getrandom` 0.3 (+ `sha2` 0.10) | Node identity keys + handshake nonces (ADR 0016) — **security-critical** | 3 | Landed 2026-12-23: identity = Ed25519 keypair, node id = hex public key, session proof = signature over controller nonce; `sha2` backs the eyeball-comparison pairing code (digest only, not a secret) |
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
 | Provider SDKs (Anthropic, OpenAI, …) | First adapters | 1 | Or hand-rolled over `reqwest`; decide at Phase 1 kickoff |
 | `mdns-sd` 0.23.1 | LAN peer discovery | 3 | Settled 2026-12-23: nodes advertise, controller browses (`crosstrees-fleet::discovery`). Security note: discovery is a pairing **hint** only — trust still rides the Ed25519 challenge-response (ADR 0016); unpaired discovered nodes cannot open sessions. Degrades to manual pairing when multicast is unavailable |

@@ -28,6 +28,9 @@ pub struct DiscoveredNode {
     /// The node's wire identity (64-hex Ed25519 public key), from the TXT
     /// record — a pairing *hint*; the handshake remains the proof.
     pub node_id: String,
+    /// The SSH-style short verification code to compare with the node's
+    /// own printed code before pairing (code pairing).
+    pub short_code: String,
     /// Addresses the node advertised (informational; nodes dial out, so the
     /// controller never connects to these).
     pub addresses: Vec<String>,
@@ -129,6 +132,8 @@ fn node_from_parts(
         instance: instance.to_string(),
         label: name.unwrap_or_else(|| instance.to_string()),
         node_id: node_id.to_ascii_lowercase(),
+        short_code: crate::identity::NodeIdentity::short_code_from_node_id(&node_id)
+            .expect("64 validated hex characters always yield a code"),
         addresses: addresses.to_vec(),
         port,
     })
@@ -244,6 +249,7 @@ mod tests {
         .expect("valid discovery");
         assert_eq!(node.label, "Workshop");
         assert_eq!(node.node_id, id);
+        assert_eq!(node.short_code.len(), 9);
         assert_eq!(node.addresses, vec!["10.0.0.5".to_string()]);
         assert_eq!(node.port, 0);
     }

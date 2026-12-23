@@ -47,6 +47,7 @@ On first run it prints its fingerprint — the 64-hex identity to pair with:
 
 ```
 crosstrees-node: identity ab12… (share this fingerprint with the controller to pair)
+crosstrees-node: pairing code 3fa9-c1d0 — confirm it matches the code the controller shows
 ```
 
 The identity persists in `~/.crosstrees/node-identity.hex` (chmod 600), so
@@ -57,9 +58,10 @@ advertised model/capability/locality shows on the node's Fleet row.
 
 **Via mDNS discovery (same LAN).** The node advertises itself on the LAN
 (`_crosstrees._tcp.local`, with its fingerprint in the TXT record). The
-controller's Fleet section lists it under **Discovered on the LAN** — check
-the fingerprint hint and hit **Pair**. One click; no typing. Use `--no-mdns`
-on the node to skip advertising.
+controller's Fleet section lists it under **Discovered on the LAN** with a
+short **pairing code** — confirm it matches the code the node printed at
+startup (code pairing, SSH-style), then hit **Pair**. One click; no typing.
+Use `--no-mdns` on the node to skip advertising.
 
 **Manually (anywhere, incl. WAN).** In the controller's Control plane →
 Fleet section, fill the pairing form:
@@ -69,6 +71,11 @@ Fleet section, fill the pairing form:
 - **Endpoint** — the node's reachable address (informational in v1; peers
   dial *out* to the controller, so any placeholder that identifies the
   machine works)
+
+The pairing code (`xxxx-xxxx`, first four bytes of SHA-256 over the public
+key) is a convenience digest for eyeball comparison — both sides derive it
+from the identity, so matching codes mean you are pairing the machine you
+think you are.
 
 Then hit **Pair node**. The registry row *is* the allowlist (ADR 0016):
 unpaired nodes are refused at the handshake, and **Unpair** revokes.
