@@ -21,8 +21,9 @@ use crosstrees_fleet::handshake::random_nonce;
 use crosstrees_fleet::{transport::Listener, Allowlist, Browser, DiscoveredNode, Session};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
-    method, Assignment, AssignmentAck, ControlAck, Heartbeat, HeartbeatAck, LeaseRenew,
-    LeaseRenewAck, RunControl as WireRunControl, RunEvent, RunEventKind, RunOutcome as WireOutcome,
+    method, Assignment, AssignmentAck, ControlAck, FetchDiff, FetchDiffAck, Heartbeat,
+    HeartbeatAck, LeaseRenew, LeaseRenewAck, RunControl as WireRunControl, RunEvent, RunEventKind,
+    RunOutcome as WireOutcome,
 };
 use crosstrees_store::fleet::NodeRow;
 use crosstrees_store::Store;
@@ -126,6 +127,11 @@ pub struct FleetHost {
     peers: Arc<Mutex<HashMap<String, Arc<PeerConn>>>>,
     /// run_id → node_id, for control messages and reclaim cleanup.
     run_owner: Arc<Mutex<HashMap<i64, String>>>,
+    /// run_id → node_id that *executed* the run — kept after the run
+    /// finishes, so the shell can fetch a finished peer run's diff from the
+    /// peer that ran it. In-memory: the record lasts the controller's
+    /// lifetime, matching the node's own (also in-memory) diff registry.
+    run_peers: Arc<Mutex<HashMap<i64, String>>>,
     /// LAN mDNS browser (None when disabled or multicast is unavailable).
     browser: Mutex<Option<Browser>>,
 }
@@ -154,6 +160,7 @@ impl FleetHost {
             allowlist: Arc::new(Mutex::new(allowlist)),
             peers: Arc::new(Mutex::new(HashMap::new())),
             run_owner: Arc::new(Mutex::new(HashMap::new())),
+            run_peers: Arc::new(Mutex::new(HashMap::new())),
             browser: Mutex::new(None),
         });
         if host.config.enable_discovery {
@@ -554,6 +561,12 @@ impl FleetHost {
                     .lock()
                     .await
                     .insert(req.run_id, node_id.to_string());
+                // Persistent attribution: survives completion so `run.diff`
+                // can fetch the peer run's worktree diff afterwards.
+                self.run_peers
+                    .lock()
+                    .await
+                    .insert(req.run_id, node_id.to_string());
                 conn.live
                     .lock()
                     .await
@@ -585,6 +598,43 @@ impl FleetHost {
     /// control commands to the fleet when this holds).
     pub async fn owns(&self, run_id: i64) -> bool {
         self.run_owner.lock().await.contains_key(&run_id)
+    }
+
+    /// Whether a fleet peer executed this run (live **or** finished while
+    /// the controller has been up). The run-diff command routes to
+    /// [`Self::fetch_diff`] when this holds.
+    pub async fn knows_run(&self, run_id: i64) -> bool {
+        self.run_peers.lock().await.contains_key(&run_id)
+    }
+
+    /// Fetch a peer run's workspace diff over the wire: the node diffs its
+    /// worktree (committed + dirty + untracked) and sends the text back.
+    /// Works for finished runs too — the node keeps worktrees until it
+    /// restarts, and its diff registry is in-memory, so a node restart is
+    /// answered RUN_NOT_FOUND by the peer.
+    pub async fn fetch_diff(&self, run_id: i64) -> Result<String, String> {
+        let conn = {
+            let owner = self.run_peers.lock().await;
+            let node_id = owner
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| format!("no peer run {run_id}"))?;
+            let peers = self.peers.lock().await;
+            peers
+                .get(&node_id)
+                .cloned()
+                .ok_or_else(|| format!("node {node_id} disconnected"))?
+        };
+        let value = conn
+            .session
+            .call(
+                method::RUN_DIFF,
+                serde_json::to_value(FetchDiff { run_id }).map_err(|e| e.to_string())?,
+            )
+            .await
+            .map_err(|e| format!("run.diff failed: {e}"))?;
+        let ack: FetchDiffAck = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        Ok(ack.diff)
     }
 
     /// Pause a live peer run.
@@ -1111,6 +1161,17 @@ mod tests {
                         let _ = session
                             .respond(request.id, serde_json::to_value(HeartbeatAck {}).unwrap());
                     }
+                    method::RUN_DIFF => {
+                        let fetch: FetchDiff =
+                            serde_json::from_value(request.params.unwrap_or_default()).unwrap();
+                        let _ = session.respond(
+                            request.id,
+                            serde_json::to_value(FetchDiffAck {
+                                diff: format!("fake diff for run {}", fetch.run_id),
+                            })
+                            .unwrap(),
+                        );
+                    }
                     other => {
                         let _ = session.respond_err(
                             request.id,
@@ -1510,6 +1571,51 @@ mod tests {
         assert_eq!(run.status, "failed", "the lost attempt is stamped failed");
         let order = store.work_order_detail(order_id).await.unwrap().unwrap();
         assert_eq!(order.status, "dispatched", "the work returns to the pool");
+    }
+
+    #[tokio::test]
+    async fn fetch_diff_routes_to_the_peer_that_ran_the_run() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, true); // scripted: finishes the run
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+
+        let (order_id, run_id) = seeded_run(&store).await;
+        host.dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        // Live run: diff is fetchable while the peer holds the run…
+        assert!(host.owns(run_id).await);
+        assert!(host.knows_run(run_id).await);
+        let diff = host.fetch_diff(run_id).await.expect("live diff fetch");
+        assert_eq!(diff, format!("fake diff for run {run_id}"));
+
+        // …and still fetchable after the terminal event closed it out.
+        assert!(
+            eventually(|| async { !host.owns(run_id).await }).await,
+            "finished run is no longer owned"
+        );
+        let diff = host
+            .fetch_diff(run_id)
+            .await
+            .expect("finished-run diff fetch still routes");
+        assert_eq!(diff, format!("fake diff for run {run_id}"));
+
+        // A run the fleet never saw: honest error, no wire call.
+        let err = host
+            .fetch_diff(run_id + 100000)
+            .await
+            .expect_err("unknown run");
+        assert!(err.contains("no peer run"), "{err}");
+        node.abort();
     }
 
     #[tokio::test]

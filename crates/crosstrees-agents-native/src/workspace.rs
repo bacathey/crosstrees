@@ -42,7 +42,10 @@ async fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, WorkspaceError
 
 /// A run's isolated git workspace: a worktree of the operator's repo, on a
 /// freshly-created feature branch, rooted at a caller-provided directory.
-#[derive(Debug)]
+///
+/// Cloning is cheap (paths and strings only) and lets a node keep a
+/// registered handle for [`Self::diff`] while the original drives a live run.
+#[derive(Debug, Clone)]
 pub struct RunWorkspace {
     repo: PathBuf,
     worktree: PathBuf,

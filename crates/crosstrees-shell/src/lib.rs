@@ -210,9 +210,19 @@ async fn run_events(
     manager.events(run_id, after_seq).await
 }
 
-/// The run's cumulative diff.
+/// The run's cumulative diff — local, or fetched from the peer that ran it
+/// when the fleet holds the run's workspace.
 #[tauri::command]
-async fn run_diff(manager: State<'_, RunManager>, run_id: i64) -> Result<String, String> {
+async fn run_diff(
+    manager: State<'_, RunManager>,
+    app: tauri::AppHandle,
+    run_id: i64,
+) -> Result<String, String> {
+    if let Some(host) = app.try_state::<Arc<fleet_host::FleetHost>>() {
+        if host.knows_run(run_id).await {
+            return host.fetch_diff(run_id).await;
+        }
+    }
     manager.diff(run_id).await
 }
 

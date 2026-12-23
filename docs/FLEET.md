@@ -126,7 +126,11 @@ That is the Phase 3 exit-criteria behavior, end to end.
   Same-host or firewalled-multicast networks may not see candidates; the
   section says so and manual pairing always works. Short-code confirmation
   display and WAN token pairing are the remaining pairing-UX items.
-- Peer runs report events and outcomes; the peer's *diff* stays in its
-  worktree on the peer machine until a diff-fetch wire method lands.
+- Peer run diffs travel over the wire (`run.diff`): the controller fetches
+  the peer's worktree diff (committed + dirty + untracked) for live and
+  finished peer runs. Both registries are in memory — a **node restart**
+  answers RUN_NOT_FOUND for its past runs (the worktree is still on disk;
+  the record is not), and the controller forgets peer-run attribution when
+  it restarts.
 - The controller must be able to reach the peer's *controller* port only —
   peers make all connections outbound.

@@ -21,8 +21,9 @@ use crosstrees_fleet::{node_handshake, NodeIdentity, Session};
 use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
-    method, Assignment, AssignmentAck, ControlAck, Heartbeat, HeartbeatAck, LeaseRenew,
-    LeaseRenewAck, NodeCapabilities, NodeKind, RunControl as WireRunControl, RunEvent,
+    method, Assignment, AssignmentAck, ControlAck, FetchDiff, FetchDiffAck, Heartbeat,
+    HeartbeatAck, LeaseRenew, LeaseRenewAck, NodeCapabilities, NodeKind,
+    RunControl as WireRunControl, RunEvent,
 };
 
 use crate::bridge::to_run_event_kind;
@@ -55,6 +56,12 @@ pub struct PeerNode {
     provider: Arc<dyn ModelProvider>,
     /// Live runs by control-plane run id, for pause/resume/kill.
     controls: Arc<Mutex<HashMap<i64, RunControl>>>,
+    /// Diff handles by run id, for `run.diff`. Registered when a workspace is
+    /// created so live *and* finished runs can be diffed; worktrees are never
+    /// cleaned up, so entries live for the node's lifetime. The map is in
+    /// memory — a node restart loses it (runs answer RUN_NOT_FOUND until the
+    /// worktree is re-registered).
+    workspaces: Arc<Mutex<HashMap<i64, RunWorkspace>>>,
 }
 
 impl PeerNode {
@@ -76,6 +83,7 @@ impl PeerNode {
             config,
             provider,
             controls: Arc::new(Mutex::new(HashMap::new())),
+            workspaces: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -168,6 +176,7 @@ impl PeerNode {
                         let assignment_clone = assignment.clone();
                         let provider = Arc::clone(&self.provider);
                         let controls = Arc::clone(&self.controls);
+                        let workspaces = Arc::clone(&self.workspaces);
                         let workspaces_dir = self.config.workspaces_dir.clone();
                         tokio::spawn(async move {
                             if let Err(e) = execute_assignment(
@@ -175,6 +184,7 @@ impl PeerNode {
                                 assignment_clone,
                                 provider,
                                 controls,
+                                workspaces,
                                 control,
                                 &workspaces_dir,
                             )
@@ -183,6 +193,68 @@ impl PeerNode {
                                 eprintln!("crosstrees-node: run failed: {e}");
                             }
                         });
+                    }
+                    method::RUN_DIFF => {
+                        // A malformed request gets an honest error — it must
+                        // not take the session (and every other run) down.
+                        let fetch: FetchDiff = match serde_json::from_value(
+                            request.params.clone().unwrap_or_default(),
+                        ) {
+                            Ok(fetch) => fetch,
+                            Err(e) => {
+                                let _ = session.respond_err(
+                                    request.id,
+                                    RpcError::new(
+                                        error_code::INVALID_PARAMS,
+                                        format!("malformed fetch-diff: {e}"),
+                                    ),
+                                );
+                                continue;
+                            }
+                        };
+                        // Clone the handle out, then run git outside the lock.
+                        let handle = {
+                            let workspaces = self.workspaces.lock().await;
+                            workspaces.get(&fetch.run_id).cloned()
+                        };
+                        match handle {
+                            Some(workspace) => match workspace.diff().await {
+                                Ok(diff) => {
+                                    session
+                                        .respond(
+                                            request.id,
+                                            serde_json::to_value(FetchDiffAck { diff })
+                                                .expect("ack is valid JSON"),
+                                        )
+                                        .map_err(|e| {
+                                            RpcError::new(error_code::INTERNAL_ERROR, e.to_string())
+                                        })?;
+                                }
+                                Err(e) => {
+                                    let _ = session.respond_err(
+                                        request.id,
+                                        RpcError::new(
+                                            error_code::INTERNAL_ERROR,
+                                            format!("diff failed: {e}"),
+                                        ),
+                                    );
+                                }
+                            },
+                            None => {
+                                // The registry is in memory: a node restart
+                                // forgets every run it ever executed.
+                                let _ = session.respond_err(
+                                    request.id,
+                                    RpcError::new(
+                                        error_code::RUN_NOT_FOUND,
+                                        format!(
+                                            "no workspace record for run {} — node may have restarted",
+                                            fetch.run_id
+                                        ),
+                                    ),
+                                );
+                            }
+                        }
                     }
                     m @ (method::PAUSE | method::RESUME | method::KILL) => {
                         let control: WireRunControl =
@@ -283,6 +355,7 @@ async fn execute_assignment(
     assignment: Assignment,
     provider: Arc<dyn ModelProvider>,
     controls: Arc<Mutex<HashMap<i64, RunControl>>>,
+    workspaces: Arc<Mutex<HashMap<i64, RunWorkspace>>>,
     control: RunControl,
     workspaces_dir: &Path,
 ) -> Result<(), RpcError> {
@@ -302,6 +375,11 @@ async fn execute_assignment(
                 ));
             }
         };
+
+    // Register a diff handle so `run.diff` serves this run — live and after
+    // it finishes. The worktree itself is never cleaned up, so the entry stays
+    // valid for the node's lifetime.
+    workspaces.lock().await.insert(run_id, workspace.clone());
 
     // Event pipe: local AgentEvents cross the bridge and ride to the
     // controller as an ordered run.event stream with per-run sequence numbers.
@@ -453,6 +531,55 @@ mod tests {
                 Ok(StreamEvent::Done),
             ])
             .boxed()
+        }
+    }
+
+    /// A provider that asks for `write_file` on its first completion and
+    /// answers in prose afterwards — the run leaves a real diff in its
+    /// worktree, which `run.diff` must serve.
+    struct WritingProvider {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ModelProvider for WritingProvider {
+        fn id(&self) -> &str {
+            "writing"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "stub".into(),
+            }
+        }
+        fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                futures::stream::iter(vec![
+                    Ok(StreamEvent::ToolCallStart {
+                        index: 0,
+                        call_id: Some("c1".into()),
+                        name: Some("write_file".into()),
+                    }),
+                    Ok(StreamEvent::ToolCallArgumentsDelta {
+                        index: 0,
+                        arguments: r#"{"path":"hello.txt","content":"hi from peer"}"#.into(),
+                    }),
+                    Ok(StreamEvent::Done),
+                ])
+                .boxed()
+            } else {
+                futures::stream::iter(vec![
+                    Ok(StreamEvent::ContentDelta("wrote the file".into())),
+                    Ok(StreamEvent::Done),
+                ])
+                .boxed()
+            }
         }
     }
 
@@ -781,6 +908,68 @@ mod tests {
             .expect("node notices the closed session")
             .expect("node task joins");
         assert!(outcome.is_err(), "closed session surfaces as an error");
+    }
+
+    #[tokio::test]
+    async fn run_diff_serves_the_workspace_of_a_run_it_executed() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = Listener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let identity = NodeIdentity::generate();
+        let (mut events, cmds, controller) = spawn_controller(listener, identity.clone(), false);
+        let node = start_node(
+            url,
+            identity,
+            workspaces.path(),
+            Arc::new(WritingProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+
+        let _ack = assign(&cmds, repo_dir.path(), 55).await;
+        let collected = collect_until_finished(&mut events).await;
+        assert_ordered_seq(&collected);
+        match &collected.last().expect("RunFinished last").event {
+            RunEventKind::RunFinished {
+                outcome: WireOutcome::FinalAnswer { content },
+            } => assert!(content.contains("wrote the file"), "{content}"),
+            other => panic!("expected FinalAnswer, got {other:?}"),
+        }
+
+        // The run's tool call wrote hello.txt; the node serves its diff.
+        let result = call_node(
+            &cmds,
+            method::RUN_DIFF,
+            serde_json::to_value(FetchDiff { run_id: 55 }).expect("fetch is valid JSON"),
+        )
+        .await
+        .expect("node answers run.diff");
+        let ack: FetchDiffAck = serde_json::from_value(result).expect("fetch-diff ack");
+        assert!(ack.diff.contains("hello.txt"), "{}", ack.diff);
+        assert!(ack.diff.contains("hi from peer"), "{}", ack.diff);
+
+        // A run the node never executed → RUN_NOT_FOUND.
+        let err = call_node(
+            &cmds,
+            method::RUN_DIFF,
+            serde_json::to_value(FetchDiff { run_id: 999 }).expect("fetch is valid JSON"),
+        )
+        .await
+        .expect_err("unknown run must error");
+        assert_eq!(err.code, error_code::RUN_NOT_FOUND, "{err}");
+
+        // Malformed params → INVALID_PARAMS.
+        let err = call_node(&cmds, method::RUN_DIFF, json!({"run_id": "nope"}))
+            .await
+            .expect_err("malformed params must error");
+        assert_eq!(err.code, error_code::INVALID_PARAMS, "{err}");
+
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), node).await;
     }
 
     #[tokio::test]

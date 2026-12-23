@@ -44,6 +44,9 @@ pub mod method {
     pub const RESUME: &str = "run.resume";
     /// Controller → node: kill a run.
     pub const KILL: &str = "run.kill";
+    /// Controller → node: fetch a run's workspace diff (the work lives on
+    /// the peer until a landing path exists).
+    pub const RUN_DIFF: &str = "run.diff";
     /// Node → controller: liveness ping (lease renewal piggybacks on it).
     pub const HEARTBEAT: &str = "heartbeat";
     /// Node → controller: renew a lease explicitly.
@@ -179,6 +182,21 @@ pub struct LeaseRenewAck {
     pub lease_id: String,
     /// Seconds until the lease lapses from now.
     pub lease_expires_in_secs: u64,
+}
+
+/// Controller → node request: give me the diff for this run's workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchDiff {
+    /// The control-plane run whose worktree diff is requested.
+    pub run_id: i64,
+}
+
+/// Node → controller answer to [`FetchDiff`]: the run's cumulative diff
+/// (committed + dirty + untracked), empty when the worktree is clean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchDiffAck {
+    /// Unified diff text, as `git diff` renders it.
+    pub diff: String,
 }
 
 /// Payload shared by run.pause / run.resume / run.kill.
@@ -408,6 +426,10 @@ mod tests {
         round_trip(&HeartbeatAck {});
         round_trip(&RunControl { run_id: 12 });
         round_trip(&ControlAck { run_id: 12 });
+        round_trip(&FetchDiff { run_id: 12 });
+        round_trip(&FetchDiffAck {
+            diff: "diff --git a/a b/a\n+hi\n".into(),
+        });
     }
 
     #[test]
