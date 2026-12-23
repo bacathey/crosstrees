@@ -584,6 +584,11 @@ impl RunManager {
             )
             .await
             .map_err(fmt)?;
+
+        // Trigger (ARCHITECTURE §4): plan approval fires a dispatch pass.
+        // Best-effort — the approval itself must not fail because of the
+        // pass, and every decision it takes is audited with provenance.
+        let _ = self.dispatch_ready().await;
         Ok(())
     }
 
@@ -1520,6 +1525,55 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn plan_approval_triggers_dispatch_pass() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+        store.set_plan_status(plan.id, "in_review").await.unwrap();
+        // A work order on the plan, approved but plan-gated out of the queue.
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                Some(plan.id),
+                "do it",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"]}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile(
+                "rusty",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                None,
+                "{}",
+                true,
+            )
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        // Before approval: the plan gate keeps the order out of the queue.
+        assert!(manager.dispatch_ready().await.unwrap().is_empty());
+
+        // Approving the plan fires the dispatch pass: the order is assigned.
+        manager.approve_plan(plan.id).await.unwrap();
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
     }
 
     #[tokio::test]
