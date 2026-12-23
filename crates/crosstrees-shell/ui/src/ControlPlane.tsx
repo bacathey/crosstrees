@@ -13,11 +13,14 @@ import {
   fetchDefects,
   fetchDelivery,
   fetchEvidence,
+  dispatchToFleet,
   fetchFleetListenerUrl,
   fetchFleetNodes,
+  fetchFleetSettings,
   fetchMilestones,
   fleetPair,
   fleetUnpair,
+  saveFleetSettings,
   fetchOrchestratorSettings,
   fetchPlans,
   fetchTriggerSettings,
@@ -214,6 +217,11 @@ export default function ControlPlane() {
   const [fleetNodeId, setFleetNodeId] = useState("");
   const [fleetEndpoint, setFleetEndpoint] = useState("");
   const [fleetMsg, setFleetMsg] = useState<string | null>(null);
+  // Peer-run defaults (repo path on the peer + preferred model) and the
+  // fleet dispatch pass (route dispatched orders to peers).
+  const [fleetRepo, setFleetRepo] = useState("");
+  const [fleetModel, setFleetModel] = useState("");
+  const [fleetDispatchCount, setFleetDispatchCount] = useState("");
   // Trigger bus settings (timer + git-ref watch).
   const [timerSecs, setTimerSecs] = useState("0");
   const [watchRepo, setWatchRepo] = useState("");
@@ -263,12 +271,15 @@ export default function ControlPlane() {
   // a fleet hiccup never breaks the board, and the board never breaks the fleet.
   const refreshFleet = useCallback(async () => {
     try {
-      const [nodes, listenerUrl] = await Promise.all([
+      const [nodes, listenerUrl, settings] = await Promise.all([
         fetchFleetNodes(),
         fetchFleetListenerUrl(),
+        fetchFleetSettings(),
       ]);
       setFleetNodes(nodes ?? []);
       setFleetListenerUrl(listenerUrl ?? "");
+      setFleetRepo(settings?.repo ?? "");
+      setFleetModel(settings?.model ?? "");
     } catch {
       /* the fleet host may not be running; the section says so */
       setFleetNodes([]);
@@ -317,6 +328,38 @@ export default function ControlPlane() {
       setFleetNodeId("");
       setFleetEndpoint("");
       setFleetMsg("paired");
+      await refreshFleet();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onSaveFleetSettings = async () => {
+    setFleetMsg(null);
+    setError(null);
+    try {
+      await saveFleetSettings({ repo: fleetRepo.trim(), model: fleetModel.trim() });
+      setFleetMsg("saved");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // The fleet dispatch pass: route dispatched orders to the connected peers
+  // under lease. The board refreshes because routed orders leave the pool.
+  const onFleetDispatch = async () => {
+    setFleetMsg(null);
+    setError(null);
+    try {
+      const count = fleetDispatchCount.trim() === "" ? null : Number(fleetDispatchCount);
+      const records = await dispatchToFleet(count);
+      setFleetDispatchCount("");
+      setFleetMsg(
+        records.length === 0
+          ? "no orders routed"
+          : `routed ${records.length} order(s) to the fleet`,
+      );
+      await refresh();
       await refreshFleet();
     } catch (e) {
       setError(String(e));
@@ -735,6 +778,58 @@ export default function ControlPlane() {
               {fleetMsg}
             </span>
           )}
+        </form>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onSaveFleetSettings();
+          }}
+          className="fleet-settings"
+        >
+          <label>
+            Peer repo path
+            <input
+              aria-label="Fleet repo path"
+              data-testid="fleet-repo"
+              value={fleetRepo}
+              onChange={(e) => setFleetRepo(e.target.value)}
+              placeholder="/path/to/repo on the peer machine"
+            />
+          </label>{" "}
+          <label>
+            Peer model
+            <input
+              aria-label="Fleet model"
+              data-testid="fleet-model"
+              value={fleetModel}
+              onChange={(e) => setFleetModel(e.target.value)}
+              placeholder="empty = node default"
+            />
+          </label>{" "}
+          <button type="submit" data-testid="fleet-settings-save">
+            Save fleet settings
+          </button>
+        </form>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onFleetDispatch();
+          }}
+          className="fleet-dispatch"
+        >
+          <label>
+            Orders to route
+            <input
+              aria-label="Fleet dispatch count"
+              data-testid="fleet-dispatch-count"
+              value={fleetDispatchCount}
+              onChange={(e) => setFleetDispatchCount(e.target.value)}
+              placeholder="empty = all"
+            />
+          </label>{" "}
+          <button type="submit" data-testid="fleet-dispatch-go">
+            Dispatch to fleet
+          </button>
         </form>
         <button onClick={() => void refreshFleet()}>Refresh fleet</button>
       </div>

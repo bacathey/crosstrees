@@ -173,6 +173,17 @@ impl Store {
         Ok(())
     }
 
+    /// Attribute a run to the peer node executing it (`runs.node_id`,
+    /// NULL until assigned). Caller validates the node row exists.
+    pub async fn set_run_node(&self, run_id: i64, node_row_id: i64) -> Result<(), StoreError> {
+        sqlx::query("UPDATE runs SET node_id = ? WHERE id = ?")
+            .bind(node_row_id)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Record a heartbeat: node online, seen now.
     pub async fn mark_node_online(&self, node_row_id: i64) -> Result<(), StoreError> {
         sqlx::query(

@@ -28,6 +28,35 @@ use crosstrees_store::fleet::NodeRow;
 use crosstrees_store::Store;
 use serde::{Deserialize, Serialize};
 
+/// Settings key: the repository path used for peer runs — it must exist on
+/// the **peer's** filesystem (the node cuts its run worktree from it).
+pub const FLEET_REPO_KEY: &str = "fleet_repo";
+/// Settings key: the model preferred for peer runs (empty = the node's own
+/// configured default).
+pub const FLEET_MODEL_KEY: &str = "fleet_model";
+
+/// Peer-run defaults, persisted in the store settings table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetSettings {
+    /// Repository path on the peer's filesystem (empty = unset).
+    pub repo: String,
+    /// Preferred model (empty = the node's default).
+    pub model: String,
+}
+
+/// One order routed to a peer by the fleet dispatch pass (fleet-view report).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetDispatchRecord {
+    /// The work order that was routed.
+    pub work_order_id: i64,
+    /// The run row created for the peer attempt.
+    pub run_id: i64,
+    /// The peer's wire identity (hex Ed25519 key).
+    pub node_id: String,
+    /// The peer's registry label, for human-readable reports.
+    pub node_label: String,
+}
+
 /// What the controller needs to host a fleet listener.
 #[derive(Debug, Clone)]
 pub struct FleetHostConfig {
@@ -185,6 +214,212 @@ impl FleetHost {
     /// Every registry row (fleet view).
     pub async fn nodes(&self) -> Result<Vec<NodeRow>, String> {
         self.store.list_nodes().await.map_err(fmt)
+    }
+
+    // ---- fleet settings (peer-run defaults) ----
+
+    /// The peer repository path and preferred model, as persisted settings.
+    /// The repo path must exist **on the peer's filesystem** — the node cuts
+    /// its run worktree from it.
+    pub async fn fleet_settings(&self) -> Result<FleetSettings, String> {
+        Ok(FleetSettings {
+            repo: self
+                .store
+                .get_setting(FLEET_REPO_KEY)
+                .await
+                .map_err(fmt)?
+                .unwrap_or_default(),
+            model: self
+                .store
+                .get_setting(FLEET_MODEL_KEY)
+                .await
+                .map_err(fmt)?
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Persist the peer repository path (empty = unset) and preferred model
+    /// (empty = the node's own default).
+    pub async fn set_fleet_settings(&self, repo: &str, model: &str) -> Result<(), String> {
+        self.store
+            .set_setting(FLEET_REPO_KEY, repo.trim())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(FLEET_MODEL_KEY, model.trim())
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// The fleet dispatch pass: route up to `limit` work orders in
+    /// `dispatched` from the active project to the connected peers,
+    /// round-robin. Each routed order gets a run row attributed to its peer
+    /// (`runs.node_id`), moves `dispatched → running`, and is assigned under
+    /// lease. An order whose assign is refused rolls back to `dispatched`
+    /// (run stamped failed) so a local executor or a later pass can take it.
+    pub async fn dispatch_ready_orders(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<FleetDispatchRecord>, String> {
+        let repo = {
+            let s = self.fleet_settings().await?.repo;
+            if s.trim().is_empty() {
+                return Err(
+                    "set the fleet repository path first (the repo path on the peer's filesystem)"
+                        .into(),
+                );
+            }
+            s
+        };
+        let model = {
+            let m = self.fleet_settings().await?.model;
+            if m.trim().is_empty() {
+                None
+            } else {
+                Some(m)
+            }
+        };
+        // Connected peers, each joined with its registry row (the lease and
+        // run attribution reference the row id, the wire references the key).
+        let peers: Vec<(String, NodeRow)> = {
+            let mut out = Vec::new();
+            for node_id in self.peers.lock().await.keys() {
+                if let Ok(Some(row)) = self.store.node_by_identity(node_id).await {
+                    out.push((node_id.clone(), row));
+                }
+            }
+            out
+        };
+        if peers.is_empty() {
+            return Err(
+                "no connected peer nodes — pair a node and start it against this controller".into(),
+            );
+        }
+        let Some(project) = self.store.active_project().await.map_err(fmt)? else {
+            return Ok(Vec::new());
+        };
+        let mut dispatched: Vec<crosstrees_store::control_plane::WorkOrderDetail> = self
+            .store
+            .list_work_orders(project.id)
+            .await
+            .map_err(fmt)?
+            .into_iter()
+            .filter(|o| o.status == states::WorkOrderStatus::Dispatched.as_str())
+            .collect();
+        if let Some(n) = limit {
+            dispatched.truncate(n);
+        }
+
+        let mut records = Vec::new();
+        let mut peer_iter = peers.into_iter().cycle();
+        for order in dispatched {
+            let (node_id, node_row) = peer_iter
+                .next()
+                .expect("cycle over a non-empty peer list never ends");
+            let goal = if order.body.trim().is_empty() {
+                order.title.clone()
+            } else {
+                format!("{}\n\n{}", order.title, order.body)
+            };
+            let run = self
+                .store
+                .create_run_with_meta(
+                    order.id,
+                    "fleet",
+                    model.as_deref().unwrap_or(""),
+                    "implement",
+                )
+                .await
+                .map_err(fmt)?;
+            self.store
+                .set_run_node(run.id, node_row.id)
+                .await
+                .map_err(fmt)?;
+            self.store
+                .set_run_status(run.id, "running")
+                .await
+                .map_err(fmt)?;
+            let from = states::WorkOrderStatus::parse(&order.status).ok_or_else(|| {
+                format!(
+                    "work order {} has unknown status {:?}",
+                    order.id, order.status
+                )
+            })?;
+            states::transition(from, states::WorkOrderStatus::Running)
+                .map_err(|e| e.to_string())?;
+            self.store
+                .set_work_order_status(order.id, states::WorkOrderStatus::Running.as_str())
+                .await
+                .map_err(fmt)?;
+
+            let result = self
+                .dispatch(
+                    &node_id,
+                    PeerDispatch {
+                        run_id: run.id,
+                        work_order_id: order.id,
+                        goal,
+                        repo: repo.clone(),
+                        branch: None,
+                        kind: "implement".into(),
+                        model: model.clone(),
+                        max_iterations: None,
+                        max_tokens: None,
+                    },
+                )
+                .await;
+            match result {
+                Ok(assignment_id) => {
+                    self.store
+                        .append_audit(
+                            "fleet",
+                            "fleet_dispatched",
+                            &serde_json::json!({
+                                "work_order_id": order.id,
+                                "run_id": run.id,
+                                "node_id": node_id,
+                                "node_label": node_row.label,
+                                "assignment_id": assignment_id,
+                            }),
+                        )
+                        .await
+                        .map_err(fmt)?;
+                    records.push(FleetDispatchRecord {
+                        work_order_id: order.id,
+                        run_id: run.id,
+                        node_id: node_id.clone(),
+                        node_label: node_row.label,
+                    });
+                }
+                Err(error) => {
+                    // The peer refused: the order goes back to the pool, the
+                    // orphaned attempt is stamped honestly.
+                    let _ = self.store.set_run_status(run.id, "failed").await;
+                    let _ = self
+                        .store
+                        .set_work_order_status(
+                            order.id,
+                            states::WorkOrderStatus::Dispatched.as_str(),
+                        )
+                        .await;
+                    self.store
+                        .append_audit(
+                            "fleet",
+                            "fleet_dispatch_failed",
+                            &serde_json::json!({
+                                "work_order_id": order.id,
+                                "run_id": run.id,
+                                "node_id": node_id,
+                                "error": error,
+                            }),
+                        )
+                        .await
+                        .map_err(fmt)?;
+                }
+            }
+        }
+        Ok(records)
     }
 
     /// Nodes with a live, handshaken session right now.
@@ -814,6 +1049,43 @@ mod tests {
         })
     }
 
+    /// A project with `count` work orders sitting in `dispatched`; returns
+    /// their ids.
+    async fn seed_dispatched(store: &Store, count: usize) -> Vec<i64> {
+        let project = store
+            .create_active_project("fleet dispatch test")
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for i in 0..count {
+            let order = store
+                .create_work_order(project.id, &format!("peer job {i}"))
+                .await
+                .unwrap();
+            store
+                .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
+                .await
+                .unwrap();
+            ids.push(order.id);
+        }
+        ids
+    }
+
+    /// A fake peer that refuses every assignment.
+    fn spawn_rejecting_node(session: Session) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Some(incoming) = session.next_incoming().await {
+                let crosstrees_protocol::jsonrpc::Incoming::Request(request) = incoming else {
+                    continue;
+                };
+                let _ = session.respond_err(
+                    request.id,
+                    RpcError::new(error_code::INVALID_PARAMS, "no, not today"),
+                );
+            }
+        })
+    }
+
     fn dispatch_req(run_id: i64, work_order_id: i64) -> PeerDispatch {
         PeerDispatch {
             run_id,
@@ -942,6 +1214,90 @@ mod tests {
         )
         .await;
         assert!(result.is_err(), "unpaired hello must be refused");
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_routes_orders_to_peers_under_lease() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, false); // silent: holds the runs
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+
+        // No repo configured: the pass refuses honestly instead of guessing.
+        assert!(host.dispatch_ready_orders(None).await.is_err());
+        host.set_fleet_settings("/home/builder/game", "peer-model")
+            .await
+            .unwrap();
+
+        let order_ids = seed_dispatched(&store, 3).await;
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert_eq!(
+            records.len(),
+            3,
+            "every dispatched order routes to the peer"
+        );
+        for (record, order_id) in records.iter().zip(&order_ids) {
+            assert_eq!(&record.work_order_id, order_id);
+            assert_eq!(record.node_label, "workshop");
+            let order = store.work_order_detail(*order_id).await.unwrap().unwrap();
+            assert_eq!(order.status, "running", "routed orders leave the pool");
+            let run = store.run(record.run_id).await.unwrap().unwrap();
+            assert_eq!(run.status, "running");
+            assert_eq!(run.model, "peer-model", "the preferred model rides along");
+            // The run is attributed to the peer and holds exactly one lease.
+            let leases = store.active_leases_for_run(record.run_id).await.unwrap();
+            assert_eq!(leases.len(), 1);
+        }
+
+        // A second pass finds nothing left in the pool.
+        assert!(host.dispatch_ready_orders(None).await.unwrap().is_empty());
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_rolls_back_an_order_the_peer_refuses() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("grumpy", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_rejecting_node(session);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+        host.set_fleet_settings("/home/builder/game", "")
+            .await
+            .unwrap();
+
+        let order_ids = seed_dispatched(&store, 1).await;
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert!(
+            records.is_empty(),
+            "a refused order is not reported as routed"
+        );
+        let order = store
+            .work_order_detail(order_ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(order.status, "dispatched", "the order returns to the pool");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(
+            audit.iter().any(|e| e.kind == "fleet_dispatch_failed"),
+            "the refusal is audited: {audit:?}"
+        );
+        node.abort();
     }
 
     #[tokio::test]

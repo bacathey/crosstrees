@@ -466,6 +466,35 @@ async fn fleet_unpair(
     host.unpair(&node_id).await
 }
 
+/// Peer-run defaults: the repo path on the peer's filesystem + preferred model.
+#[tauri::command]
+async fn get_fleet_settings(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<fleet_host::FleetSettings, String> {
+    host.fleet_settings().await
+}
+
+/// Save the peer-run defaults.
+#[tauri::command]
+async fn set_fleet_settings(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+    repo: String,
+    model: String,
+) -> Result<(), String> {
+    host.set_fleet_settings(&repo, &model).await
+}
+
+/// The fleet dispatch pass: route dispatched work orders to the connected
+/// peers under lease (`limit` caps how many; null = all). Returns the orders
+/// actually routed.
+#[tauri::command]
+async fn dispatch_fleet(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+    limit: Option<u32>,
+) -> Result<Vec<fleet_host::FleetDispatchRecord>, String> {
+    host.dispatch_ready_orders(limit.map(|n| n as usize)).await
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -510,7 +539,10 @@ pub fn run() {
             fleet_nodes,
             fleet_listener_url,
             fleet_pair,
-            fleet_unpair
+            fleet_unpair,
+            get_fleet_settings,
+            set_fleet_settings,
+            dispatch_fleet
         ])
         .setup(|app| {
             let config = manager::default_config();

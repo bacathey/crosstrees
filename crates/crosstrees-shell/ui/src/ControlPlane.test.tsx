@@ -134,6 +134,9 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     fleet_listener_url: async () => "ws://127.0.0.1:8710",
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
+    get_fleet_settings: async () => ({ repo: "", model: "" }),
+    set_fleet_settings: async () => null,
+    dispatch_fleet: async () => [],
     ...overrides,
   });
 }
@@ -783,6 +786,45 @@ describe("ControlPlane", () => {
     // The refreshed list shows the newly paired node.
     expect(await screen.findByText("workshop-laptop")).toBeTruthy();
     expect(screen.getByTestId("fleet-msg").textContent).toBe("paired");
+  });
+
+  it("routes dispatched orders to the fleet", async () => {
+    defaultRoute({
+      dispatch_fleet: async (args: any) => {
+        expect(args.limit).toBe(2);
+        return [
+          { work_order_id: 6, run_id: 90, node_id: "ab", node_label: "workshop" },
+          { work_order_id: 3, run_id: 91, node_id: "ab", node_label: "workshop" },
+        ];
+      },
+    });
+    render(<ControlPlane />);
+    const input = await screen.findByTestId("fleet-dispatch-count");
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.click(screen.getByTestId("fleet-dispatch-go"));
+    const msg = await screen.findByTestId("fleet-msg");
+    await waitFor(() =>
+      expect(msg.textContent).toBe("routed 2 order(s) to the fleet"),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("dispatch_fleet", { limit: 2 });
+  });
+
+  it("saves the peer repo path and model", async () => {
+    render(<ControlPlane />);
+    await screen.findByTestId("fleet");
+    fireEvent.change(screen.getByTestId("fleet-repo"), {
+      target: { value: "/home/builder/game" },
+    });
+    fireEvent.change(screen.getByTestId("fleet-model"), {
+      target: { value: "qwen2.5-coder:7b" },
+    });
+    fireEvent.click(screen.getByTestId("fleet-settings-save"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_fleet_settings", {
+        repo: "/home/builder/game",
+        model: "qwen2.5-coder:7b",
+      }),
+    );
   });
 
   it("unpairs a node from the fleet list", async () => {

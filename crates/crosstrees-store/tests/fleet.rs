@@ -104,6 +104,21 @@ async fn heartbeats_and_capabilities_update_the_registry() {
 }
 
 #[tokio::test]
+async fn run_attribution_points_at_the_executing_node() {
+    let s = store().await;
+    let (_wo, run_id) = seed_run(&s).await;
+    let node_row = s.pair_node("peer", "workshop", "id-1", None).await.unwrap();
+    // Unassigned until a dispatch attributes it (runs.node_id is NULL at birth).
+    s.set_run_node(run_id, node_row).await.unwrap();
+    let attributed: Option<i64> = sqlx::query_scalar("SELECT node_id FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(attributed, Some(node_row));
+}
+
+#[tokio::test]
 async fn lease_grant_renew_release_round_trip() {
     let s = store().await;
     let (_wo, run_id) = seed_run(&s).await;

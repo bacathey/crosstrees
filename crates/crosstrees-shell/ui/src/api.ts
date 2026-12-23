@@ -402,6 +402,36 @@ export function fleetUnpair(nodeId: string): Promise<boolean> {
   return invoke<boolean>("fleet_unpair", { nodeId });
 }
 
+/** Peer-run defaults: repo path on the peer + preferred model. */
+export interface FleetSettings {
+  repo: string;
+  model: string;
+}
+
+export function fetchFleetSettings(): Promise<FleetSettings> {
+  return invoke<FleetSettings>("get_fleet_settings");
+}
+
+export function saveFleetSettings(args: {
+  repo: string;
+  model: string;
+}): Promise<void> {
+  return invoke<void>("set_fleet_settings", { repo: args.repo, model: args.model });
+}
+
+/** One order routed to a peer by the fleet dispatch pass. */
+export interface FleetDispatchRecord {
+  work_order_id: number;
+  run_id: number;
+  node_id: string;
+  node_label: string;
+}
+
+/** Route dispatched work orders to the connected peers under lease. */
+export function dispatchToFleet(count: number | null): Promise<FleetDispatchRecord[]> {
+  return invoke<FleetDispatchRecord[]>("dispatch_fleet", { limit: count });
+}
+
 export function dispatchReady(): Promise<unknown[]> {
   return invoke<unknown[]>("dispatch_ready");
 }
