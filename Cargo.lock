@@ -595,7 +595,9 @@ version = "0.0.0"
 dependencies = [
  "crosstrees-agents-native",
  "crosstrees-core",
+ "crosstrees-fleet",
  "crosstrees-harness",
+ "crosstrees-protocol",
  "crosstrees-store",
  "futures",
  "serde",

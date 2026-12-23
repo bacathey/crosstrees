@@ -1694,7 +1694,7 @@ fn work_order_goal(wo: &WorkOrderDetail) -> String {
 /// Advance the kanban lifecycle when a run finishes: the work order that
 /// produced the run moves `running → review` (final answer), `failed`, or
 /// `cancelled`. Best-effort — runs whose order is not in flight are skipped.
-async fn stamp_work_order_lifecycle(
+pub(crate) async fn stamp_work_order_lifecycle(
     store: &Store,
     run_id: i64,
     outcome_kind: &str,

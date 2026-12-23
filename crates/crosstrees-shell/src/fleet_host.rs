@@ -1,0 +1,951 @@
+//! The controller-side fleet runtime: accept peers, dispatch assignments
+//! under leases, observe peer runs, and reclaim lapsed work (ARCHITECTURE
+//! §5.1–5.3, Phase 3 step 5).
+//!
+//! [`FleetHost`] owns the listen socket and the paired-node sessions. The
+//! store's `nodes` table **is** the pairing allowlist (ADR 0016): a node is
+//! accepted only after its Ed25519 challenge-response verifies against a
+//! paired identity. Dispatch creates a lease (`lease_id == assignment_id`)
+//! before the node's ack can start work; heartbeat renewals extend leases;
+//! a terminal `run.event` releases the lease and advances the kanban; and
+//! the reclaim sweep returns lapsed work to the dispatch pool.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
+
+use crosstrees_core::states;
+
+use crosstrees_fleet::handshake::random_nonce;
+use crosstrees_fleet::{transport::Listener, Allowlist, Session};
+use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
+use crosstrees_protocol::messages::{
+    method, Assignment, AssignmentAck, ControlAck, Heartbeat, HeartbeatAck, LeaseRenew,
+    LeaseRenewAck, RunControl as WireRunControl, RunEvent, RunEventKind, RunOutcome as WireOutcome,
+};
+use crosstrees_store::fleet::NodeRow;
+use crosstrees_store::Store;
+use serde::{Deserialize, Serialize};
+
+/// What the controller needs to host a fleet listener.
+#[derive(Debug, Clone)]
+pub struct FleetHostConfig {
+    /// Address to listen on, e.g. `0.0.0.0:8710`.
+    pub listen_addr: String,
+    /// Lease lifetime granted to assignments, in seconds.
+    pub lease_ttl_secs: u64,
+    /// How often the reclaim sweep runs, in seconds.
+    pub reclaim_interval_secs: u64,
+}
+
+impl Default for FleetHostConfig {
+    fn default() -> Self {
+        Self {
+            listen_addr: "0.0.0.0:8710".into(),
+            lease_ttl_secs: 60,
+            reclaim_interval_secs: 5,
+        }
+    }
+}
+
+/// What a dispatch carries: the run row must already exist (the caller —
+/// dispatch integration or a test — creates it and moves the work order).
+#[derive(Debug, Clone)]
+pub struct PeerDispatch {
+    /// The control-plane run this assignment drives.
+    pub run_id: i64,
+    /// The work order being implemented (carried for the assignment record).
+    pub work_order_id: i64,
+    /// Goal text for the executor.
+    pub goal: String,
+    /// Repository path on the peer's filesystem.
+    pub repo: String,
+    /// Branch, when pre-assigned (informational in v1; the node cuts its
+    /// own `crosstrees/run-<id>` branch).
+    pub branch: Option<String>,
+    /// Run kind: `implement`, `review`, or `test_review`.
+    pub kind: String,
+    /// Preferred model, when chosen.
+    pub model: Option<String>,
+    /// Iteration cap for the assignment.
+    pub max_iterations: Option<u32>,
+    /// Token budget for the assignment.
+    pub max_tokens: Option<u64>,
+}
+
+/// A live peer session: the wire handle plus the runs it currently holds.
+struct PeerConn {
+    node_row_id: i64,
+    session: Session,
+    /// run_id → assignment (== lease) id, for runs executing on this peer.
+    live: Mutex<HashMap<i64, String>>,
+}
+
+/// The controller-side fleet runtime.
+pub struct FleetHost {
+    store: Store,
+    config: FleetHostConfig,
+    /// The address the listener actually bound (`:0` yields the real port).
+    bound_addr: String,
+    allowlist: Arc<Mutex<Allowlist>>,
+    /// node_id → live session (absent while a paired node is disconnected).
+    peers: Arc<Mutex<HashMap<String, Arc<PeerConn>>>>,
+    /// run_id → node_id, for control messages and reclaim cleanup.
+    run_owner: Arc<Mutex<HashMap<i64, String>>>,
+}
+
+impl FleetHost {
+    /// Bind the listener, load the pairing allowlist from the store, and
+    /// spawn the accept + reclaim loops. Returns a shared handle.
+    pub async fn start(store: Store, config: FleetHostConfig) -> Result<Arc<FleetHost>, String> {
+        let listener = Listener::bind(&config.listen_addr)
+            .await
+            .map_err(|e| format!("fleet listener on {}: {e}", config.listen_addr))?;
+        let mut allowlist = Allowlist::new();
+        for row in store.list_nodes().await.map_err(fmt)? {
+            if let (Some(node_id), Some(_endpoint)) = (&row.node_id, &row.endpoint) {
+                allowlist.pair(node_id, &row.label);
+            }
+        }
+        let bound_addr = listener
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|_| config.listen_addr.clone());
+        let host = Arc::new(FleetHost {
+            store,
+            config,
+            bound_addr,
+            allowlist: Arc::new(Mutex::new(allowlist)),
+            peers: Arc::new(Mutex::new(HashMap::new())),
+            run_owner: Arc::new(Mutex::new(HashMap::new())),
+        });
+        {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move { accept_loop(host, listener).await });
+        }
+        {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move { reclaim_loop(host).await });
+        }
+        Ok(host)
+    }
+
+    /// The bound WebSocket URL of the listener (the real port when the
+    /// configured address asked for an ephemeral one).
+    pub fn bound_url(&self) -> String {
+        format!("ws://{}", self.bound_addr)
+    }
+
+    // ---- pairing (registry == allowlist, ADR 0016) ----
+
+    /// Pair a peer: persist the identity and admit it to the live allowlist.
+    pub async fn pair(&self, label: &str, node_id: &str, endpoint: &str) -> Result<i64, String> {
+        let row_id = self
+            .store
+            .pair_node("peer", label, node_id, Some(endpoint))
+            .await
+            .map_err(fmt)?;
+        self.allowlist.lock().await.pair(node_id, label);
+        self.store
+            .append_audit(
+                "operator",
+                "node_paired",
+                &serde_json::json!({
+                    "node_id": node_id, "label": label, "endpoint": endpoint,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(row_id)
+    }
+
+    /// Unpair (revoke) a node: drop it from the registry and the allowlist,
+    /// and close any live session. Fails while the node still owns runs or
+    /// leases — the caller settles those first (store contract).
+    pub async fn unpair(&self, node_id: &str) -> Result<bool, String> {
+        let removed = self.store.unpair_node(node_id).await.map_err(fmt)?;
+        self.allowlist.lock().await.unpair(node_id);
+        if let Some(conn) = self.peers.lock().await.remove(node_id) {
+            conn.session.close();
+        }
+        if removed {
+            self.store
+                .append_audit(
+                    "operator",
+                    "node_unpaired",
+                    &serde_json::json!({"node_id": node_id}),
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        Ok(removed)
+    }
+
+    /// Every registry row (fleet view).
+    pub async fn nodes(&self) -> Result<Vec<NodeRow>, String> {
+        self.store.list_nodes().await.map_err(fmt)
+    }
+
+    /// Nodes with a live, handshaken session right now.
+    pub async fn connected_nodes(&self) -> Vec<String> {
+        self.peers.lock().await.keys().cloned().collect()
+    }
+
+    // ---- dispatch ----
+
+    /// Dispatch a run to a connected peer under a fresh lease. The lease is
+    /// created **before** the assign call so the node's ack never outruns
+    /// the controller's record of the grant; a rejected or failed assign
+    /// releases the lease again.
+    pub async fn dispatch(&self, node_id: &str, req: PeerDispatch) -> Result<String, String> {
+        let conn = {
+            let peers = self.peers.lock().await;
+            peers
+                .get(node_id)
+                .ok_or_else(|| format!("node {node_id} is not connected"))?
+                .clone()
+        };
+        if !self
+            .store
+            .active_leases_for_run(req.run_id)
+            .await
+            .map_err(fmt)?
+            .is_empty()
+        {
+            return Err(format!("run {} already holds a live lease", req.run_id));
+        }
+
+        // A lease is 1:1 with its assignment: same id on both sides.
+        let assignment_id = format!("assign-{}-{}", req.run_id, &random_nonce()[..8]);
+        self.store
+            .create_lease(
+                &assignment_id,
+                &assignment_id,
+                req.run_id,
+                conn.node_row_id,
+                self.config.lease_ttl_secs as i64,
+            )
+            .await
+            .map_err(fmt)?;
+
+        let assignment = Assignment {
+            assignment_id: assignment_id.clone(),
+            run_id: req.run_id,
+            work_order_id: req.work_order_id,
+            goal: req.goal,
+            repo: req.repo,
+            branch: req.branch,
+            kind: req.kind,
+            model: req.model,
+            lease_ttl_secs: self.config.lease_ttl_secs,
+            max_iterations: req.max_iterations,
+            max_tokens: req.max_tokens,
+        };
+        let result = conn
+            .session
+            .call(
+                method::ASSIGN,
+                serde_json::to_value(&assignment).map_err(|e| e.to_string())?,
+            )
+            .await;
+        match result {
+            Ok(value) => {
+                let ack: AssignmentAck =
+                    serde_json::from_value(value).map_err(|e| e.to_string())?;
+                self.run_owner
+                    .lock()
+                    .await
+                    .insert(req.run_id, node_id.to_string());
+                conn.live
+                    .lock()
+                    .await
+                    .insert(req.run_id, assignment_id.clone());
+                self.store
+                    .append_audit(
+                        "dispatcher",
+                        "work_assigned",
+                        &serde_json::json!({
+                            "node_id": node_id,
+                            "run_id": req.run_id,
+                            "assignment_id": ack.assignment_id,
+                        }),
+                    )
+                    .await
+                    .map_err(fmt)?;
+                Ok(assignment_id)
+            }
+            Err(error) => {
+                // The node refused (or vanished mid-assign): the grant is
+                // void, and the work order stays re-dispatchable.
+                let _ = self.store.release_lease(&assignment_id).await;
+                Err(format!("assign rejected by {node_id}: {error}"))
+            }
+        }
+    }
+
+    /// Pause a live peer run.
+    pub async fn pause(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id, method::PAUSE).await
+    }
+
+    /// Resume a paused peer run.
+    pub async fn resume(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id, method::RESUME).await
+    }
+
+    /// Kill a live peer run (the node reports the cancellation as the run's
+    /// terminal event, which flows through the same completion path).
+    pub async fn kill(&self, run_id: i64) -> Result<(), String> {
+        self.control(run_id, method::KILL).await
+    }
+
+    async fn control(&self, run_id: i64, method_name: &str) -> Result<(), String> {
+        let (node_id, conn) = {
+            let owner = self.run_owner.lock().await;
+            let node_id = owner
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| format!("no live peer run {run_id}"))?;
+            let peers = self.peers.lock().await;
+            let conn = peers
+                .get(&node_id)
+                .cloned()
+                .ok_or_else(|| format!("node {node_id} disconnected"))?;
+            (node_id, conn)
+        };
+        let value = conn
+            .session
+            .call(
+                method_name,
+                serde_json::to_value(WireRunControl { run_id }).map_err(|e| e.to_string())?,
+            )
+            .await
+            .map_err(|e| format!("{method_name} failed on {node_id}: {e}"))?;
+        let ack: ControlAck = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        if ack.run_id != run_id {
+            return Err(format!(
+                "node acked control for run {} not {run_id}",
+                ack.run_id
+            ));
+        }
+        Ok(())
+    }
+
+    // ---- reclaim ----
+
+    /// One reclaim sweep: expire lapsed leases, reclaim them, stamp the
+    /// orphaned run attempt failed, and return its work order to the pool
+    /// (`running → dispatched`) so the dispatch pass can hand it to a live
+    /// executor. Returns the reclaimed run ids.
+    pub async fn reclaim_once(&self) -> Result<Vec<i64>, String> {
+        let lapsed = self.store.expire_lapsed_leases().await.map_err(fmt)?;
+        let mut reclaimed = Vec::new();
+        for lease in lapsed {
+            let Some(lease_id) = lease.lease_id else {
+                continue;
+            };
+            self.store.reclaim_lease(&lease_id).await.map_err(fmt)?;
+            let run_id = lease.run_id;
+
+            // Best-effort kill: if the node is merely slow (not dead), stop
+            // it burning budget on work the controller has given away.
+            let _ = self.control(run_id, method::KILL).await;
+
+            // The attempt is dead; a fresh dispatch will create a fresh run.
+            let _ = self.store.set_run_status(run_id, "failed").await;
+            self.return_order_to_pool(run_id).await;
+            self.run_owner.lock().await.remove(&run_id);
+            for conn in self.peers.lock().await.values() {
+                conn.live.lock().await.remove(&run_id);
+            }
+            self.store
+                .append_audit(
+                    "fleet",
+                    "lease_reclaimed",
+                    &serde_json::json!({
+                        "lease_id": lease_id, "run_id": run_id,
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+            reclaimed.push(run_id);
+        }
+        Ok(reclaimed)
+    }
+
+    /// Move the work order of a run back to `dispatched` (the reclaim edge of
+    /// the kanban state machine), best-effort.
+    async fn return_order_to_pool(&self, run_id: i64) {
+        let Ok(Some(run)) = self.store.run(run_id).await else {
+            return;
+        };
+        let Ok(Some(order)) = self.store.work_order_detail(run.work_order_id).await else {
+            return;
+        };
+        let Some(from) = states::WorkOrderStatus::parse(&order.status) else {
+            return;
+        };
+        if from != states::WorkOrderStatus::Running {
+            return; // terminal or already back in the pool
+        }
+        let _ = self
+            .store
+            .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
+            .await;
+    }
+
+    // ---- event ingestion (called from the serve loop) ----
+
+    /// Persist one peer run event; terminal events release the lease and
+    /// advance the kanban exactly like a local run's drainer.
+    async fn handle_run_event(&self, event: &RunEvent) -> Result<(), String> {
+        let value = serde_json::to_value(&event.event).map_err(|e| e.to_string())?;
+        let kind = value
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let payload = serde_json::to_string(&event.event).map_err(|e| e.to_string())?;
+        self.store
+            .append_run_event(event.run_id, &kind, &payload)
+            .await
+            .map_err(fmt)?;
+
+        if let RunEventKind::RunFinished { outcome } = &event.event {
+            let (status, outcome_kind) = match outcome {
+                WireOutcome::FinalAnswer { .. } => ("finished", "final_answer"),
+                WireOutcome::Cancelled => ("cancelled", "cancelled"),
+                WireOutcome::BudgetExceeded { .. }
+                | WireOutcome::MaxIterations { .. }
+                | WireOutcome::ProviderError { .. } => ("failed", "failed"),
+            };
+            let _ = self.store.set_run_status(event.run_id, status).await;
+            let _ =
+                crate::manager::stamp_work_order_lifecycle(&self.store, event.run_id, outcome_kind)
+                    .await;
+            // The lease has served its purpose.
+            for lease in self
+                .store
+                .active_leases_for_run(event.run_id)
+                .await
+                .map_err(fmt)?
+            {
+                if let Some(lease_id) = lease.lease_id {
+                    let _ = self.store.release_lease(&lease_id).await;
+                }
+            }
+            if let Some(node_id) = self.run_owner.lock().await.remove(&event.run_id) {
+                if let Some(conn) = self.peers.lock().await.get(&node_id).cloned() {
+                    conn.live.lock().await.remove(&event.run_id);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Accept peers forever: handshake against the allowlist, register the live
+/// session, and serve it until it dies.
+async fn accept_loop(host: Arc<FleetHost>, listener: Listener) {
+    loop {
+        let (session, addr) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(error) => {
+                eprintln!("crosstrees: fleet accept failed: {error}");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let hello = {
+            let allowlist = host.allowlist.lock().await;
+            match crosstrees_fleet::controller_handshake(&session, &allowlist).await {
+                Ok((hello, _ack)) => hello,
+                Err(error) => {
+                    eprintln!("crosstrees: rejected peer {addr}: {error}");
+                    drop(session); // closes the socket; the peer retries
+                    continue;
+                }
+            }
+        };
+        let node_id = hello.node_id.clone();
+        let row = match host.store.node_by_identity(&node_id).await {
+            Ok(Some(row)) => row,
+            _ => {
+                // Cannot happen: the allowlist is loaded from the same table,
+                // but a revoked row mid-session lands here.
+                eprintln!("crosstrees: paired peer {node_id} has no registry row");
+                drop(session);
+                continue;
+            }
+        };
+        let _ = host.store.mark_node_online(row.id).await;
+        if let Ok(json) = serde_json::to_string(&hello.capabilities) {
+            let _ = host.store.set_node_capabilities(row.id, &json).await;
+        }
+
+        // A reconnecting peer replaces its old session; the stale one serves
+        // nothing and its loop exits on the closed socket.
+        let conn = Arc::new(PeerConn {
+            node_row_id: row.id,
+            session: session.clone(),
+            live: Mutex::new(HashMap::new()),
+        });
+        host.peers
+            .lock()
+            .await
+            .insert(node_id.clone(), Arc::clone(&conn));
+        eprintln!(
+            "crosstrees: peer {} ({}) connected",
+            row.label, hello.node_name
+        );
+        let h = Arc::clone(&host);
+        tokio::spawn(async move { serve_peer(h, node_id, conn).await });
+    }
+}
+
+/// Serve one peer session until it dies, then mark it offline.
+async fn serve_peer(host: Arc<FleetHost>, node_id: String, conn: Arc<PeerConn>) {
+    let result = async {
+        while let Some(incoming) = conn.session.next_incoming().await {
+            match incoming {
+                Incoming::Request(request) => match request.method.as_str() {
+                    method::HEARTBEAT => {
+                        let heartbeat: Heartbeat = serde_json::from_value(
+                            request.params.unwrap_or_default(),
+                        )
+                        .unwrap_or(Heartbeat {
+                            node_id: node_id.clone(),
+                            active_runs: 0,
+                        });
+                        let _ = host.store.mark_node_online(conn.node_row_id).await;
+                        let _ = host
+                            .store
+                            .append_audit(
+                                "fleet",
+                                "node_heartbeat",
+                                &serde_json::json!({
+                                    "node_id": heartbeat.node_id,
+                                    "active_runs": heartbeat.active_runs,
+                                }),
+                            )
+                            .await;
+                        let _ = conn.session.respond(
+                            request.id,
+                            serde_json::to_value(HeartbeatAck {}).expect("ack is valid JSON"),
+                        );
+                    }
+                    method::LEASE_RENEW => {
+                        let renew: Result<LeaseRenew, String> =
+                            serde_json::from_value(request.params.unwrap_or_default())
+                                .map_err(|e| e.to_string());
+                        match renew {
+                            Ok(renew) => {
+                                let renewed = host
+                                    .store
+                                    .renew_lease(&renew.lease_id, host.config.lease_ttl_secs as i64)
+                                    .await;
+                                match renewed {
+                                    Ok(Some(_)) => {
+                                        let _ = conn.session.respond(
+                                            request.id,
+                                            serde_json::to_value(LeaseRenewAck {
+                                                lease_id: renew.lease_id,
+                                                lease_expires_in_secs: host.config.lease_ttl_secs,
+                                            })
+                                            .expect("ack is valid JSON"),
+                                        );
+                                    }
+                                    _ => {
+                                        let _ = conn.session.respond_err(
+                                            request.id,
+                                            RpcError::new(
+                                                error_code::LEASE_EXPIRED,
+                                                format!("lease {} lapsed", renew.lease_id),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                let _ = conn.session.respond_err(
+                                    request.id,
+                                    RpcError::new(
+                                        error_code::INVALID_PARAMS,
+                                        format!("malformed lease renewal: {error}"),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    other => {
+                        let _ = conn.session.respond_err(
+                            request.id,
+                            RpcError::new(
+                                error_code::METHOD_NOT_FOUND,
+                                format!("unknown method {other}"),
+                            ),
+                        );
+                    }
+                },
+                Incoming::Notification(note) if note.method == method::RUN_EVENT => {
+                    if let Ok(event) =
+                        serde_json::from_value::<RunEvent>(note.params.unwrap_or_default())
+                    {
+                        if let Err(error) = host.handle_run_event(&event).await {
+                            eprintln!("crosstrees: run event persist failed: {error}");
+                        }
+                    }
+                }
+                // Responses to controller-originated calls (assign, control)
+                // are resolved by the session driver.
+                Incoming::Notification(_) | Incoming::Response(_) => {}
+            }
+        }
+        Ok::<(), RpcError>(())
+    }
+    .await;
+
+    // The session is gone. Mark the node offline unless it already reconnected.
+    let replaced = {
+        let peers = host.peers.lock().await;
+        peers
+            .get(&node_id)
+            .map(|current| !Arc::ptr_eq(current, &conn))
+            .unwrap_or(false)
+    };
+    let _ = result;
+    if !replaced {
+        let _ = host.store.mark_node_offline(conn.node_row_id).await;
+        host.peers.lock().await.remove(&node_id);
+        eprintln!("crosstrees: peer {node_id} disconnected");
+    }
+}
+
+/// The reclaim sweep: expire + reclaim lapsed leases on a timer.
+async fn reclaim_loop(host: Arc<FleetHost>) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+        host.config.reclaim_interval_secs.max(1),
+    ));
+    loop {
+        ticker.tick().await;
+        match host.reclaim_once().await {
+            Ok(run_ids) => {
+                for run_id in run_ids {
+                    eprintln!("crosstrees: reclaimed lapsed lease for run {run_id}");
+                }
+            }
+            Err(error) => eprintln!("crosstrees: reclaim sweep failed: {error}"),
+        }
+    }
+}
+
+fn fmt(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// A fleet summary row for the fleet view (Phase 3 UI step builds on this).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetNodeSummary {
+    /// Registry row.
+    pub node: NodeRow,
+    /// Whether a live handshaken session exists right now.
+    pub connected: bool,
+    /// Runs currently executing on the peer.
+    pub active_runs: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosstrees_fleet::{node_handshake, NodeIdentity};
+    use crosstrees_protocol::messages::{
+        NodeKind, RunEvent, RunEventKind, RunOutcome as WireOutcome,
+    };
+
+    /// A host on an ephemeral port with a long reclaim interval, so sweeps
+    /// only happen when a test asks for one.
+    async fn test_host() -> (Arc<FleetHost>, Store) {
+        let store = Store::open_in_memory().await.unwrap();
+        let host = FleetHost::start(
+            store.clone(),
+            FleetHostConfig {
+                listen_addr: "127.0.0.1:0".into(),
+                lease_ttl_secs: 60,
+                reclaim_interval_secs: 3600,
+            },
+        )
+        .await
+        .expect("host starts");
+        (host, store)
+    }
+
+    /// Project + work order + run rows, with the order in `running` so the
+    /// completion stamping path is live.
+    async fn seeded_run(store: &Store) -> (i64, i64) {
+        let project = store.create_active_project("fleet test").await.unwrap();
+        let order = store
+            .create_work_order(project.id, "peer job")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(order.id, states::WorkOrderStatus::Running.as_str())
+            .await
+            .unwrap();
+        let run = store
+            .create_run_with_meta(order.id, "openai", "peer-model", "implement")
+            .await
+            .unwrap();
+        store.set_run_status(run.id, "running").await.unwrap();
+        (order.id, run.id)
+    }
+
+    /// Connect a fake peer node with `identity` and run the handshake.
+    async fn connect_node(url: &str, identity: &NodeIdentity) -> Session {
+        let session = Session::connect(url).await.expect("connect");
+        node_handshake(
+            &session,
+            identity,
+            "fake-node",
+            NodeKind::Peer,
+            Default::default(),
+        )
+        .await
+        .expect("handshake");
+        session
+    }
+
+    /// Spawn a fake peer that acks assignments; `stream_events` decides
+    /// whether it also plays out a finished run.
+    fn spawn_fake_node(session: Session, run_script: bool) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Some(incoming) = session.next_incoming().await {
+                let crosstrees_protocol::jsonrpc::Incoming::Request(request) = incoming else {
+                    continue;
+                };
+                match request.method.as_str() {
+                    method::ASSIGN => {
+                        let assignment: Assignment =
+                            serde_json::from_value(request.params.unwrap_or_default()).unwrap();
+                        let _ = session.respond(
+                            request.id,
+                            serde_json::to_value(AssignmentAck {
+                                assignment_id: assignment.assignment_id.clone(),
+                                lease_id: assignment.assignment_id.clone(),
+                                lease_expires_in_secs: assignment.lease_ttl_secs,
+                            })
+                            .unwrap(),
+                        );
+                        if run_script {
+                            let events = [
+                                RunEvent {
+                                    run_id: assignment.run_id,
+                                    seq: 1,
+                                    event: RunEventKind::RunStarted {
+                                        goal: assignment.goal.clone(),
+                                        model: "peer-model".into(),
+                                    },
+                                },
+                                RunEvent {
+                                    run_id: assignment.run_id,
+                                    seq: 2,
+                                    event: RunEventKind::ContentDelta {
+                                        text: "working".into(),
+                                    },
+                                },
+                                RunEvent {
+                                    run_id: assignment.run_id,
+                                    seq: 3,
+                                    event: RunEventKind::RunFinished {
+                                        outcome: WireOutcome::FinalAnswer {
+                                            content: "peer done".into(),
+                                        },
+                                    },
+                                },
+                            ];
+                            for event in events {
+                                let _ = session.notify(
+                                    method::RUN_EVENT,
+                                    serde_json::to_value(&event).unwrap(),
+                                );
+                            }
+                        }
+                    }
+                    method::HEARTBEAT => {
+                        let _ = session
+                            .respond(request.id, serde_json::to_value(HeartbeatAck {}).unwrap());
+                    }
+                    other => {
+                        let _ = session.respond_err(
+                            request.id,
+                            RpcError::new(
+                                crosstrees_protocol::jsonrpc::error_code::METHOD_NOT_FOUND,
+                                other.to_string(),
+                            ),
+                        );
+                    }
+                }
+            }
+        })
+    }
+
+    fn dispatch_req(run_id: i64, work_order_id: i64) -> PeerDispatch {
+        PeerDispatch {
+            run_id,
+            work_order_id,
+            goal: "do the peer thing".into(),
+            repo: "/somewhere/repo".into(),
+            branch: None,
+            kind: "implement".into(),
+            model: Some("peer-model".into()),
+            max_iterations: Some(5),
+            max_tokens: Some(5000),
+        }
+    }
+
+    /// Wait until `probe` holds, polling briefly (event delivery is async).
+    async fn eventually<F, Fut>(probe: F) -> bool
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let mut probe = probe;
+        for _ in 0..150 {
+            if probe().await {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn dispatch_streams_events_and_completes_the_run() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, true);
+
+        // The peer must appear as connected before dispatch will take it.
+        let node_id = identity.node_id();
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer registers as connected"
+        );
+
+        let (order_id, run_id) = seeded_run(&store).await;
+        let assignment_id = host
+            .dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        assert!(assignment_id.starts_with(&format!("assign-{run_id}-")));
+
+        // The run's terminal event stamps status, kanban, and lease.
+        assert!(
+            eventually(|| async {
+                let run = store.run(run_id).await.unwrap().unwrap();
+                run.status == "finished"
+            })
+            .await,
+            "run finished"
+        );
+        // The terminal event also releases the lease (a beat after the
+        // status stamp inside the same handler — wait for it).
+        assert!(
+            eventually(|| async {
+                store
+                    .lease_by_lease_id(&assignment_id)
+                    .await
+                    .unwrap()
+                    .map(|l| l.status == "released")
+                    .unwrap_or(false)
+            })
+            .await,
+            "terminal event releases the lease"
+        );
+        let order = store.work_order_detail(order_id).await.unwrap().unwrap();
+        assert_eq!(order.status, "review", "final answer advances the kanban");
+        let events = store.list_run_events(run_id).await.unwrap();
+        assert!(events.len() >= 3, "peer events persisted: {events:?}");
+
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_refuses_a_second_live_lease_per_run() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, false); // silent: no terminal events
+
+        let node_id = identity.node_id();
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer registers as connected"
+        );
+
+        let (order_id, run_id) = seeded_run(&store).await;
+        let _first = host
+            .dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        let second = host
+            .dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await;
+        assert!(second.is_err(), "one live lease per run: {second:?}");
+
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn unpaired_nodes_are_rejected_at_the_handshake() {
+        let (host, _store) = test_host().await;
+        let stranger = NodeIdentity::generate(); // never paired
+        let session = Session::connect(&host.bound_url()).await.unwrap();
+        let result = node_handshake(
+            &session,
+            &stranger,
+            "stranger",
+            NodeKind::Peer,
+            Default::default(),
+        )
+        .await;
+        assert!(result.is_err(), "unpaired hello must be refused");
+    }
+
+    #[tokio::test]
+    async fn reclaim_returns_lapsed_work_to_the_pool() {
+        let (host, store) = test_host().await;
+        let (order_id, run_id) = seeded_run(&store).await;
+        // A node row to own the lease (reclaim does not need a live session).
+        let node_row = store
+            .pair_node("peer", "ghost", "deadbeef", Some("ws://127.0.0.1:2"))
+            .await
+            .unwrap();
+        // Already-lapsed lease (negative TTL).
+        store
+            .create_lease("assign-lost", "assign-lost", run_id, node_row, -1)
+            .await
+            .unwrap();
+
+        let reclaimed = host.reclaim_once().await.unwrap();
+        assert_eq!(reclaimed, vec![run_id]);
+
+        let lease = store
+            .lease_by_lease_id("assign-lost")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.status, "reclaimed");
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.status, "failed", "the lost attempt is stamped failed");
+        let order = store.work_order_detail(order_id).await.unwrap().unwrap();
+        assert_eq!(order.status, "dispatched", "the work returns to the pool");
+    }
+}

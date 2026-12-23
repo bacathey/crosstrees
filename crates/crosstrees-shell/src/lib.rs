@@ -4,6 +4,7 @@
 //! The commands here are a skin over [`manager::RunManager`], which is
 //! GUI-free and unit-tested without Tauri.
 
+pub mod fleet_host;
 pub mod manager;
 
 use manager::{RunManager, StartRunParams, WorkOrderRunParams};
