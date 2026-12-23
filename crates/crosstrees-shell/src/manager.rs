@@ -421,6 +421,14 @@ impl RunManager {
                                 other => format!("run ended: {other:?}"),
                             };
                             let _ = stamp_review_verdict(&store, run.id, &summary).await;
+                        } else if run_row.kind == "implement" {
+                            // Spike findings (ADR 0008 §1): for a spike work order the
+                            // implementing run's final answer *is* the deliverable —
+                            // attach it as findings evidence automatically, so closeout
+                            // only awaits the operator's review-gate decision.
+                            if let RunOutcome::FinalAnswer { content } = outcome {
+                                let _ = stamp_spike_findings(&store, run.id, content).await;
+                            }
                         }
                     }
                     // Re-evaluation at completion (ADR 0005): with the
@@ -1675,6 +1683,51 @@ async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Resu
                 "verdict": verdict,
                 "reviewer_model": run.model,
                 "defect_id": defect_id,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
+/// Auto-attach the final answer of a spike run as findings evidence
+/// (ADR 0008 §1). A spike work order delivers findings, not code — so the
+/// drainer records the run's final answer as closeout evidence itself, and
+/// the operator's review-gate decision is all that stands between the spike
+/// and its closeout. Task work orders are untouched: their closeout still
+/// requires test evidence (ADR 0017).
+async fn stamp_spike_findings(store: &Store, run_id: i64, summary: &str) -> Result<(), String> {
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let Some(wo) = store
+        .work_order_detail(run.work_order_id)
+        .await
+        .map_err(fmt)?
+    else {
+        return Ok(());
+    };
+    if wo.kind != "spike" {
+        return Ok(());
+    }
+    store
+        .attach_evidence(
+            wo.id,
+            "findings",
+            &format!("spike findings ({})", run.model),
+            summary,
+        )
+        .await
+        .map_err(fmt)?;
+    store
+        .append_audit(
+            "scheduler",
+            "spike_findings",
+            &serde_json::json!({
+                "work_order_id": wo.id,
+                "run_id": run.id,
             }),
         )
         .await
@@ -3025,6 +3078,64 @@ mod tests {
             "{}",
             defects[0].title
         );
+    }
+
+    #[tokio::test]
+    async fn spike_findings_attach_automatically() {
+        let (store, _manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "explore the wire format",
+                "",
+                &[],
+                &[],
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_pipeline(wo.id, None, "spike")
+            .await
+            .unwrap();
+        let run = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "implement")
+            .await
+            .unwrap();
+
+        // The spike's final answer rides on as findings evidence, audited.
+        stamp_spike_findings(&store, run.id, "The wire format is X; recommend plan Y.")
+            .await
+            .unwrap();
+        let ev = store.list_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "findings");
+        assert!(ev[0].label.contains("claude-sonnet-4-5"), "{}", ev[0].label);
+        assert!(ev[0].payload.contains("wire format"), "{}", ev[0].payload);
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "spike_findings"));
+
+        // Those findings satisfy the spike closeout gate (ADR 0008): with the
+        // review gate decided, the spike can close on evidence alone.
+        crosstrees_core::require_closeout_for("spike", &["findings".to_string()], 0).unwrap();
+
+        // A task work order's implementing run never auto-attaches findings —
+        // task closeout still demands test evidence (ADR 0017).
+        let task = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let trun = store
+            .create_run_with_meta(task.id, "anthropic", "claude-sonnet-4-5", "implement")
+            .await
+            .unwrap();
+        stamp_spike_findings(&store, trun.id, "irrelevant")
+            .await
+            .unwrap();
+        assert!(store.list_evidence(task.id).await.unwrap().is_empty());
     }
 
     #[tokio::test]
