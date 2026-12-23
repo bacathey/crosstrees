@@ -10,7 +10,10 @@ use crosstrees_agents_native::{
     default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunOutcome, RunSpec,
     RunWorkspace,
 };
-use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider, ProviderBudget, RunBudget};
+use crosstrees_harness::{
+    AnthropicConfig, AnthropicProvider, ModelProvider, OpenAiConfig, OpenAiProvider,
+    ProviderBudget, ProviderKind, RunBudget,
+};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -19,7 +22,10 @@ use tokio::sync::{mpsc, Mutex};
 pub struct StartRunParams {
     /// The goal, in the operator's words.
     pub goal: String,
-    /// OpenAI-compatible endpoint base URL (cloud or local engine).
+    /// Which provider dialect the endpoint speaks.
+    pub provider: ProviderKind,
+    /// Endpoint base URL (cloud or local engine). Empty means the
+    /// provider's default (e.g. Anthropic's API base).
     pub base_url: String,
     /// Bearer token, when the endpoint needs one.
     pub api_key: Option<String>,
@@ -104,13 +110,20 @@ impl RunManager {
         .map_err(|e| format!("worktree: {e}"))?;
 
         // Provider + budget + controls.
-        let provider: Arc<dyn ModelProvider> = Arc::new(OpenAiProvider::new(OpenAiConfig {
-            id: format!("openai-compat:{}/{}", params.base_url, params.model),
-            base_url: params.base_url.clone(),
-            api_key: params.api_key.clone(),
-        }));
+        let provider: Arc<dyn ModelProvider> = match params.provider {
+            ProviderKind::OpenAi => Arc::new(OpenAiProvider::new(OpenAiConfig {
+                id: format!("openai-compat:{}/{}", params.base_url, params.model),
+                base_url: params.base_url.clone(),
+                api_key: params.api_key.clone(),
+            })),
+            ProviderKind::Anthropic => Arc::new(AnthropicProvider::new(AnthropicConfig {
+                id: format!("anthropic:{}", params.model),
+                base_url: params.base_url.clone(),
+                api_key: params.api_key.clone(),
+            })),
+        };
         let budget = RunBudget::new(params.token_budget);
-        let provider_key = format!("{}|{}", params.base_url, params.model);
+        let provider_key = format!("{}|{}|{}", params.provider, params.base_url, params.model);
         let provider_budget = {
             let mut table = self.provider_budgets.lock().await;
             table
@@ -380,6 +393,7 @@ mod tests {
         let run_id = manager
             .start_run(StartRunParams {
                 goal: "say hello".into(),
+                provider: ProviderKind::OpenAi,
                 base_url: server.uri(),
                 api_key: None,
                 model: "test-model".into(),
@@ -413,6 +427,7 @@ mod tests {
         );
         let params = |repo_path: std::path::PathBuf| StartRunParams {
             goal: "g".into(),
+            provider: ProviderKind::OpenAi,
             base_url: "http://localhost:1/v1".into(),
             api_key: None,
             model: "m".into(),
@@ -471,6 +486,7 @@ mod tests {
         let run_id = manager
             .start_run(StartRunParams {
                 goal: "sleep forever".into(),
+                provider: ProviderKind::OpenAi,
                 base_url: server.uri(),
                 api_key: None,
                 model: "test-model".into(),
@@ -488,5 +504,60 @@ mod tests {
             wait_for_status(&store, run_id, "cancelled").await,
             "run should be cancelled"
         );
+    }
+
+    #[tokio::test]
+    async fn anthropic_provider_run_end_to_end() {
+        let server = MockServer::start().await;
+        // A minimal Anthropic Messages streaming session.
+        let body = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"all done\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "say hello via anthropic".into(),
+                provider: ProviderKind::Anthropic,
+                base_url: server.uri(),
+                api_key: Some("sk-test".into()),
+                model: "claude-test".into(),
+                repo_path: repo,
+                token_budget: None,
+            })
+            .await
+            .expect("start_run");
+
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "run should finish"
+        );
+        let events = manager.events(run_id, 0).await.unwrap();
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert!(kinds.contains(&"content_delta"), "{kinds:?}");
+        assert!(kinds.contains(&"run_finished"), "{kinds:?}");
     }
 }

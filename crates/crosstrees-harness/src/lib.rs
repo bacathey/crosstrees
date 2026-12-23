@@ -5,6 +5,7 @@
 //! provider-agnostic interface ([`ModelProvider`]) and enforces budgets in
 //! code (ADR 0014's deterministic layer).
 
+pub mod anthropic;
 pub mod budgets;
 pub mod error;
 pub mod openai;
@@ -12,6 +13,7 @@ pub mod provider;
 pub mod supervise;
 pub mod types;
 
+pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
 pub use budgets::{ProviderBudget, RunBudget};
 pub use error::HarnessError;
 pub use openai::{OpenAiConfig, OpenAiProvider};
@@ -20,6 +22,6 @@ pub use supervise::{
     HealthCheck, ManagedHandle, ProcessSpec, ProcessState, SupervisionEvent, Supervisor,
 };
 pub use types::{
-    CompletionRequest, Health, Message, ModelInfo, ProviderId, StreamEvent, ToolCall, ToolSpec,
-    Usage,
+    CompletionRequest, Health, Message, ModelInfo, ProviderId, ProviderKind, StreamEvent, ToolCall,
+    ToolSpec, Usage,
 };

@@ -8,8 +8,12 @@ import {
   pauseRun,
   resumeRun,
   startRun,
+  type ProviderKind,
   type RunEvent,
 } from "./api";
+
+const OLLAMA_URL = "http://localhost:11434/v1";
+const ANTHROPIC_URL = "https://api.anthropic.com";
 
 type RunStatus =
   | "idle"
@@ -103,7 +107,8 @@ export function foldEvents(events: RunEvent[]): {
 
 export default function RunConsole() {
   const [goal, setGoal] = useState("");
-  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
+  const [provider, setProvider] = useState<ProviderKind>("openai");
+  const [baseUrl, setBaseUrl] = useState(OLLAMA_URL);
   const [model, setModel] = useState("default");
   const [apiKey, setApiKey] = useState("");
   const [repoPath, setRepoPath] = useState("");
@@ -151,6 +156,17 @@ export default function RunConsole() {
     return stopPolling;
   }, [runId, status, poll, stopPolling]);
 
+  const onProviderChange = (next: ProviderKind) => {
+    setProvider(next);
+    // Point the endpoint at the provider's home unless the operator
+    // already typed somewhere else.
+    setBaseUrl((prev) => {
+      if (next === "anthropic" && prev === OLLAMA_URL) return ANTHROPIC_URL;
+      if (next === "openai" && prev === ANTHROPIC_URL) return OLLAMA_URL;
+      return prev;
+    });
+  };
+
   const onStart = async () => {
     setError(null);
     setDiff(null);
@@ -159,6 +175,7 @@ export default function RunConsole() {
     try {
       const id = await startRun({
         goal,
+        provider,
         baseUrl,
         apiKey: apiKey.trim() === "" ? null : apiKey,
         model,
@@ -200,7 +217,11 @@ export default function RunConsole() {
 
   const { lines, assistantText, reasoningText } = foldEvents(events);
   const active = runId !== null && !TERMINAL.includes(status);
-  const canStart = goal.trim() !== "" && repoPath.trim() !== "" && !active;
+  const canStart =
+    goal.trim() !== "" &&
+    repoPath.trim() !== "" &&
+    (provider === "anthropic" ? apiKey.trim() !== "" : true) &&
+    !active;
 
   return (
     <section className="console">
@@ -218,6 +239,15 @@ export default function RunConsole() {
           onChange={(e) => setGoal(e.target.value)}
           placeholder="What should the agent do?"
         />
+        <label htmlFor="provider">Provider</label>
+        <select
+          id="provider"
+          value={provider}
+          onChange={(e) => onProviderChange(e.target.value as ProviderKind)}
+        >
+          <option value="openai">OpenAI-compatible (OpenAI, Ollama, LM Studio…)</option>
+          <option value="anthropic">Anthropic (Claude)</option>
+        </select>
         <label htmlFor="base-url">Provider endpoint</label>
         <input
           id="base-url"
@@ -230,13 +260,17 @@ export default function RunConsole() {
           value={model}
           onChange={(e) => setModel(e.target.value)}
         />
-        <label htmlFor="api-key">API key (optional)</label>
+        <label htmlFor="api-key">API key</label>
         <input
           id="api-key"
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder="leave empty for local engines"
+          placeholder={
+            provider === "anthropic"
+              ? "required for Anthropic (sk-ant-…)"
+              : "leave empty for local engines"
+          }
         />
         <label htmlFor="repo">Repository</label>
         <input

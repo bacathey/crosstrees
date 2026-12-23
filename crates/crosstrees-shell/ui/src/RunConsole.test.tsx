@@ -150,6 +150,66 @@ describe("RunConsole", () => {
     expect((start as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("selecting Anthropic switches endpoint and requires an API key", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "start_run") return 9;
+      if (cmd === "run_events") return [];
+      return null;
+    });
+
+    render(<RunConsole />);
+    const start = screen.getByRole("button", { name: /start run/i });
+    fillForm("claude run");
+
+    // Anthropic without an API key cannot start.
+    fireEvent.change(screen.getByLabelText("Provider"), {
+      target: { value: "anthropic" },
+    });
+    expect((screen.getByLabelText("Provider endpoint") as HTMLInputElement).value).toBe(
+      "https://api.anthropic.com",
+    );
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+
+    // With a key, the run starts with provider=anthropic.
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-ant-test" },
+    });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(start);
+
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "start_run")).toBe(true),
+    );
+    const startCall = invokeMock.mock.calls.find(([c]) => c === "start_run");
+    const startArgs = startCall?.[1] as {
+      provider: string;
+      baseUrl: string;
+      apiKey: string | null;
+    };
+    expect(startArgs.provider).toBe("anthropic");
+    expect(startArgs.baseUrl).toBe("https://api.anthropic.com");
+    expect(startArgs.apiKey).toBe("sk-ant-test");
+  });
+
+  it("defaults to the OpenAI-compatible provider", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "start_run") return 1;
+      if (cmd === "run_events") return [];
+      return null;
+    });
+
+    render(<RunConsole />);
+    fillForm("openai run");
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "start_run")).toBe(true),
+    );
+    const startCall = invokeMock.mock.calls.find(([c]) => c === "start_run");
+    const startArgs = startCall?.[1] as { provider: string };
+    expect(startArgs.provider).toBe("openai");
+  });
+
   it("shows the diff when requested", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "start_run") return 5;

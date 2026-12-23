@@ -8,8 +8,12 @@ export interface RunEvent {
   payload: string; // JSON, tagged with "kind"
 }
 
+/** Which provider dialect the endpoint speaks. */
+export type ProviderKind = "openai" | "anthropic";
+
 export interface StartRunArgs {
   goal: string;
+  provider?: ProviderKind;
   baseUrl: string;
   apiKey?: string | null;
   model: string;
@@ -20,6 +24,7 @@ export interface StartRunArgs {
 export function startRun(args: StartRunArgs): Promise<number> {
   return invoke<number>("start_run", {
     goal: args.goal,
+    provider: args.provider ?? "openai",
     baseUrl: args.baseUrl,
     apiKey: args.apiKey ?? null,
     model: args.model,

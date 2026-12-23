@@ -10,19 +10,29 @@ use manager::{RunManager, StartRunParams};
 use tauri::{Manager as _, State};
 
 /// Start an agent run; returns the run id.
+// The arg list mirrors the UI form 1:1; splitting it would only move the
+// unpacking around.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_run(
     manager: State<'_, RunManager>,
     goal: String,
+    provider: Option<String>,
     base_url: String,
     api_key: Option<String>,
     model: String,
     repo_path: String,
     token_budget: Option<u64>,
 ) -> Result<i64, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
     manager
         .start_run(StartRunParams {
             goal,
+            provider: kind,
             base_url,
             api_key,
             model,

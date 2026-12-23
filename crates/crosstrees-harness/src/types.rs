@@ -7,6 +7,47 @@ use serde_json::Value;
 /// Identifies a configured provider installation.
 pub type ProviderId = String;
 
+/// Which provider dialect an endpoint speaks.
+///
+/// One trait, many adapters (ARCHITECTURE §3): the run manager picks the
+/// adapter by kind, and everything downstream is dialect-agnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// OpenAI-compatible `chat/completions` (OpenAI, Ollama, llama.cpp,
+    /// LM Studio, …).
+    #[default]
+    OpenAi,
+    /// Anthropic Messages API (Claude).
+    Anthropic,
+}
+
+impl ProviderKind {
+    /// Parse a UI/operator-supplied string; empty means the default
+    /// ([`ProviderKind::OpenAi`]). Unknown values are `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "openai" | "openai-compat" | "openai_compat" => Some(Self::OpenAi),
+            "anthropic" | "claude" => Some(Self::Anthropic),
+            _ => None,
+        }
+    }
+
+    /// Short label used in provider ids and budget keys.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai-compat",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
 /// A model offered by a provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
