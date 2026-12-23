@@ -155,21 +155,48 @@ async fn provider_models(
         .await
 }
 
-/// Pause a running run.
+/// Pause a running run — local or, when a peer holds it, on the peer.
 #[tauri::command]
-async fn pause_run(manager: State<'_, RunManager>, run_id: i64) -> Result<(), String> {
+async fn pause_run(
+    manager: State<'_, RunManager>,
+    app: tauri::AppHandle,
+    run_id: i64,
+) -> Result<(), String> {
+    if let Some(host) = app.try_state::<Arc<fleet_host::FleetHost>>() {
+        if host.owns(run_id).await {
+            return host.pause(run_id).await;
+        }
+    }
     manager.pause(run_id).await
 }
 
-/// Resume a paused run.
+/// Resume a paused run — local or, when a peer holds it, on the peer.
 #[tauri::command]
-async fn resume_run(manager: State<'_, RunManager>, run_id: i64) -> Result<(), String> {
+async fn resume_run(
+    manager: State<'_, RunManager>,
+    app: tauri::AppHandle,
+    run_id: i64,
+) -> Result<(), String> {
+    if let Some(host) = app.try_state::<Arc<fleet_host::FleetHost>>() {
+        if host.owns(run_id).await {
+            return host.resume(run_id).await;
+        }
+    }
     manager.resume(run_id).await
 }
 
-/// Cancel a run.
+/// Cancel a run — local or, when a peer holds it, on the peer.
 #[tauri::command]
-async fn cancel_run(manager: State<'_, RunManager>, run_id: i64) -> Result<(), String> {
+async fn cancel_run(
+    manager: State<'_, RunManager>,
+    app: tauri::AppHandle,
+    run_id: i64,
+) -> Result<(), String> {
+    if let Some(host) = app.try_state::<Arc<fleet_host::FleetHost>>() {
+        if host.owns(run_id).await {
+            return host.kill(run_id).await;
+        }
+    }
     manager.cancel(run_id).await
 }
 

@@ -544,6 +544,12 @@ impl FleetHost {
         }
     }
 
+    /// Whether this run is executing on a peer right now (the shell routes
+    /// control commands to the fleet when this holds).
+    pub async fn owns(&self, run_id: i64) -> bool {
+        self.run_owner.lock().await.contains_key(&run_id)
+    }
+
     /// Pause a live peer run.
     pub async fn pause(&self, run_id: i64) -> Result<(), String> {
         self.control(run_id, method::PAUSE).await
@@ -1195,6 +1201,9 @@ mod tests {
         assert_eq!(order.status, "review", "final answer advances the kanban");
         let events = store.list_run_events(run_id).await.unwrap();
         assert!(events.len() >= 3, "peer events persisted: {events:?}");
+        // Run ownership follows the run: live while the peer holds it, gone
+        // once the terminal event closed it out.
+        assert!(!host.owns(run_id).await, "a finished run is not owned");
 
         node.abort();
     }
@@ -1220,6 +1229,7 @@ mod tests {
             .dispatch(&node_id, dispatch_req(run_id, order_id))
             .await
             .unwrap();
+        assert!(host.owns(run_id).await, "a live peer run is owned");
         let second = host
             .dispatch(&node_id, dispatch_req(run_id, order_id))
             .await;
