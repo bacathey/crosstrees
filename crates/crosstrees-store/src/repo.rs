@@ -63,14 +63,13 @@ impl Store {
         sqlx::query("UPDATE projects SET is_active = 0 WHERE is_active = 1")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT INTO projects (name, is_active) VALUES (?, 1)")
+        // Ids come from RETURNING, never last_insert_rowid(): the latter is
+        // per-connection and lies when a pooled statement lands elsewhere.
+        let row = sqlx::query("INSERT INTO projects (name, is_active) VALUES (?, 1) RETURNING id")
             .bind(name)
-            .execute(&mut *tx)
-            .await?;
-        let id = sqlx::query("SELECT last_insert_rowid()")
             .fetch_one(&mut *tx)
-            .await?
-            .get::<i64, _>(0);
+            .await?;
+        let id: i64 = row.get(0);
         tx.commit().await?;
         Ok(Project {
             id,
@@ -97,15 +96,13 @@ impl Store {
         project_id: i64,
         title: &str,
     ) -> Result<WorkOrder, StoreError> {
-        sqlx::query("INSERT INTO work_orders (project_id, title) VALUES (?, ?)")
-            .bind(project_id)
-            .bind(title)
-            .execute(&self.pool)
-            .await?;
-        let id = sqlx::query("SELECT last_insert_rowid()")
-            .fetch_one(&self.pool)
-            .await?
-            .get::<i64, _>(0);
+        let row =
+            sqlx::query("INSERT INTO work_orders (project_id, title) VALUES (?, ?) RETURNING id")
+                .bind(project_id)
+                .bind(title)
+                .fetch_one(&self.pool)
+                .await?;
+        let id: i64 = row.get(0);
         Ok(WorkOrder {
             id,
             project_id,
@@ -131,14 +128,11 @@ impl Store {
     /// Create a pending run for a work order; marks the order `running`.
     pub async fn create_run(&self, work_order_id: i64) -> Result<Run, StoreError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO runs (work_order_id) VALUES (?)")
+        let row = sqlx::query("INSERT INTO runs (work_order_id) VALUES (?) RETURNING id")
             .bind(work_order_id)
-            .execute(&mut *tx)
-            .await?;
-        let id = sqlx::query("SELECT last_insert_rowid()")
             .fetch_one(&mut *tx)
-            .await?
-            .get::<i64, _>(0);
+            .await?;
+        let id: i64 = row.get(0);
         sqlx::query(
             "UPDATE work_orders SET status = 'running', updated_at = datetime('now') WHERE id = ?",
         )
@@ -187,17 +181,16 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await?
                 .get(0);
-        sqlx::query("INSERT INTO run_events (run_id, seq, kind, payload) VALUES (?, ?, ?, ?)")
-            .bind(run_id)
-            .bind(next)
-            .bind(kind)
-            .bind(payload)
-            .execute(&mut *tx)
-            .await?;
-        let id = sqlx::query("SELECT last_insert_rowid()")
-            .fetch_one(&mut *tx)
-            .await?
-            .get::<i64, _>(0);
+        let row = sqlx::query(
+            "INSERT INTO run_events (run_id, seq, kind, payload) VALUES (?, ?, ?, ?) RETURNING id",
+        )
+        .bind(run_id)
+        .bind(next)
+        .bind(kind)
+        .bind(payload)
+        .fetch_one(&mut *tx)
+        .await?;
+        let id: i64 = row.get(0);
         tx.commit().await?;
         Ok(RunEvent {
             id,
@@ -282,6 +275,26 @@ mod tests {
         assert_eq!(run.status, "pending");
         let wo = store.work_order(wo.id).await.unwrap().unwrap();
         assert_eq!(wo.status, "running");
+    }
+
+    #[tokio::test]
+    async fn created_ids_are_correct_under_repeated_creates() {
+        // Regression: insert + last_insert_rowid() as separate pool statements
+        // could land on different connections and return the wrong id, causing
+        // FOREIGN KEY constraint failures downstream. RETURNING is airtight.
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        assert!(project.id >= 1);
+        for i in 0..20 {
+            let wo = store
+                .create_work_order(project.id, &format!("order {i}"))
+                .await
+                .unwrap();
+            assert!(wo.id >= 1, "work order id must be real, got {}", wo.id);
+            let run = store.create_run(wo.id).await.unwrap();
+            assert!(run.id >= 1, "run id must be real, got {}", run.id);
+            assert!(store.work_order(wo.id).await.unwrap().is_some());
+        }
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@
 //! the Tauri commands in `lib.rs` are a thin skin over this.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crosstrees_agents_native::{
@@ -69,6 +69,10 @@ impl RunManager {
     /// Start a run: create store records, a worktree, and the agent loop.
     /// Returns the run id.
     pub async fn start_run(&self, params: StartRunParams) -> Result<i64, String> {
+        // Validate the repository before writing anything, so a bad path
+        // never leaves junk rows or a confusing io error behind.
+        validate_repo_path(&params.repo_path).await?;
+
         // Project + work order + run rows (ADR 0011: one active project).
         let project = match self.store.active_project().await.map_err(fmt)? {
             Some(p) => p,
@@ -232,6 +236,23 @@ fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Fail fast with an actionable message when the repo path is unusable.
+async fn validate_repo_path(repo: &Path) -> Result<(), String> {
+    if repo.as_os_str().is_empty() {
+        return Err("repository path is empty — set the Repository field".into());
+    }
+    let meta = tokio::fs::metadata(repo)
+        .await
+        .map_err(|_| format!("repository path not found: {}", repo.display()))?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "repository path is not a directory: {}",
+            repo.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Default paths under `$CROSSTREES_HOME` (or `./.crosstrees` in dev).
 pub fn default_config() -> ManagerConfig {
     let home = std::env::var("CROSSTREES_HOME")
@@ -366,6 +387,45 @@ mod tests {
         assert!(kinds.contains(&"run_started"), "{kinds:?}");
         assert!(kinds.contains(&"content_delta"), "{kinds:?}");
         assert!(kinds.contains(&"run_finished"), "{kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn error_messages_for_bad_repo_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let params = |repo_path: std::path::PathBuf| StartRunParams {
+            goal: "g".into(),
+            base_url: "http://localhost:1/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            repo_path,
+            token_budget: None,
+        };
+        // Missing directory.
+        let err = manager
+            .start_run(params(dir.path().join("does-not-exist")))
+            .await
+            .unwrap_err();
+        assert!(err.contains("repository path not found"), "{err}");
+        // Empty path.
+        let err = manager
+            .start_run(params(std::path::PathBuf::from("")))
+            .await
+            .unwrap_err();
+        assert!(err.contains("repository path is empty"), "{err}");
+        // Existing dir that is not a git repo.
+        let err = manager
+            .start_run(params(dir.path().to_path_buf()))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not a git repository"), "{err}");
     }
 
     #[tokio::test]

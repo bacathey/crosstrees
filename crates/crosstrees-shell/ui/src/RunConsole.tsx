@@ -105,6 +105,7 @@ export default function RunConsole() {
   const [goal, setGoal] = useState("");
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
   const [model, setModel] = useState("default");
+  const [apiKey, setApiKey] = useState("");
   const [repoPath, setRepoPath] = useState("");
   const [runId, setRunId] = useState<number | null>(null);
   const [status, setStatus] = useState<RunStatus>("idle");
@@ -159,6 +160,7 @@ export default function RunConsole() {
       const id = await startRun({
         goal,
         baseUrl,
+        apiKey: apiKey.trim() === "" ? null : apiKey,
         model,
         repoPath,
         tokenBudget: null,
@@ -198,6 +200,7 @@ export default function RunConsole() {
 
   const { lines, assistantText, reasoningText } = foldEvents(events);
   const active = runId !== null && !TERMINAL.includes(status);
+  const canStart = goal.trim() !== "" && repoPath.trim() !== "" && !active;
 
   return (
     <section className="console">
@@ -227,6 +230,14 @@ export default function RunConsole() {
           value={model}
           onChange={(e) => setModel(e.target.value)}
         />
+        <label htmlFor="api-key">API key (optional)</label>
+        <input
+          id="api-key"
+          type="password"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          placeholder="leave empty for local engines"
+        />
         <label htmlFor="repo">Repository</label>
         <input
           id="repo"
@@ -234,7 +245,7 @@ export default function RunConsole() {
           onChange={(e) => setRepoPath(e.target.value)}
           placeholder="/path/to/git/repo"
         />
-        <button type="submit" disabled={!goal || runId !== null && !TERMINAL.includes(status)}>
+        <button type="submit" disabled={!canStart}>
           Start run
         </button>
       </form>

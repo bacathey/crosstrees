@@ -56,6 +56,13 @@ describe("foldEvents", () => {
   });
 });
 
+function fillForm(goal: string) {
+  fireEvent.change(screen.getByLabelText("Goal"), { target: { value: goal } });
+  fireEvent.change(screen.getByLabelText("Repository"), {
+    target: { value: "/tmp/repo" },
+  });
+}
+
 describe("RunConsole", () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -85,14 +92,16 @@ describe("RunConsole", () => {
     });
 
     render(<RunConsole />);
-    fireEvent.change(screen.getByLabelText("Goal"), {
-      target: { value: "fix the bug" },
-    });
+    fillForm("fix the bug");
     fireEvent.click(screen.getByRole("button", { name: /start run/i }));
 
     await waitFor(() =>
       expect(invokeMock.mock.calls.some(([c]) => c === "start_run")).toBe(true),
     );
+    const startCall = invokeMock.mock.calls.find(([c]) => c === "start_run");
+    expect(startCall).toBeDefined();
+    const startArgs = startCall?.[1] as { repoPath: string };
+    expect(startArgs.repoPath).toBe("/tmp/repo");
     await waitFor(() =>
       expect(screen.getByTestId("status").textContent).toBe("finished"),
     );
@@ -107,9 +116,7 @@ describe("RunConsole", () => {
     });
 
     render(<RunConsole />);
-    fireEvent.change(screen.getByLabelText("Goal"), {
-      target: { value: "loop" },
-    });
+    fillForm("loop");
     fireEvent.click(screen.getByRole("button", { name: /start run/i }));
 
     await waitFor(() =>
@@ -131,6 +138,18 @@ describe("RunConsole", () => {
     );
   });
 
+  it("disables Start until goal and repository are filled", async () => {
+    render(<RunConsole />);
+    const start = screen.getByRole("button", { name: /start run/i });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "t" } });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Repository"), {
+      target: { value: "/tmp/repo" },
+    });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("shows the diff when requested", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "start_run") return 5;
@@ -140,7 +159,7 @@ describe("RunConsole", () => {
     });
 
     render(<RunConsole />);
-    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "t" } });
+    fillForm("t");
     fireEvent.click(screen.getByRole("button", { name: /start run/i }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Show diff" })).toBeTruthy(),
