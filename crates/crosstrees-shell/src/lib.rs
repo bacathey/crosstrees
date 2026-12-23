@@ -211,6 +211,14 @@ async fn answer_clarification(
     manager.answer_clarification(blocker_id, &answer).await
 }
 
+/// The standing delivery reckoning (ADR 0012).
+#[tauri::command]
+async fn delivery_summary(
+    manager: State<'_, RunManager>,
+) -> Result<manager::DeliverySummary, String> {
+    manager.delivery_summary().await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -292,6 +300,7 @@ pub fn run() {
             resolve_blocker,
             override_resource_gate,
             answer_clarification,
+            delivery_summary,
             plans,
             plan_body,
             approve_plan,

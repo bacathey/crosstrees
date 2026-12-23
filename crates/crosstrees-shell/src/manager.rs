@@ -2,7 +2,7 @@
 //! spectate queries. GUI-free so it can be tested without Tauri (ADR 0018);
 //! the Tauri commands in `lib.rs` are a thin skin over this.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -581,6 +581,137 @@ impl RunManager {
         Ok(())
     }
 
+    /// The standing delivery reckoning (ADR 0012): derived from persisted
+    /// state — work orders, blockers, defects, runs, and the dispatch log.
+    /// Risk rules are deterministic and every level ships with its signals:
+    /// - **high**: an open blocker older than 24h, a run failure rate ≥ 50%
+    ///   (over ≥ 2 finished runs), or ≥ 3 open defects.
+    /// - **elevated**: any open blocker, a failure rate ≥ 25% (over ≥ 2),
+    ///   or ≥ 1 open defect.
+    /// - **ok**: none of the above.
+    pub async fn delivery_summary(&self) -> Result<DeliverySummary, String> {
+        let project = self.store.active_project().await.map_err(fmt)?;
+        let orders = match &project {
+            Some(p) => self.store.list_work_orders(p.id).await.map_err(fmt)?,
+            None => Vec::new(),
+        };
+        let done_orders = orders.iter().filter(|o| o.status == "done").count();
+        let open_orders = orders
+            .iter()
+            .filter(|o| o.status != "done" && o.status != "cancelled")
+            .count();
+
+        let blockers = self.store.list_open_blockers().await.map_err(fmt)?;
+        let oldest_blocker_hours = self.store.oldest_blocker_age_hours().await.map_err(fmt)?;
+        let open_defects = match &project {
+            Some(p) => self
+                .store
+                .list_defects(p.id, true)
+                .await
+                .map_err(fmt)?
+                .len(),
+            None => 0,
+        };
+        let run_counts = self.store.run_status_counts().await.map_err(fmt)?;
+        let runs_finished = run_counts.get("finished").copied().unwrap_or(0);
+        let runs_failed = run_counts.get("failed").copied().unwrap_or(0);
+
+        // Worker performance from the dispatch log: every `dispatched` entry
+        // links a worker to an order; the order's fate is the record.
+        let audit = self.store.list_audit(500).await.map_err(fmt)?;
+        let mut workers: BTreeMap<String, WorkerDelivery> = BTreeMap::new();
+        for entry in audit.iter().filter(|e| e.kind == "dispatched") {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&entry.payload) else {
+                continue;
+            };
+            let Some(name) = v
+                .get("worker")
+                .and_then(|w| w.get("name"))
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            let rec = workers
+                .entry(name.to_string())
+                .or_insert_with(|| WorkerDelivery {
+                    name: name.to_string(),
+                    dispatched: 0,
+                    closed: 0,
+                    failed: 0,
+                });
+            rec.dispatched += 1;
+            if let Some(id) = v.get("work_order_id").and_then(serde_json::Value::as_i64) {
+                if let Ok(Some(wo)) = self.store.work_order_detail(id).await {
+                    match wo.status.as_str() {
+                        "done" => rec.closed += 1,
+                        "failed" | "cancelled" => rec.failed += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Deterministic risk rules, with the signals that fired as evidence.
+        let decided = runs_finished + runs_failed;
+        let failure_rate = if decided >= 2 {
+            Some(runs_failed as f64 / decided as f64)
+        } else {
+            None
+        };
+        let mut risk = "ok";
+        let mut signals: Vec<String> = Vec::new();
+        let mut escalate = |level: &str| {
+            if level == "high" || risk == "ok" {
+                risk = if level == "high" { "high" } else { "elevated" };
+            }
+        };
+        if let Some(hours) = oldest_blocker_hours {
+            if hours >= 24.0 {
+                signals.push(format!("oldest blocker open {hours:.0}h"));
+                escalate("high");
+            }
+        }
+        if !blockers.is_empty() {
+            signals.push(format!("{} open blocker(s)", blockers.len()));
+            escalate("elevated");
+        }
+        if let Some(rate) = failure_rate {
+            if rate >= 0.5 {
+                signals.push(format!(
+                    "run failure rate {:.0}% ({runs_failed} of {decided})",
+                    rate * 100.0
+                ));
+                escalate("high");
+            } else if rate >= 0.25 {
+                signals.push(format!(
+                    "run failure rate {:.0}% ({runs_failed} of {decided})",
+                    rate * 100.0
+                ));
+                escalate("elevated");
+            }
+        }
+        if open_defects >= 3 {
+            signals.push(format!("{open_defects} open defects"));
+            escalate("high");
+        } else if open_defects >= 1 {
+            signals.push(format!("{open_defects} open defect(s)"));
+            escalate("elevated");
+        }
+
+        Ok(DeliverySummary {
+            open_orders,
+            done_orders,
+            open_blockers: blockers.len(),
+            oldest_blocker_hours,
+            open_defects,
+            runs_finished,
+            runs_failed,
+            workers: workers.into_values().collect(),
+            risk: risk.to_string(),
+            risk_signals: signals,
+        })
+    }
+
     /// All plans of the active project.
     pub async fn plans(&self) -> Result<Vec<Plan>, String> {
         match self.store.active_project().await.map_err(fmt)? {
@@ -843,6 +974,47 @@ async fn stamp_work_order_lifecycle(
         .await
         .map_err(fmt)?;
     Ok(())
+}
+
+/// Per-worker delivery record, derived from the dispatch log (ADR 0012).
+/// Small samples are honest but weak evidence — the counts say so.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WorkerDelivery {
+    /// Worker display name (from the dispatch log).
+    pub name: String,
+    /// Orders the scheduler assigned to this worker.
+    pub dispatched: i64,
+    /// Of those, orders now `done`.
+    pub closed: i64,
+    /// Of those, orders now `failed` or `cancelled`.
+    pub failed: i64,
+}
+
+/// The standing delivery reckoning (ADR 0012): everything is derived from
+/// persisted runs, work orders, blockers, defects, and the audit log — never
+/// hand-entered, and every risk level ships with its evidence.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DeliverySummary {
+    /// Work orders not done/cancelled.
+    pub open_orders: usize,
+    /// Work orders done.
+    pub done_orders: usize,
+    /// Unresolved blockers.
+    pub open_blockers: usize,
+    /// Age in hours of the oldest open blocker.
+    pub oldest_blocker_hours: Option<f64>,
+    /// Open (unresolved) defects.
+    pub open_defects: usize,
+    /// Runs that finished with a final answer.
+    pub runs_finished: i64,
+    /// Runs that failed.
+    pub runs_failed: i64,
+    /// Per-worker delivery records from the dispatch log.
+    pub workers: Vec<WorkerDelivery>,
+    /// Risk level: `ok`, `elevated`, or `high`.
+    pub risk: String,
+    /// The observable signals behind the risk level, with numbers.
+    pub risk_signals: Vec<String>,
 }
 
 /// Settings key holding the operator's dispatch policy.
@@ -1563,6 +1735,63 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "work_order_closed"));
+    }
+
+    #[tokio::test]
+    async fn delivery_summary_derives_metrics_and_risk() {
+        let (store, manager) = bare_manager().await;
+
+        // Empty project: an honest zero reckoning, no risk.
+        let s = manager.delivery_summary().await.unwrap();
+        assert_eq!(s.risk, "ok");
+        assert_eq!(s.open_orders, 0);
+        assert!(s.workers.is_empty());
+
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "the work", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        store
+            .raise_blocker("clarification", None, None, "question?")
+            .await
+            .unwrap();
+        store
+            .report_defect(project.id, None, "bug", "detail", "low")
+            .await
+            .unwrap();
+        // A run that failed (drives the failure-rate signal). Note: create_run
+        // marks its work order `running`, so the order's done-status comes last.
+        let run = store.create_run(wo.id).await.unwrap();
+        store.set_run_status(run.id, "failed").await.unwrap();
+        store.set_work_order_status(wo.id, "done").await.unwrap();
+        // Dispatch-log provenance linking a worker to the done order.
+        store
+            .append_audit(
+                "scheduler",
+                "dispatched",
+                &serde_json::json!({
+                    "work_order_id": wo.id,
+                    "worker": {"id": 1, "name": "rusty"},
+                }),
+            )
+            .await
+            .unwrap();
+
+        let s = manager.delivery_summary().await.unwrap();
+        assert_eq!(s.done_orders, 1);
+        assert_eq!(s.open_orders, 0);
+        assert_eq!(s.open_blockers, 1);
+        assert_eq!(s.open_defects, 1);
+        assert_eq!(s.runs_failed, 1);
+        // Blocker + defect + failed run: risk is at least elevated with signals.
+        assert_ne!(s.risk, "ok", "signals must escalate risk");
+        assert!(!s.risk_signals.is_empty());
+        // Worker record derived from the dispatch log + the order's fate.
+        assert_eq!(s.workers.len(), 1);
+        assert_eq!(s.workers[0].name, "rusty");
+        assert_eq!(s.workers[0].dispatched, 1);
+        assert_eq!(s.workers[0].closed, 1);
     }
 
     #[tokio::test]

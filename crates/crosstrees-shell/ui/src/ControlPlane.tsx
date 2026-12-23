@@ -7,6 +7,7 @@ import {
   dispatchReady,
   fetchBlockers,
   fetchBoard,
+  fetchDelivery,
   fetchOrchestratorSettings,
   fetchPlans,
   answerClarification,
@@ -15,6 +16,7 @@ import {
   saveOrchestratorSettings,
   sendDirective,
   type BlockerRow,
+  type DeliverySummary,
   type PlanRow,
   runWorkOrder,
   type ProviderKind,
@@ -35,6 +37,7 @@ export default function ControlPlane() {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [blockers, setBlockers] = useState<BlockerRow[]>([]);
   const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Orchestrator pane.
@@ -52,14 +55,16 @@ export default function ControlPlane() {
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [board, blockerRows, planRows] = await Promise.all([
+      const [board, blockerRows, planRows, deliverySummary] = await Promise.all([
         fetchBoard(),
         fetchBlockers(),
         fetchPlans(),
+        fetchDelivery(),
       ]);
       setOrders(board ?? []);
       setBlockers(blockerRows ?? []);
       setPlans(planRows ?? []);
+      setDelivery(deliverySummary ?? null);
     } catch (e) {
       setError(String(e));
     }
@@ -290,6 +295,49 @@ export default function ControlPlane() {
             </li>
           ))}
         </ul>
+      )}
+
+      <h3>Delivery</h3>
+      {delivery === null ? (
+        <p>No delivery data.</p>
+      ) : (
+        <div className="delivery" data-testid="delivery">
+          <p>
+            <span className={`badge risk-${delivery.risk}`}>risk: {delivery.risk}</span>{" "}
+            {delivery.open_orders} open / {delivery.done_orders} done orders{" "}
+            · {delivery.open_blockers} open blocker(s) · {delivery.open_defects} open
+            defect(s) · runs: {delivery.runs_finished} finished, {delivery.runs_failed} failed
+          </p>
+          {delivery.risk_signals.length > 0 && (
+            <ul data-testid="risk-signals">
+              {delivery.risk_signals.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+          )}
+          {delivery.workers.length > 0 && (
+            <table className="worker-table">
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Dispatched</th>
+                  <th>Closed</th>
+                  <th>Failed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {delivery.workers.map((w) => (
+                  <tr key={w.name}>
+                    <td>{w.name}</td>
+                    <td>{w.dispatched}</td>
+                    <td>{w.closed}</td>
+                    <td>{w.failed}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       )}
 
       <h3>Orchestrator</h3>

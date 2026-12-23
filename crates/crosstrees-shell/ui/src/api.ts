@@ -121,6 +121,28 @@ export interface BlockerRow {
   resolved: boolean;
 }
 
+/** Per-worker delivery record from the dispatch log (ADR 0012). */
+export interface WorkerDelivery {
+  name: string;
+  dispatched: number;
+  closed: number;
+  failed: number;
+}
+
+/** The standing delivery reckoning — all derived from persisted state. */
+export interface DeliverySummary {
+  open_orders: number;
+  done_orders: number;
+  open_blockers: number;
+  oldest_blocker_hours: number | null;
+  open_defects: number;
+  runs_finished: number;
+  runs_failed: number;
+  workers: WorkerDelivery[];
+  risk: string;
+  risk_signals: string[];
+}
+
 /** The persisted orchestrator connection. */
 export interface OrchestratorSettingsRow {
   provider: ProviderKind;
@@ -149,6 +171,11 @@ export function overrideResourceGate(workOrderId: number): Promise<void> {
 /** The operator answers a clarification question (ADR 0013). */
 export function answerClarification(blockerId: number, answer: string): Promise<void> {
   return invoke<void>("answer_clarification", { blockerId, answer });
+}
+
+/** The delivery reckoning (ADR 0012): derived, never hand-entered. */
+export function fetchDelivery(): Promise<DeliverySummary> {
+  return invoke<DeliverySummary>("delivery_summary");
 }
 
 export function fetchPlans(): Promise<PlanRow[]> {

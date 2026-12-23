@@ -16,7 +16,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import App from "./App";
 import ControlPlane from "./ControlPlane";
-import type { BlockerRow, PlanRow, WorkOrderDetail } from "./api";
+import type {
+  BlockerRow,
+  DeliverySummary,
+  PlanRow,
+  WorkOrderDetail,
+} from "./api";
 
 function order(id: number, title: string, status: string): WorkOrderDetail {
   return {
@@ -56,6 +61,19 @@ const PLANS: PlanRow[] = [
   { id: 5, project_id: 1, title: "Parser pipeline", status: "in_review" },
 ];
 
+const DELIVERY_OK: DeliverySummary = {
+  open_orders: 0,
+  done_orders: 0,
+  open_blockers: 0,
+  oldest_blocker_hours: null,
+  open_defects: 0,
+  runs_finished: 0,
+  runs_failed: 0,
+  workers: [],
+  risk: "ok",
+  risk_signals: [],
+};
+
 function route(handlers: Record<string, (args?: any) => unknown>) {
   invokeMock.mockImplementation(async (cmd: string, args?: any) => {
     const h = handlers[cmd];
@@ -69,6 +87,7 @@ function defaultRoute(overrides: Record<string, (args?: any) => unknown> = {}) {
     board: async () => ORDERS,
     blockers: async () => BLOCKERS,
     plans: async () => PLANS,
+    delivery_summary: async () => DELIVERY_OK,
     get_orchestrator_settings: async () => null,
     resolve_blocker: async () => null,
     approve_plan: async () => null,
@@ -100,6 +119,36 @@ describe("ControlPlane", () => {
     expect(ready?.textContent).toContain("write the grammar tests");
     const closed = board.querySelector('[data-column="Closed"]');
     expect(closed?.textContent).toContain("scaffold the parser");
+  });
+
+  it("renders the delivery reckoning with risk signals and worker stats", async () => {
+    defaultRoute({
+      delivery_summary: async () => ({
+        open_orders: 3,
+        done_orders: 1,
+        open_blockers: 2,
+        oldest_blocker_hours: 30.5,
+        open_defects: 1,
+        runs_finished: 1,
+        runs_failed: 1,
+        workers: [
+          { name: "rusty", dispatched: 2, closed: 1, failed: 1 },
+        ],
+        risk: "high",
+        risk_signals: [
+          "oldest blocker open 30h",
+          "2 open blocker(s)",
+          "run failure rate 50% (1 of 2)",
+        ],
+      }),
+    });
+    render(<ControlPlane />);
+    const delivery = await screen.findByTestId("delivery");
+    expect(delivery.textContent).toContain("risk: high");
+    expect(delivery.textContent).toContain("3 open / 1 done orders");
+    const signals = screen.getByTestId("risk-signals");
+    expect(signals.textContent).toContain("oldest blocker open 30h");
+    expect(delivery.textContent).toContain("rusty");
   });
 
   it("closes a work order that is in review", async () => {

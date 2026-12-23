@@ -773,6 +773,38 @@ impl Store {
         Ok(rows.iter().map(blocker_from_row).collect())
     }
 
+    // --------------------------------------------------- delivery analytics
+
+    /// Run counts per status (delivery observability, ADR 0012 — derived
+    /// from persisted runs, never hand-entered).
+    pub async fn run_status_counts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, i64>, StoreError> {
+        let rows = sqlx::query("SELECT status, COUNT(*) AS n FROM runs GROUP BY status")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let status: String = r.try_get("status").ok()?;
+                let n: i64 = r.try_get("n").ok()?;
+                Some((status, n))
+            })
+            .collect())
+    }
+
+    /// Age in hours of the oldest open blocker (risk signal, ADR 0012);
+    /// `None` when no blocker is open.
+    pub async fn oldest_blocker_age_hours(&self) -> Result<Option<f64>, StoreError> {
+        let row = sqlx::query(
+            "SELECT (julianday('now') - julianday(created_at)) * 24.0 AS age_hours \
+             FROM checkpoints WHERE resolved_at IS NULL ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|r| r.try_get::<f64, _>("age_hours").ok()))
+    }
+
     // ------------------------------------------------------------- audit log
 
     /// Append an audit entry (dispatch log / decision provenance).
