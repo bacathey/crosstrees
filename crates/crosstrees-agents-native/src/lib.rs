@@ -1,0 +1,14 @@
+//! crosstrees-agents-native — the Crosstrees-native agent: goal → tool-calling
+//! loop → termination, with budgets, operator controls, and sandboxed tools.
+//!
+//! Agents run in a managed git worktree on a dedicated feature branch
+//! (ADR 0006); landing (push/PR) stays orchestrator-owned. Must not depend
+//! on Tauri (ADR 0018).
+
+pub mod control;
+pub mod tools;
+pub mod workspace;
+
+pub use control::RunControl;
+pub use tools::{default_tools, Tool, ToolContext, ToolError};
+pub use workspace::{RunWorkspace, WorkspaceError};
