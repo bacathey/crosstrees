@@ -44,7 +44,7 @@ pub struct StartRunParams {
     /// Per-run token cap, when set.
     pub token_budget: Option<u64>,
     /// An external CLI agent to execute the run (Claude Code, Codex, …).
-    /// `None` runs the native agent loop. Dispatch stays native in v1.
+    /// `None` runs the native agent loop.
     pub cli_agent: Option<CliAgentSpec>,
 }
 
@@ -65,6 +65,9 @@ pub struct WorkOrderRunParams {
     pub repo_path: PathBuf,
     /// Per-run token cap, when set.
     pub token_budget: Option<u64>,
+    /// An external CLI agent to execute the order (Claude Code, Codex, …);
+    /// `None` runs the native agent loop.
+    pub cli_agent: Option<CliAgentSpec>,
 }
 
 /// Manager configuration.
@@ -170,9 +173,7 @@ impl RunManager {
             model: params.model,
             repo_path: params.repo_path,
             token_budget: params.token_budget,
-            // Dispatch stays native in v1: the CLI executor is only for
-            // manually started console runs.
-            cli_agent: None,
+            cli_agent: params.cli_agent,
         };
         match self
             .launch_run(start, work_order_id, "implement", None)
@@ -2553,6 +2554,71 @@ mod tests {
         );
     }
 
+    /// A dispatched work order can execute on a CLI agent too: the executor
+    /// follows the run params, the run row is attributed to the CLI, and the
+    /// order advances through the normal lifecycle.
+    #[tokio::test]
+    async fn dispatched_work_orders_can_run_on_a_cli_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "cli task", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+
+        let run_id = manager
+            .run_work_order(
+                wo.id,
+                WorkOrderRunParams {
+                    provider: ProviderKind::OpenAi,
+                    base_url: "unused".into(),
+                    api_key: None,
+                    model: "unused".into(),
+                    repo_path: repo,
+                    token_budget: None,
+                    cli_agent: Some(CliAgentSpec {
+                        command: "sh".into(),
+                        args: vec!["-c".into(), "echo dispatched-cli".into()],
+                    }),
+                },
+            )
+            .await
+            .expect("run_work_order");
+
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "cli-dispatched run should finish"
+        );
+        use sqlx::Row;
+        let row = sqlx::query("SELECT provider_kind, model FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("provider_kind"), "cli");
+        let events = manager.events(run_id, 0).await.unwrap();
+        let text: String = events
+            .iter()
+            .filter(|e| e.kind == "content_delta")
+            .map(|e| e.payload.clone())
+            .collect();
+        assert!(text.contains("dispatched-cli"), "{text}");
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "review");
+    }
+
     #[tokio::test]
     async fn cancel_stops_a_run() {
         let server = MockServer::start().await;
@@ -3244,6 +3310,7 @@ mod tests {
             model: model.to_string(),
             repo_path: repo.to_path_buf(),
             token_budget: None,
+            cli_agent: None,
         }
     }
 
@@ -4231,6 +4298,7 @@ mod tests {
             model: "m".into(),
             repo_path: repo.clone(),
             token_budget: None,
+            cli_agent: None,
         };
 
         // Draft cannot run: the dispatch pass must select it first.
@@ -4268,6 +4336,7 @@ mod tests {
             model: "test-model".into(),
             repo_path: repo,
             token_budget: None,
+            cli_agent: None,
         };
         let run_id = manager
             .run_work_order(wo.id, params)
@@ -4348,6 +4417,7 @@ mod tests {
                     model: "m".into(),
                     repo_path: dir.path().join("does-not-exist"),
                     token_budget: None,
+                    cli_agent: None,
                 },
             )
             .await

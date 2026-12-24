@@ -165,6 +165,61 @@ describe("WorkView", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("runs a dispatched work order on the CLI executor from saved settings", async () => {
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+        executor: "cli",
+        cliCommand: "claude",
+        cliArgs: "--model sonnet",
+      }),
+    );
+    render(<WorkView />);
+    const board = await screen.findByTestId("board");
+    const inFlight = board.querySelector('[data-column="In flight"]');
+    fireEvent.click(within(inFlight as HTMLElement).getByRole("button", { name: "Run" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "run_work_order",
+        expect.objectContaining({
+          workOrderId: 6,
+          cliCommand: "claude",
+          cliArgs: "--model sonnet",
+        }),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses the CLI executor when no command is configured", async () => {
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "",
+        apiKey: "",
+        model: "m",
+        repoPath: "/home/op/src/game",
+        executor: "cli",
+        cliCommand: "",
+      }),
+    );
+    render(<WorkView />);
+    const board = await screen.findByTestId("board");
+    const inFlight = board.querySelector('[data-column="In flight"]');
+    fireEvent.click(within(inFlight as HTMLElement).getByRole("button", { name: "Run" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("CLI executor selected but no command");
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "run_work_order"),
+    ).toBe(false);
+  });
+
   it("refuses to run a work order without run settings", async () => {
     render(<WorkView />);
     const board = await screen.findByTestId("board");

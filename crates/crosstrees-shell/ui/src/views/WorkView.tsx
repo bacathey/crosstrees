@@ -238,6 +238,13 @@ export default function WorkView() {
       );
       return;
     }
+    const cli = s.executor === "cli";
+    if (cli && (s.cliCommand ?? "").trim() === "") {
+      setError(
+        "CLI executor selected but no command configured — set it in the run console first.",
+      );
+      return;
+    }
     try {
       await runWorkOrder({
         workOrderId: id,
@@ -247,6 +254,8 @@ export default function WorkView() {
         model: s.model,
         repoPath: s.repoPath,
         tokenBudget: null,
+        cliCommand: cli ? (s.cliCommand ?? "").trim() : null,
+        cliArgs: cli ? (s.cliArgs ?? "").trim() : null,
       });
       await refresh();
     } catch (e) {

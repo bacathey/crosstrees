@@ -44,6 +44,16 @@ export default function App() {
     setView("fleet");
   };
 
+  // A notification linked to a work order jumps to that project's board;
+  // if nothing is selected yet, the active (or first) project is focused.
+  const onOpenWorkOrder = (_workOrderId: number) => {
+    if (selectedId === null) {
+      const fallback = projects.find((p) => p.is_active) ?? projects[0];
+      if (fallback !== undefined) setSelectedId(fallback.id);
+    }
+    setView("work");
+  };
+
   const selected = projects.find((p) => p.id === selectedId) ?? null;
 
   return (
@@ -54,6 +64,7 @@ export default function App() {
         onProjectsChanged={refreshProjects}
         onSelect={onSelect}
         onAddWorker={onAddWorker}
+        onOpenWorkOrder={onOpenWorkOrder}
       />
       <div className="main-panel">
         {error !== null && (

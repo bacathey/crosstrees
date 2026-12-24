@@ -14,7 +14,7 @@ import {
   type ProviderKind,
   type RunEvent,
 } from "./api";
-import { loadRunSettings, saveRunSettings } from "./runSettings";
+import { loadRunSettings, saveRunSettings, type Executor } from "./runSettings";
 
 const OLLAMA_URL = "http://localhost:11434/v1";
 const ANTHROPIC_URL = "https://api.anthropic.com";
@@ -111,8 +111,6 @@ export function foldEvents(events: RunEvent[]): {
   return { lines, assistantText, reasoningText, outcome };
 }
 
-type Executor = "native" | "cli";
-
 /** Detect a CLI-agent run from persisted events (works for spectated runs). */
 export function isCliRun(events: RunEvent[]): boolean {
   return events.some((ev) => {
@@ -128,9 +126,13 @@ export function isCliRun(events: RunEvent[]): boolean {
 
 export default function RunConsole() {
   const [goal, setGoal] = useState("");
-  const [executor, setExecutor] = useState<Executor>("native");
-  const [cliCommand, setCliCommand] = useState("");
-  const [cliArgs, setCliArgs] = useState("");
+  const [executor, setExecutor] = useState<Executor>(
+    () => loadRunSettings()?.executor ?? "native",
+  );
+  const [cliCommand, setCliCommand] = useState(
+    () => loadRunSettings()?.cliCommand ?? "",
+  );
+  const [cliArgs, setCliArgs] = useState(() => loadRunSettings()?.cliArgs ?? "");
   // Prefill from the last-used run settings so a dispatched work order
   // started from the board runs on the same endpoint without retyping.
   const [provider, setProvider] = useState<ProviderKind>(
@@ -254,7 +256,16 @@ export default function RunConsole() {
         cliCommand: executor === "cli" ? cliCommand.trim() : null,
         cliArgs: executor === "cli" ? cliArgs.trim() : null,
       });
-      saveRunSettings({ provider, baseUrl, apiKey, model, repoPath });
+      saveRunSettings({
+        provider,
+        baseUrl,
+        apiKey,
+        model,
+        repoPath,
+        executor,
+        cliCommand: executor === "cli" ? cliCommand.trim() : "",
+        cliArgs: executor === "cli" ? cliArgs.trim() : "",
+      });
       setRunId(id);
       setStatus("running");
     } catch (e) {

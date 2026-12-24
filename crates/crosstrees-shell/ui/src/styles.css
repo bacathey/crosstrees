@@ -172,6 +172,99 @@ h1 {
   background: #161b22;
 }
 
+/* Notification surface: the operator's "needs attention" feed. The bell sits
+   in the sidebar header; the panel drops below it over the project list. */
+.notif-bell-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.notif-bell-wrap .notif-bell {
+  position: relative;
+  width: 1.6rem;
+  height: 1.6rem;
+  font-size: 0.85rem;
+}
+
+.notif-count {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.4rem;
+  background: #f85149;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 0.6rem;
+  line-height: 1;
+  padding: 0.15rem 0.3rem;
+  min-width: 0.6rem;
+  text-align: center;
+}
+
+.notif-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  width: 17rem;
+  max-height: 20rem;
+  overflow-y: auto;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.notif-empty {
+  margin: 0;
+  color: #8b949e;
+  font-size: 0.8rem;
+  text-align: center;
+  padding: 0.4rem 0;
+}
+
+.notif-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.notif-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  border-bottom: 1px solid #21262d;
+  padding-bottom: 0.4rem;
+}
+
+.notif-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.notif-kind {
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  color: #d29922;
+  text-transform: uppercase;
+}
+
+.notif-detail {
+  font-size: 0.8rem;
+  color: #e6edf3;
+  word-break: break-word;
+}
+
+.notif-item button {
+  align-self: flex-start;
+  width: auto;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.75rem;
+}
+
 .new-project-form {
   display: flex;
   gap: 0.3rem;

@@ -75,12 +75,20 @@ async fn run_work_order(
     model: String,
     repo_path: String,
     token_budget: Option<u64>,
+    cli_command: Option<String>,
+    cli_args: Option<String>,
 ) -> Result<i64, String> {
     let kind = match provider.as_deref() {
         None | Some("") => crosstrees_harness::ProviderKind::default(),
         Some(s) => crosstrees_harness::ProviderKind::parse(s)
             .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
     };
+    let cli_agent = cli_command.filter(|c| !c.trim().is_empty()).map(|command| {
+        crosstrees_agents_cli::CliAgentSpec {
+            command: command.trim().to_string(),
+            args: split_cli_args(cli_args.as_deref()),
+        }
+    });
     manager
         .run_work_order(
             work_order_id,
@@ -91,6 +99,7 @@ async fn run_work_order(
                 model,
                 repo_path: std::path::PathBuf::from(repo_path),
                 token_budget,
+                cli_agent,
             },
         )
         .await
@@ -129,6 +138,10 @@ async fn launch_review_run(
                 model,
                 repo_path: std::path::PathBuf::from(repo_path),
                 token_budget,
+                // Review runs stay native: the reviewer's verdict is read
+                // from the event stream, which a CLI tee cannot honestly
+                // provide (ADR 0021).
+                cli_agent: None,
             },
             allow_same_model,
             &focus,

@@ -3,12 +3,21 @@
 // from the board without retyping the endpoint every time.
 import type { ProviderKind } from "./api";
 
+/** Who executes a run: the Crosstrees-native loop or an external CLI agent. */
+export type Executor = "native" | "cli";
+
 export interface RunSettings {
   provider: ProviderKind;
   baseUrl: string;
   apiKey: string;
   model: string;
   repoPath: string;
+  /** Executor for dispatched runs; absent or "native" runs the native loop. */
+  executor?: Executor;
+  /** CLI command (e.g. `claude`, `codex`) when executor is "cli". */
+  cliCommand?: string;
+  /** Whitespace-separated CLI arguments before the goal. */
+  cliArgs?: string;
 }
 
 const KEY = "crosstrees.run-settings";
@@ -27,6 +36,9 @@ export function loadRunSettings(): RunSettings | null {
       apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       model: parsed.model,
       repoPath: parsed.repoPath,
+      executor: parsed.executor === "cli" ? "cli" : "native",
+      cliCommand: typeof parsed.cliCommand === "string" ? parsed.cliCommand : "",
+      cliArgs: typeof parsed.cliArgs === "string" ? parsed.cliArgs : "",
     };
   } catch {
     return null;

@@ -80,6 +80,32 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });
 
+  it("jumps to the board from a pending notification", async () => {
+    defaultRoute({
+      projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
+      pending_notifications: async () => [
+        {
+          id: 5,
+          kind: "review_gate",
+          detail: "Review gate: land the parser change?",
+          work_order_id: 4,
+          run_id: 9,
+          source_kind: "review_gate",
+          source_id: 4,
+          delivered: false,
+        },
+      ],
+    });
+    render(<App />);
+    // The bell carries the pending count from first paint.
+    const count = await screen.findByTestId("notif-count");
+    expect(count.textContent).toBe("1");
+    fireEvent.click(screen.getByTestId("notif-bell"));
+    fireEvent.click(await screen.findByTestId("notif-open-5"));
+    // The board opens in the middle panel.
+    expect(await screen.findByTestId("board")).toBeTruthy();
+  });
+
   it("opens the fleet view from the add-worker affordance", async () => {
     defaultRoute({
       projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],

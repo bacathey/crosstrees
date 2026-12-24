@@ -110,6 +110,7 @@ export function defaultRoute(
     }),
     // control plane
     board: async () => ORDERS,
+    pending_notifications: async () => [],
     blockers: async () => BLOCKERS,
     plans: async () => PLANS,
     delivery_summary: async () => DELIVERY_OK,

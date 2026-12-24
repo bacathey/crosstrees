@@ -211,8 +211,27 @@ export function fetchBoard(): Promise<WorkOrderDetail[]> {
   return invoke<WorkOrderDetail[]>("board");
 }
 
+/** A structured notification event: an operator-actionable condition,
+ * emitted decoupled from any delivery channel (ROADMAP backlog). */
+export interface NotificationRow {
+  id: number;
+  kind: string;
+  detail: string;
+  work_order_id: number | null;
+  run_id: number | null;
+  source_kind: string;
+  source_id: number;
+  delivered: boolean;
+}
+
 export function fetchBlockers(): Promise<BlockerRow[]> {
   return invoke<BlockerRow[]>("blockers");
+}
+
+/** Pending (undelivered) notifications — the operator's "needs attention"
+ * feed. Resolving the underlying condition acknowledges its notification. */
+export function fetchPendingNotifications(): Promise<NotificationRow[]> {
+  return invoke<NotificationRow[]>("pending_notifications");
 }
 
 export function resolveBlocker(id: number): Promise<void> {
@@ -518,6 +537,10 @@ export function runWorkOrder(args: {
   model: string;
   repoPath: string;
   tokenBudget?: number | null;
+  /** External CLI agent command; omit for the native loop. */
+  cliCommand?: string | null;
+  /** Whitespace-separated arguments before the goal. */
+  cliArgs?: string | null;
 }): Promise<number> {
   return invoke<number>("run_work_order", {
     workOrderId: args.workOrderId,
@@ -527,6 +550,8 @@ export function runWorkOrder(args: {
     model: args.model,
     repoPath: args.repoPath,
     tokenBudget: args.tokenBudget ?? null,
+    cliCommand: args.cliCommand ?? null,
+    cliArgs: args.cliArgs ?? null,
   });
 }
 

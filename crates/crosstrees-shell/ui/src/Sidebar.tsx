@@ -12,6 +12,7 @@ import {
   type MilestoneProgress,
   type ProjectRow,
 } from "./api";
+import NotificationBell from "./NotificationBell";
 
 export default function Sidebar({
   projects,
@@ -19,6 +20,7 @@ export default function Sidebar({
   onProjectsChanged,
   onSelect,
   onAddWorker,
+  onOpenWorkOrder,
 }: {
   projects: ProjectRow[];
   selectedId: number | null;
@@ -26,6 +28,8 @@ export default function Sidebar({
   onProjectsChanged: () => Promise<ProjectRow[]>;
   onSelect: (id: number) => void;
   onAddWorker: () => void;
+  /** Jump to the board when a notification links to a work order. */
+  onOpenWorkOrder: (workOrderId: number) => void;
 }) {
   const [newName, setNewName] = useState("");
   const [showNew, setShowNew] = useState(false);
@@ -90,6 +94,7 @@ export default function Sidebar({
     <aside className="sidebar" data-testid="sidebar">
       <div className="sidebar-header">
         <strong>Projects</strong>
+        <NotificationBell onOpenWorkOrder={onOpenWorkOrder} />
         <button
           data-testid="new-project-toggle"
           onClick={() => setShowNew((v) => !v)}
