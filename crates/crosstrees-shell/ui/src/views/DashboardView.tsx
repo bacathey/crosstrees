@@ -3,6 +3,7 @@
 // the Coordinator view). Read-only observability by design.
 import { useCallback, useEffect, useState } from "react";
 import {
+  fetchBoard,
   fetchBlockers,
   fetchBurnDown,
   fetchDelivery,
@@ -29,6 +30,8 @@ export default function DashboardView({
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [blockers, setBlockers] = useState<BlockerRow[]>([]);
   const [plans, setPlans] = useState<PlanRow[]>([]);
+  // In-flight work (orders with a run that may hold live changes).
+  const [inFlightCount, setInFlightCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // Trigger bus settings (timer + git-ref watch): project-flow automation.
   const [timerSecs, setTimerSecs] = useState("0");
@@ -38,19 +41,25 @@ export default function DashboardView({
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [deliverySummary, burn, milestoneRows, blockerRows, planRows] =
+      const [deliverySummary, burn, milestoneRows, blockerRows, planRows, board] =
         await Promise.all([
           fetchDelivery(),
           fetchBurnDown(),
           fetchMilestones(),
           fetchBlockers(),
           fetchPlans(),
+          fetchBoard(),
         ]);
       setDelivery(deliverySummary ?? null);
       setBurnDown(burn ?? null);
       setMilestones(milestoneRows ?? []);
       setBlockers(blockerRows ?? []);
       setPlans(planRows ?? []);
+      setInFlightCount(
+        (board ?? []).filter((o) =>
+          ["dispatched", "running", "review"].includes(o.status),
+        ).length,
+      );
     } catch (e) {
       setError(String(e));
     }
@@ -104,6 +113,11 @@ export default function DashboardView({
           </button>
         </p>
       )}
+
+      <p data-testid="in-flight">
+        <span className="badge">{inFlightCount} in flight</span>{" "}
+        <button onClick={() => onNavigate("changes")}>View changes</button>
+      </p>
 
       {milestones.length > 0 && (
         <div data-testid="pipeline">

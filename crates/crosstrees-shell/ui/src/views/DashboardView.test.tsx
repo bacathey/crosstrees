@@ -33,6 +33,16 @@ describe("DashboardView", () => {
     expect(pipeline.textContent).toContain("1/2 orders done");
   });
 
+  it("shows in-flight work and routes to the Changes view", async () => {
+    const navigate = vi.fn();
+    render(<DashboardView onNavigate={navigate} />);
+    // The default fixtures carry three in-flight orders (running, review, dispatched).
+    const strip = await screen.findByTestId("in-flight");
+    expect(strip.textContent).toContain("3 in flight");
+    fireEvent.click(within(strip).getByRole("button", { name: "View changes" }));
+    expect(navigate).toHaveBeenCalledWith("changes");
+  });
+
   it("routes pending decisions to the coordinator", async () => {
     const navigate = vi.fn();
     render(<DashboardView onNavigate={navigate} />);
