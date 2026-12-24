@@ -494,10 +494,12 @@ export function fleetUnpair(nodeId: string): Promise<boolean> {
   return invoke<boolean>("fleet_unpair", { nodeId });
 }
 
-/** Peer-run defaults: repo path on the peer + preferred model. */
+/** Peer-run defaults: repo path on the peer, preferred model, and extra
+ * policy-firewall sensitive-path rules (one pattern per line). */
 export interface FleetSettings {
   repo: string;
   model: string;
+  sensitiveRules: string;
 }
 
 export function fetchFleetSettings(): Promise<FleetSettings> {
@@ -507,8 +509,13 @@ export function fetchFleetSettings(): Promise<FleetSettings> {
 export function saveFleetSettings(args: {
   repo: string;
   model: string;
+  sensitiveRules: string;
 }): Promise<void> {
-  return invoke<void>("set_fleet_settings", { repo: args.repo, model: args.model });
+  return invoke<void>("set_fleet_settings", {
+    repo: args.repo,
+    model: args.model,
+    sensitiveRules: args.sensitiveRules,
+  });
 }
 
 /** One order routed to a peer by the fleet dispatch pass. */

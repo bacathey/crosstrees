@@ -298,11 +298,38 @@ describe("FleetView", () => {
     fireEvent.change(screen.getByTestId("fleet-model"), {
       target: { value: "qwen2.5-coder:7b" },
     });
+    fireEvent.change(screen.getByTestId("fleet-sensitive-rules"), {
+      target: { value: "secrets.yaml\nprod.env" },
+    });
     fireEvent.click(screen.getByTestId("fleet-settings-save"));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("set_fleet_settings", {
         repo: "/home/builder/game",
         model: "qwen2.5-coder:7b",
+        sensitiveRules: "secrets.yaml\nprod.env",
+      }),
+    );
+  });
+
+  it("loads and round-trips the firewall sensitive-path rules", async () => {
+    defaultRoute({
+      get_fleet_settings: async () => ({
+        repo: "/home/builder/game",
+        model: "",
+        sensitiveRules: "secrets.yaml\nprod.env",
+      }),
+    });
+    render(<FleetView />);
+    const rules = await screen.findByTestId("fleet-sensitive-rules");
+    await waitFor(() =>
+      expect((rules as HTMLTextAreaElement).value).toBe("secrets.yaml\nprod.env"),
+    );
+    fireEvent.click(screen.getByTestId("fleet-settings-save"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_fleet_settings", {
+        repo: "/home/builder/game",
+        model: "",
+        sensitiveRules: "secrets.yaml\nprod.env",
       }),
     );
   });

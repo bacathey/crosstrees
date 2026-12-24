@@ -37,6 +37,9 @@ pub const FLEET_REPO_KEY: &str = "fleet_repo";
 /// Settings key: the model preferred for peer runs (empty = the node's own
 /// configured default).
 pub const FLEET_MODEL_KEY: &str = "fleet_model";
+/// Settings key: operator-supplied extra sensitive-path patterns for the
+/// policy firewall (one per line; extends the defaults).
+pub const SENSITIVE_RULES_KEY: &str = "sensitive_path_rules";
 
 /// Peer-run defaults, persisted in the store settings table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +48,9 @@ pub struct FleetSettings {
     pub repo: String,
     /// Preferred model (empty = the node's default).
     pub model: String,
+    /// Extra sensitive-path patterns for the policy firewall (one per line;
+    /// empty = defaults only). Extends, never subtracts (ARCHITECTURE §8).
+    pub sensitive_rules: String,
 }
 
 /// One order routed to a peer by the fleet dispatch pass (fleet-view report).
@@ -421,18 +427,33 @@ impl FleetHost {
                 .await
                 .map_err(fmt)?
                 .unwrap_or_default(),
+            sensitive_rules: self
+                .store
+                .get_setting(SENSITIVE_RULES_KEY)
+                .await
+                .map_err(fmt)?
+                .unwrap_or_default(),
         })
     }
 
     /// Persist the peer repository path (empty = unset) and preferred model
     /// (empty = the node's own default).
-    pub async fn set_fleet_settings(&self, repo: &str, model: &str) -> Result<(), String> {
+    pub async fn set_fleet_settings(
+        &self,
+        repo: &str,
+        model: &str,
+        sensitive_rules: &str,
+    ) -> Result<(), String> {
         self.store
             .set_setting(FLEET_REPO_KEY, repo.trim())
             .await
             .map_err(fmt)?;
         self.store
             .set_setting(FLEET_MODEL_KEY, model.trim())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(SENSITIVE_RULES_KEY, sensitive_rules.trim())
             .await
             .map_err(fmt)?;
         Ok(())
@@ -504,7 +525,7 @@ impl FleetHost {
         // the `sensitive_path_rules` setting.
         let extra_rules = self
             .store
-            .get_setting("sensitive_path_rules")
+            .get_setting(SENSITIVE_RULES_KEY)
             .await
             .map_err(fmt)?;
         let fw_patterns = crosstrees_core::firewall::merge_patterns(extra_rules.as_deref());
@@ -1658,7 +1679,7 @@ mod tests {
 
         // No repo configured: the pass refuses honestly instead of guessing.
         assert!(host.dispatch_ready_orders(None).await.is_err());
-        host.set_fleet_settings("/home/builder/game", "peer-model")
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
             .await
             .unwrap();
 
@@ -1701,7 +1722,7 @@ mod tests {
             eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
             "peer connects"
         );
-        host.set_fleet_settings("/home/builder/game", "peer-model")
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
             .await
             .unwrap();
 
@@ -1782,7 +1803,7 @@ mod tests {
             eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
             "peer connects"
         );
-        host.set_fleet_settings("/home/builder/game", "peer-model")
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
             .await
             .unwrap();
         store
@@ -1821,7 +1842,7 @@ mod tests {
             eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
             "peer connects"
         );
-        host.set_fleet_settings("/home/builder/game", "")
+        host.set_fleet_settings("/home/builder/game", "", "")
             .await
             .unwrap();
 
@@ -1865,7 +1886,7 @@ mod tests {
                 .await,
             "survivor connects"
         );
-        host.set_fleet_settings("/home/builder/game", "")
+        host.set_fleet_settings("/home/builder/game", "", "")
             .await
             .unwrap();
 

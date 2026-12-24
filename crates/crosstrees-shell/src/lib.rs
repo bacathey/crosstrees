@@ -626,14 +626,16 @@ async fn get_fleet_settings(
     host.fleet_settings().await
 }
 
-/// Save the peer-run defaults.
+/// Save the peer-run defaults + policy firewall rules.
 #[tauri::command]
 async fn set_fleet_settings(
     host: State<'_, Arc<fleet_host::FleetHost>>,
     repo: String,
     model: String,
+    sensitive_rules: String,
 ) -> Result<(), String> {
-    host.set_fleet_settings(&repo, &model).await
+    host.set_fleet_settings(&repo, &model, &sensitive_rules)
+        .await
 }
 
 /// The fleet dispatch pass: route dispatched work orders to the connected

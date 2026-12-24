@@ -34,6 +34,9 @@ export default function FleetView() {
   // fleet dispatch pass (route dispatched orders to peers).
   const [repo, setRepo] = useState("");
   const [model, setModel] = useState("");
+  // Policy firewall: operator-supplied extra sensitive-path patterns (one
+  // per line). Extends the built-in defaults; never subtracts.
+  const [sensitiveRules, setSensitiveRules] = useState("");
   const [dispatchCount, setDispatchCount] = useState("");
 
   // The fleet view is a thin skin over FleetHost: nodes, live state, and
@@ -53,6 +56,7 @@ export default function FleetView() {
       setListenerUrl(url ?? "");
       setRepo(settings?.repo ?? "");
       setModel(settings?.model ?? "");
+      setSensitiveRules(settings?.sensitiveRules ?? "");
       setPairTokens(tokens ?? []);
     } catch {
       /* the fleet host may not be running; the section says so */
@@ -89,7 +93,11 @@ export default function FleetView() {
     setMsg(null);
     setError(null);
     try {
-      await saveFleetSettings({ repo: repo.trim(), model: model.trim() });
+      await saveFleetSettings({
+        repo: repo.trim(),
+        model: model.trim(),
+        sensitiveRules: sensitiveRules.trim(),
+      });
       setMsg("saved");
     } catch (e) {
       setError(String(e));
@@ -371,6 +379,18 @@ export default function FleetView() {
               value={model}
               onChange={(e) => setModel(e.target.value)}
               placeholder="empty = node default"
+            />
+          </label>{" "}
+          <label>
+            Sensitive path rules
+            <textarea
+              aria-label="Sensitive path rules"
+              data-testid="fleet-sensitive-rules"
+              value={sensitiveRules}
+              onChange={(e) => setSensitiveRules(e.target.value)}
+              rows={3}
+              cols={30}
+              placeholder={"one pattern per line; extends the firewall defaults (e.g. secrets.yaml)"}
             />
           </label>{" "}
           <button type="submit" data-testid="fleet-settings-save">

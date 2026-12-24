@@ -151,7 +151,7 @@ export function defaultRoute(
     }),
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
-    get_fleet_settings: async () => ({ repo: "", model: "" }),
+    get_fleet_settings: async () => ({ repo: "", model: "", sensitiveRules: "" }),
     set_fleet_settings: async () => null,
     dispatch_fleet: async () => [],
     ...overrides,
