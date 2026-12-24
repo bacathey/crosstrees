@@ -141,6 +141,36 @@ reclaim sweep (a few seconds):
 
 That is the Phase 3 exit-criteria behavior, end to end.
 
+### Rehearsal checklist (two LAN machines)
+
+Run this once a second machine is available; it *is* the Phase 3 exit
+criteria, verifiable in one sitting:
+
+1. **Set up the peer.** Install the `.deb` (or `cargo install` from the
+   repo) on machine B. Start the controller on machine A; on B run
+   `crosstrees-node --controller ws://A:PORT --name B --model <model>`.
+   Pair it from A's Fleet view (mDNS one-click, or the short pairing code
+   for eyeball confirmation).
+2. **Fleet defaults.** On A, set the peer repo path (B's checkout of the
+   project repo) and optionally the peer model in Fleet → settings.
+3. **Decompose enough work.** A plan approved into at least 4 ready work
+   orders, so a split is observable.
+4. **Split dispatch.** Run the fleet dispatch pass on A (Fleet view →
+   *Dispatch to fleet*). Confirm roughly half the orders show an in-flight
+   run attributed to the peer (board cards; active-run counters in the
+   paired-workers list).
+5. **Kill mid-run.** While a peer run is in flight, Ctrl-C the node on B.
+   Within one sweep on A: the lease lapses, the attempt is stamped failed,
+   and the order returns to the pool. If another peer is still connected it
+   is re-dispatched to that peer in the same sweep (audited
+   `fleet_redispatched`); with B the only peer, the order stays pooled and
+   the next dispatch pass (or the board's Run button) picks it up locally —
+   either way it is observable on the board within seconds.
+6. **Pass criteria.** All of: split dispatch observed; kill-mid-run
+   reclaimed without operator intervention; the reclaimed order completed;
+   the audit log shows the provenance block (`lease_reclaimed`, plus
+   `fleet_redispatched` when a surviving peer took it).
+
 ## Notes & limits (v1)
 
 - Transport is plaintext WebSocket with signed challenge-response; `wss://`
