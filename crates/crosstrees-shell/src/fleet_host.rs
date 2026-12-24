@@ -18,7 +18,9 @@ use tokio::sync::Mutex;
 use crosstrees_core::states;
 
 use crosstrees_fleet::handshake::random_nonce;
-use crosstrees_fleet::{transport::Listener, Allowlist, Browser, DiscoveredNode, Session};
+use crosstrees_fleet::{
+    transport::Listener, Allowlist, Browser, DiscoveredNode, NodeIdentity, Session, TlsListener,
+};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
     method, Assignment, AssignmentAck, ControlAck, FetchDiff, FetchDiffAck, Heartbeat,
@@ -75,6 +77,11 @@ pub struct FleetHostConfig {
     /// refused — a machine never joins its own fleet. `None` disables the
     /// guard (tests; or when the identity file is unreadable).
     pub self_node_id: Option<String>,
+    /// When `Some`, the listener serves TLS (`wss://`, ADR 0016/0020): the
+    /// controller's self-signed certificate is bound to this identity, and
+    /// peers dial `wss://` pinning the controller's node id. `None` keeps
+    /// the plaintext `ws://` posture for loopback/LAN.
+    pub tls_identity: Option<NodeIdentity>,
 }
 
 impl Default for FleetHostConfig {
@@ -85,6 +92,7 @@ impl Default for FleetHostConfig {
             reclaim_interval_secs: 5,
             enable_discovery: true,
             self_node_id: None,
+            tls_identity: None,
         }
     }
 }
@@ -130,6 +138,38 @@ pub struct PairTokenInfo {
     pub token: String,
     /// Seconds of validity remaining at issue/list time.
     pub expires_in_secs: u64,
+    /// The controller's dial-in URL (`wss://` when the TLS posture is on).
+    pub controller_url: String,
+    /// The controller's node id — a `wss://` peer pins it (`--controller-node-id`).
+    pub controller_node_id: Option<String>,
+}
+
+/// The listener `FleetHost` accepts on: plaintext WebSocket for the
+/// loopback/LAN posture, TLS (`wss://`) when a TLS identity is configured.
+enum FleetListener {
+    Plain(Listener),
+    Tls(TlsListener),
+}
+
+impl FleetListener {
+    /// Accept one peer as a JSON-RPC session, whichever transport is bound.
+    async fn accept_session(&self) -> Result<(Session, std::net::SocketAddr), RpcError> {
+        match self {
+            FleetListener::Plain(listener) => listener.accept().await,
+            FleetListener::Tls(listener) => {
+                let (ws, addr) = listener.accept().await?;
+                Ok((Session::from_socket(ws), addr))
+            }
+        }
+    }
+
+    /// The bound address (for reporting the real port with `:0`).
+    fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        match self {
+            FleetListener::Plain(listener) => listener.local_addr(),
+            FleetListener::Tls(listener) => listener.local_addr(),
+        }
+    }
 }
 
 /// A live peer session: the wire handle plus the runs it currently holds.
@@ -162,15 +202,35 @@ pub struct FleetHost {
     pair_tokens: Arc<std::sync::Mutex<HashMap<String, PairToken>>>,
     /// LAN mDNS browser (None when disabled or multicast is unavailable).
     browser: Mutex<Option<Browser>>,
+    /// Whether the listener serves TLS (`wss://`) rather than plaintext.
+    tls: bool,
 }
 
 impl FleetHost {
     /// Bind the listener, load the pairing allowlist from the store, and
     /// spawn the accept + reclaim loops. Returns a shared handle.
     pub async fn start(store: Store, config: FleetHostConfig) -> Result<Arc<FleetHost>, String> {
-        let listener = Listener::bind(&config.listen_addr)
-            .await
-            .map_err(|e| format!("fleet listener on {}: {e}", config.listen_addr))?;
+        let (listener, tls) = match &config.tls_identity {
+            Some(identity) => (
+                FleetListener::Tls(
+                    TlsListener::bind(&config.listen_addr, identity)
+                        .await
+                        .map_err(|e| {
+                            format!(
+                                "fleet TLS listener on {}: {}",
+                                config.listen_addr, e.message
+                            )
+                        })?,
+                ),
+                true,
+            ),
+            None => (
+                FleetListener::Plain(Listener::bind(&config.listen_addr).await.map_err(|e| {
+                    format!("fleet listener on {}: {}", config.listen_addr, e.message)
+                })?),
+                false,
+            ),
+        };
         let mut allowlist = Allowlist::new();
         for row in store.list_nodes().await.map_err(fmt)? {
             if let (Some(node_id), Some(_endpoint)) = (&row.node_id, &row.endpoint) {
@@ -191,6 +251,7 @@ impl FleetHost {
             run_peers: Arc::new(Mutex::new(HashMap::new())),
             pair_tokens: Arc::new(std::sync::Mutex::new(HashMap::new())),
             browser: Mutex::new(None),
+            tls,
         });
         if host.config.enable_discovery {
             // Best-effort: without multicast the fleet simply relies on
@@ -218,7 +279,13 @@ impl FleetHost {
     /// The bound WebSocket URL of the listener (the real port when the
     /// configured address asked for an ephemeral one).
     pub fn bound_url(&self) -> String {
-        format!("ws://{}", self.bound_addr)
+        let scheme = if self.tls { "wss" } else { "ws" };
+        format!("{scheme}://{}", self.bound_addr)
+    }
+
+    /// This controller's node id for `wss://` pinning, when known.
+    pub fn controller_node_id(&self) -> Option<&str> {
+        self.config.self_node_id.as_deref()
     }
 
     // ---- pairing (registry == allowlist, ADR 0016) ----
@@ -288,6 +355,8 @@ impl FleetHost {
         Ok(PairTokenInfo {
             token,
             expires_in_secs: PAIR_TOKEN_TTL_SECS,
+            controller_url: self.bound_url(),
+            controller_node_id: self.config.self_node_id.clone(),
         })
     }
 
@@ -300,6 +369,8 @@ impl FleetHost {
             .map(|(token, entry)| PairTokenInfo {
                 token: token.clone(),
                 expires_in_secs: (entry.expires_at - now).as_secs(),
+                controller_url: self.bound_url(),
+                controller_node_id: self.config.self_node_id.clone(),
             })
             .collect()
     }
@@ -917,9 +988,9 @@ impl FleetHost {
 
 /// Accept peers forever: handshake against the allowlist, register the live
 /// session, and serve it until it dies.
-async fn accept_loop(host: Arc<FleetHost>, listener: Listener) {
+async fn accept_loop(host: Arc<FleetHost>, listener: FleetListener) {
     loop {
-        let (session, addr) = match listener.accept().await {
+        let (session, addr) = match listener.accept_session().await {
             Ok(pair) => pair,
             Err(error) => {
                 eprintln!("crosstrees: fleet accept failed: {error}");
@@ -1184,6 +1255,7 @@ mod tests {
                 // Keep tests off the multicast wire.
                 enable_discovery: false,
                 self_node_id: None,
+                tls_identity: None,
             },
         )
         .await
@@ -1481,6 +1553,7 @@ mod tests {
                 reclaim_interval_secs: 3600,
                 enable_discovery: false,
                 self_node_id: Some(self_identity.node_id()),
+                tls_identity: None,
             },
         )
         .await
@@ -1843,6 +1916,71 @@ mod tests {
         )
         .await
         .expect("paired nodes need no token");
+    }
+
+    #[tokio::test]
+    async fn token_pairing_over_tls_pins_the_controller_identity() {
+        let controller_identity = NodeIdentity::generate();
+        let store = Store::open_in_memory().await.unwrap();
+        let host = FleetHost::start(
+            store.clone(),
+            FleetHostConfig {
+                listen_addr: "127.0.0.1:0".into(),
+                lease_ttl_secs: 60,
+                reclaim_interval_secs: 3600,
+                enable_discovery: false,
+                self_node_id: Some(controller_identity.node_id()),
+                tls_identity: Some(controller_identity.clone()),
+            },
+        )
+        .await
+        .expect("TLS host starts");
+        assert!(
+            host.bound_url().starts_with("wss://"),
+            "{}",
+            host.bound_url()
+        );
+
+        // The issued token carries everything a `wss://` peer needs.
+        let info = host.issue_pair_token().await.unwrap();
+        assert_eq!(info.controller_url, host.bound_url());
+        assert_eq!(
+            info.controller_node_id.as_deref(),
+            Some(controller_identity.node_id().as_str())
+        );
+
+        // A node dials wss:// pinning the controller's node id and presents
+        // the token: auto-paired over the TLS session.
+        let stranger = NodeIdentity::generate();
+        let ws = crosstrees_fleet::connect_tls(&host.bound_url(), &controller_identity.node_id())
+            .await
+            .expect("TLS dial with the pin");
+        let session = Session::from_socket(ws);
+        let ack = node_handshake_ext(
+            &session,
+            &stranger,
+            "tls box",
+            NodeKind::Peer,
+            Default::default(),
+            Some(info.token),
+        )
+        .await
+        .expect("token pairing over TLS");
+        assert_eq!(ack.protocol_version, 1);
+        let row = store
+            .node_by_identity(&stranger.node_id())
+            .await
+            .unwrap()
+            .expect("TLS token pairing persisted a registry row");
+        assert_eq!(row.label, "tls box");
+        session.close();
+
+        // A wrong pin fails the TLS handshake before any wire protocol runs.
+        let impostor = NodeIdentity::generate();
+        let err = crosstrees_fleet::connect_tls(&host.bound_url(), &impostor.node_id())
+            .await
+            .expect_err("a wrong pin fails the TLS handshake");
+        assert!(err.message.contains("TLS handshake"), "{err}");
     }
 
     #[tokio::test]

@@ -15,6 +15,15 @@ pub struct NodeIdentity {
     signing: SigningKey,
 }
 
+/// Manual Debug: show the public node id only — never the signing key.
+impl std::fmt::Debug for NodeIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeIdentity")
+            .field("node_id", &self.node_id())
+            .finish()
+    }
+}
+
 impl NodeIdentity {
     /// Generate a fresh random identity.
     pub fn generate() -> Self {

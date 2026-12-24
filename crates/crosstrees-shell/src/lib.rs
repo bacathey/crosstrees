@@ -700,7 +700,22 @@ pub fn run() {
                         .join(".crosstrees")
                         .join("node-identity.hex");
                     match crosstrees_fleet::load_or_create_identity(&identity_path) {
-                        Ok(identity) => fleet_config.self_node_id = Some(identity.node_id()),
+                        Ok(identity) => {
+                            fleet_config.self_node_id = Some(identity.node_id());
+                            // TLS posture (wss://) is opt-in: with
+                            // CROSSTREES_FLEET_TLS set, the listener serves
+                            // identity-bound certificates and peers dial
+                            // wss:// pinning the controller's node id.
+                            // Plaintext ws:// stays the loopback/LAN default.
+                            if std::env::var("CROSSTREES_FLEET_TLS").is_ok() {
+                                eprintln!(
+                                    "crosstrees: fleet listener serving wss:// (TLS, controller \
+                                     node id {})",
+                                    identity.node_id()
+                                );
+                                fleet_config.tls_identity = Some(identity);
+                            }
+                        }
                         Err(error) => eprintln!(
                             "crosstrees: worker identity unavailable ({error}); \
                              self-pairing guard disabled"

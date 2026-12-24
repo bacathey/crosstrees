@@ -54,6 +54,10 @@ pub struct PeerNodeConfig {
     /// pairing). Kept in config and re-presented on every reconnect —
     /// harmless once spent, since the identity is then allowlisted.
     pub pair_token: Option<String>,
+    /// The controller's node id, required when `controller_url` is `wss://`:
+    /// the TLS layer pins the controller's identity-bound certificate to it
+    /// (ADR 0016/0020). Ignored for plaintext `ws://` URLs.
+    pub controller_node_id: Option<String>,
 }
 
 /// A headless peer executor.
@@ -112,7 +116,7 @@ impl PeerNode {
     }
 
     async fn connect_and_serve(&self) -> Result<(), RpcError> {
-        let session = Session::connect(&self.config.controller_url).await?;
+        let session = self.dial().await?;
         node_handshake_ext(
             &session,
             &self.config.identity,
@@ -127,6 +131,24 @@ impl PeerNode {
             self.config.controller_url
         );
         self.serve(session).await
+    }
+
+    /// Open the transport: TLS (`wss://`, pinning the controller's node id)
+    /// or plaintext (`ws://`, loopback/LAN posture).
+    async fn dial(&self) -> Result<Session, RpcError> {
+        if self.config.controller_url.starts_with("wss://") {
+            let node_id = self.config.controller_node_id.as_deref().ok_or_else(|| {
+                RpcError::new(
+                    error_code::INVALID_PARAMS,
+                    "a wss:// controller requires --controller-node-id \
+                     (the controller's hex node id, for TLS pinning)",
+                )
+            })?;
+            let ws = crosstrees_fleet::connect_tls(&self.config.controller_url, node_id).await?;
+            Ok(Session::from_socket(ws))
+        } else {
+            Session::connect(&self.config.controller_url).await
+        }
     }
 
     /// Serve one authenticated session until it dies.
@@ -497,7 +519,7 @@ async fn execute_assignment(
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use crosstrees_fleet::{controller_handshake, transport::Listener, Allowlist};
+    use crosstrees_fleet::{controller_handshake, transport::Listener, Allowlist, TlsListener};
     use crosstrees_harness::{
         CompletionRequest, HarnessError, Health, ModelInfo, StreamEvent, Usage,
     };
@@ -669,6 +691,7 @@ mod tests {
             workspaces_dir,
             heartbeat_secs: 1,
             pair_token: None,
+            controller_node_id: None,
         }
     }
 
@@ -694,13 +717,50 @@ mod tests {
         mpsc::UnboundedSender<Cmd>,
         tokio::task::JoinHandle<()>,
     ) {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            let (session, _addr) = listener.accept().await.expect("accept");
+            serve_stub_session(session, identity, reject_renewals, event_tx, cmd_rx).await;
+        });
+        (event_rx, cmd_tx, handle)
+    }
+
+    /// TLS variant of [`spawn_controller`]: the stub accepts on a TLS
+    /// listener presenting the controller's identity-bound certificate.
+    fn spawn_tls_controller(
+        listener: TlsListener,
+        identity: NodeIdentity,
+        reject_renewals: bool,
+    ) -> (
+        mpsc::UnboundedReceiver<WireRunEvent>,
+        mpsc::UnboundedSender<Cmd>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            let (ws, _addr) = listener.accept().await.expect("TLS accept");
+            let session = Session::from_socket(ws);
+            serve_stub_session(session, identity, reject_renewals, event_tx, cmd_rx).await;
+        });
+        (event_rx, cmd_tx, handle)
+    }
+
+    /// The stub controller's serve loop over an already-accepted session:
+    /// handshake against an allowlist holding the node's identity, then the
+    /// heartbeat/renewal/event/command loop.
+    async fn serve_stub_session(
+        session: Session,
+        identity: NodeIdentity,
+        reject_renewals: bool,
+        event_tx: mpsc::UnboundedSender<WireRunEvent>,
+        mut cmd_rx: mpsc::UnboundedReceiver<Cmd>,
+    ) {
         let node_id = identity.node_id();
         let mut allowlist = Allowlist::new();
         allowlist.pair(&node_id, "test");
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        let handle = tokio::spawn(async move {
-            let (session, _addr) = listener.accept().await.expect("accept");
+        {
             let (hello, _ack) = controller_handshake(&session, &allowlist)
                 .await
                 .expect("handshake");
@@ -777,8 +837,7 @@ mod tests {
                     }
                 }
             }
-        });
-        (event_rx, cmd_tx, handle)
+        }
     }
 
     fn assignment(repo: &Path, run_id: i64) -> Assignment {
@@ -909,6 +968,76 @@ mod tests {
 
         // Teardown: drop the controller; the node's session dies and
         // connect_and_serve reports it (the run() loop would reconnect).
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), node)
+            .await
+            .expect("node notices the closed session")
+            .expect("node task joins");
+        assert!(outcome.is_err(), "closed session surfaces as an error");
+    }
+
+    #[tokio::test]
+    async fn session_pairs_over_tls_with_the_pinned_controller_identity() {
+        let controller_identity = NodeIdentity::generate();
+        let node_identity = NodeIdentity::generate();
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = TlsListener::bind("127.0.0.1:0", &controller_identity)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (mut events, cmds, controller) =
+            spawn_tls_controller(listener, node_identity.clone(), false);
+
+        // A `wss://` dial without the controller's node id is refused up
+        // front — pinning is not optional on the TLS posture.
+        let unpinned = test_config(
+            format!("wss://{addr}"),
+            node_identity.clone(),
+            workspaces.path().to_path_buf(),
+        );
+        let node = PeerNode::with_provider(unpinned, Arc::new(InstantProvider));
+        let err = match tokio::time::timeout(std::time::Duration::from_secs(5), node.dial())
+            .await
+            .expect("an unpinned wss dial fails fast, not hangs")
+        {
+            Ok(_session) => panic!("an unpinned wss dial must fail"),
+            Err(error) => error,
+        };
+        assert!(
+            err.message.contains("controller-node-id"),
+            "got: {}",
+            err.message
+        );
+
+        // The pinned dial completes TLS against the controller's
+        // identity-bound certificate, handshakes, and serves a heartbeat.
+        let mut config = test_config(
+            format!("wss://{addr}"),
+            node_identity.clone(),
+            workspaces.path().to_path_buf(),
+        );
+        config.controller_node_id = Some(controller_identity.node_id());
+        let node = tokio::spawn(async move {
+            PeerNode::with_provider(config, Arc::new(InstantProvider))
+                .connect_and_serve()
+                .await
+        });
+
+        // A full assignment runs end-to-end over the TLS session.
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let ack = assign(&cmds, repo_dir.path(), 43).await;
+        assert_eq!(ack.assignment_id, "assign-43");
+        assert_eq!(ack.lease_id, "assign-43");
+        let collected = collect_until_finished(&mut events).await;
+        assert_ordered_seq(&collected);
+        assert!(matches!(
+            collected.last().expect("RunFinished last").event,
+            RunEventKind::RunFinished { .. }
+        ));
+
         drop(cmds);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), node)

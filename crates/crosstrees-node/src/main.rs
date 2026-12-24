@@ -9,6 +9,11 @@
 //!                 [--model ID]... [--locality HINT] [--no-mdns]
 //! ```
 //!
+//! A `wss://` controller URL switches the link to TLS: the controller's
+//! certificate is bound to its node identity, so `--controller-node-id`
+//! (the controller's hex node id, e.g. from its pairing-token output) is
+//! required to pin it.
+//!
 //! The identity file holds the 32-byte Ed25519 signing key as 64 hex
 //! characters; it is generated on first run so pairing a node is
 //! copy-the-fingerprint, one-time.
@@ -34,14 +39,23 @@ fn main() -> ExitCode {
         locality,
         no_mdns,
         pair_token,
+        controller_node_id,
     } = match parse_args(&args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("crosstrees-node: {message}");
-            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] [--model ID]... [--locality HINT] [--pair-token TOKEN]");
+            eprintln!("usage: crosstrees-node --controller ws://HOST:PORT --name NAME --base-url URL [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] [--model ID]... [--locality HINT] [--pair-token TOKEN] [--controller-node-id HEX]");
             return ExitCode::FAILURE;
         }
     };
+
+    if controller_url.starts_with("wss://") && controller_node_id.is_none() {
+        eprintln!(
+            "crosstrees-node: --controller-node-id is required for a wss:// controller \
+             (the controller's hex node id, for TLS pinning — see its pairing-token output)"
+        );
+        return ExitCode::FAILURE;
+    }
 
     let identity = match load_or_create_identity(&identity_path) {
         Ok(identity) => identity,
@@ -98,6 +112,7 @@ fn main() -> ExitCode {
         workspaces_dir,
         heartbeat_secs,
         pair_token,
+        controller_node_id,
     };
 
     // PeerNode::run never returns: it reconnects with backoff forever.
@@ -125,6 +140,8 @@ struct Options {
     no_mdns: bool,
     /// One-time WAN pairing token issued by the controller.
     pair_token: Option<String>,
+    /// The controller's node id — required to pin a `wss://` controller.
+    controller_node_id: Option<String>,
 }
 
 /// Minimal hand-rolled flag parser (the CLI surface is small and fixed).
@@ -140,6 +157,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut locality = None;
     let mut no_mdns = false;
     let mut pair_token = None;
+    let mut controller_node_id = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -161,6 +179,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--locality" => locality = Some(value(flag)?),
             "--no-mdns" => no_mdns = true,
             "--pair-token" => pair_token = Some(value(flag)?),
+            "--controller-node-id" => controller_node_id = Some(value(flag)?),
             "--heartbeat" => {
                 heartbeat_secs = value(flag)?
                     .parse()
@@ -169,7 +188,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--help" | "-h" => {
                 return Err("--controller ws://HOST:PORT --name NAME --base-url URL \
                      [--api-key KEY] [--identity FILE] [--workspaces DIR] [--heartbeat SECS] \
-                     [--model ID]... [--locality HINT] [--no-mdns] [--pair-token TOKEN]"
+                     [--model ID]... [--locality HINT] [--no-mdns] [--pair-token TOKEN] \
+                     [--controller-node-id HEX (required for wss:// controllers)]"
                     .to_string())
             }
             other => return Err(format!("unknown flag {other}")),
@@ -195,5 +215,6 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         locality,
         no_mdns,
         pair_token,
+        controller_node_id,
     })
 }
