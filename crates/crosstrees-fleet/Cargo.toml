@@ -11,8 +11,13 @@ ed25519-dalek = { workspace = true }
 futures = { workspace = true }
 getrandom = { workspace = true }
 mdns-sd = { version = "0.23.1", features = ["serde"] }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2.workspace = true
 tokio = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
+rustls-webpki = { workspace = true }

@@ -9,6 +9,7 @@
 pub mod discovery;
 pub mod handshake;
 pub mod identity;
+pub mod tls;
 pub mod transport;
 
 pub use discovery::{Advertiser, Browser, DiscoveredNode};
@@ -16,4 +17,5 @@ pub use handshake::{
     controller_handshake, controller_handshake_ext, node_handshake, node_handshake_ext, Allowlist,
 };
 pub use identity::{load_or_create_identity, NodeIdentity};
+pub use tls::{connect_tls, NodeTlsMaterial, TlsListener};
 pub use transport::{Listener, Session};

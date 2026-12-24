@@ -161,6 +161,12 @@ pub enum VerifyError {
     BadSignature,
 }
 
+/// Decode a hex node id back to its 32-byte verifying key (the TLS pin
+/// material is derived from this — see [`crate::tls`]).
+pub fn decode_node_id(node_id: &str) -> Option<Vec<u8>> {
+    hex_decode(node_id)
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
