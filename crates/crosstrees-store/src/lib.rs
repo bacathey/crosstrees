@@ -7,6 +7,7 @@
 
 pub mod control_plane;
 pub mod fleet;
+pub mod pull_requests;
 pub mod repo;
 
 use std::path::Path;
