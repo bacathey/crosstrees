@@ -102,8 +102,10 @@ describe("App", () => {
     expect(count.textContent).toBe("1");
     fireEvent.click(screen.getByTestId("notif-bell"));
     fireEvent.click(await screen.findByTestId("notif-open-5"));
-    // The board opens in the middle panel.
+    // The board opens in the middle panel, focused on the linked card.
     expect(await screen.findByTestId("board")).toBeTruthy();
+    const card = await screen.findByTestId("card-4");
+    expect(card.className).toContain("card-focused");
   });
 
   it("opens the fleet view from the add-worker affordance", async () => {

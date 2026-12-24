@@ -173,7 +173,12 @@ const COLUMNS: { label: string; statuses: string[] }[] = [
   { label: "Closed", statuses: ["done", "failed", "cancelled"] },
 ];
 
-export default function WorkView() {
+export default function WorkView({
+  focusWorkOrderId,
+}: {
+  /** Deep-link target (e.g. from a notification): highlight + scroll to the card. */
+  focusWorkOrderId?: number | null;
+}) {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
   // Explicit allowance for same-model review (ADR 0006, small setups).
@@ -197,6 +202,13 @@ export default function WorkView() {
       setError(String(e));
     }
   }, []);
+
+  // Scroll the deep-linked card into view once the board has it.
+  useEffect(() => {
+    if (focusWorkOrderId == null) return;
+    const el = document.querySelector(`[data-testid="card-${focusWorkOrderId}"]`);
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [focusWorkOrderId, orders]);
 
   useEffect(() => {
     void refresh();
@@ -342,7 +354,11 @@ export default function WorkView() {
                 {col.label} <span className="count">({cards.length})</span>
               </h4>
               {cards.map((o) => (
-                <article key={o.id} className="card">
+                <article
+                  key={o.id}
+                  className={o.id === focusWorkOrderId ? "card card-focused" : "card"}
+                  data-testid={`card-${o.id}`}
+                >
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
                   {o.kind === "spike" && <span className="card-spike">spike</span>}

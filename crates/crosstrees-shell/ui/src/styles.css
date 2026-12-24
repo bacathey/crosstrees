@@ -621,6 +621,12 @@ h1 {
   font-size: 0.88rem;
 }
 
+/* Deep-linked card (e.g. opened from a notification). */
+.card-focused {
+  border-color: #d29922;
+  box-shadow: 0 0 0 1px #d29922;
+}
+
 .card-status,
 .card-estimate {
   color: #8b949e;

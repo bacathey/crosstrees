@@ -13,6 +13,13 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<ProjectViewName>("dashboard");
   const [error, setError] = useState<string | null>(null);
+  // Deep-link: a notification opens the board focused on its work order;
+  // navigating away clears the focus.
+  const [focusWorkOrder, setFocusWorkOrder] = useState<number | null>(null);
+  const navigate = (v: ProjectViewName) => {
+    setFocusWorkOrder(null);
+    setView(v);
+  };
 
   const refreshProjects = useCallback(async () => {
     try {
@@ -37,6 +44,7 @@ export default function App() {
 
   const onSelect = (id: number) => {
     setSelectedId(id);
+    setFocusWorkOrder(null);
     setView("dashboard");
   };
 
@@ -46,11 +54,12 @@ export default function App() {
 
   // A notification linked to a work order jumps to that project's board;
   // if nothing is selected yet, the active (or first) project is focused.
-  const onOpenWorkOrder = (_workOrderId: number) => {
+  const onOpenWorkOrder = (workOrderId: number) => {
     if (selectedId === null) {
       const fallback = projects.find((p) => p.is_active) ?? projects[0];
       if (fallback !== undefined) setSelectedId(fallback.id);
     }
+    setFocusWorkOrder(workOrderId);
     setView("work");
   };
 
@@ -78,7 +87,8 @@ export default function App() {
           <ProjectView
             projectName={selected.name}
             view={view}
-            onNavigate={setView}
+            onNavigate={navigate}
+            focusWorkOrderId={focusWorkOrder}
           />
         )}
       </div>

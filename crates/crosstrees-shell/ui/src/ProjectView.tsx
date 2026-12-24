@@ -32,10 +32,13 @@ export default function ProjectView({
   projectName,
   view,
   onNavigate,
+  focusWorkOrderId,
 }: {
   projectName: string;
   view: ProjectViewName;
   onNavigate: (view: ProjectViewName) => void;
+  /** Deep-link target for the work board (e.g. from a notification). */
+  focusWorkOrderId?: number | null;
 }) {
   return (
     <section className="project-view">
@@ -54,7 +57,7 @@ export default function ProjectView({
       </nav>
       <div className="project-body" data-project={projectName}>
         {view === "dashboard" && <DashboardView onNavigate={(v) => onNavigate(v as ProjectViewName)} />}
-        {view === "work" && <WorkView />}
+        {view === "work" && <WorkView focusWorkOrderId={focusWorkOrderId} />}
         {view === "changes" && <ChangesView />}
         {view === "plan" && <PlanView />}
         {view === "stats" && <StatsView />}
