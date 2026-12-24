@@ -79,6 +79,6 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - Relay/NAT-traversal service for WAN pairing.
 - Multi-user / team coordination on one fleet.
-- **Connectivity/notification mechanism**: push operator-actionable events — checkpoints, clarification requests, resource waits, approval requests — to delivery channels so the operator can be prompted to unblock work away from the keyboard. Desktop notifications first; mobile companion, email, or webhook channels later. (Future feature; day-one requirement: all operator-actionable events are emitted as structured notification events, decoupled from any channel.)
+- **Connectivity/notification mechanism**: push operator-actionable events — checkpoints, clarification requests, resource waits, approval requests — to delivery channels so the operator can be prompted to unblock work away from the keyboard. Desktop notifications first; mobile companion, email, or webhook channels later. *(Day-one requirement shipped 2026-12-24: every operator-actionable event is now emitted as a structured notification event (migration 0009 `notifications`), decoupled from any channel — raised blockers/review gates emit on raise and are acknowledged when the underlying condition is resolved or its gate decided; plans entering review emit `plan_approval`. Queryable via `pending_notifications`; delivery channels consume this log.)*
 - Mobile companion for checkpoint approvals (first candidate external channel for the notification mechanism above).
 - Plugin SDK for custom dispatch policies and node types.

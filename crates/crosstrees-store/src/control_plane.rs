@@ -182,6 +182,28 @@ pub struct BlockerRow {
     pub resolved: bool,
 }
 
+/// A structured notification event: an operator-actionable condition, emitted
+/// decoupled from any delivery channel (ROADMAP backlog day-one requirement).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationRow {
+    /// Row id.
+    pub id: i64,
+    /// Condition kind (a blocker kind, or `plan_approval`).
+    pub kind: String,
+    /// Human detail (for `clarification`, the question asked).
+    pub detail: String,
+    /// Affected work order, when known.
+    pub work_order_id: Option<i64>,
+    /// Affected run, when known.
+    pub run_id: Option<i64>,
+    /// The fact that raised this (`checkpoint` or `plan`).
+    pub source_kind: String,
+    /// Row id of the source fact.
+    pub source_id: i64,
+    /// Whether a channel has delivered it (acknowledged).
+    pub delivered: bool,
+}
+
 /// One audit-log entry (dispatch log: "why this worker?").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEntry {
@@ -205,6 +227,20 @@ fn json_str_array(raw: &str) -> Vec<String> {
 /// Parse a JSON array of i64; empty/invalid yields an empty vec.
 fn json_i64_array(raw: &str) -> Vec<i64> {
     serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// Map a `notifications` row into a [`NotificationRow`].
+fn notification_from_row(row: &sqlx::sqlite::SqliteRow) -> NotificationRow {
+    NotificationRow {
+        id: row.get("id"),
+        kind: row.get("kind"),
+        detail: row.get("detail"),
+        work_order_id: row.get("work_order_id"),
+        run_id: row.get("run_id"),
+        source_kind: row.get("source_kind"),
+        source_id: row.get("source_id"),
+        delivered: row.get::<Option<String>, _>("delivered_at").is_some(),
+    }
 }
 
 /// Map a `checkpoints` row into a [`BlockerRow`].
@@ -356,13 +392,30 @@ impl Store {
     }
 
     /// Persist a plan status. **Caller validates** via
-    /// `crosstrees-core::states::transition_plan` first.
+    /// `crosstrees-core::states::transition_plan` first. Entering `in_review`
+    /// emits a `plan_approval` notification (an approval request); leaving it
+    /// acknowledges the plan's pending notifications.
     pub async fn set_plan_status(&self, plan_id: i64, status: &str) -> Result<(), StoreError> {
         sqlx::query("UPDATE plans SET status = ?, updated_at = datetime('now') WHERE id = ?")
             .bind(status)
             .bind(plan_id)
             .execute(&self.pool)
             .await?;
+        if status == "in_review" {
+            let title: Option<String> = sqlx::query("SELECT title FROM plans WHERE id = ?")
+                .bind(plan_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .map(|r| r.get("title"));
+            let detail = match title {
+                Some(t) => format!("plan \"{t}\" awaits approval"),
+                None => format!("plan {plan_id} awaits approval"),
+            };
+            self.record_notification("plan_approval", &detail, None, None, "plan", plan_id)
+                .await?;
+        } else {
+            self.acknowledge_notifications_for("plan", plan_id).await?;
+        }
         Ok(())
     }
 
@@ -919,6 +972,11 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         let id: i64 = row.get(0);
+        // Day-one notification requirement: every raised blocker is an
+        // operator-actionable event until resolved.
+        let _ = self
+            .record_notification(kind, detail, work_order_id, run_id, "checkpoint", id)
+            .await;
         Ok(BlockerRow {
             id,
             kind: kind.to_string(),
@@ -941,7 +999,8 @@ impl Store {
         Ok(row.as_ref().map(blocker_from_row))
     }
 
-    /// Resolve a blocker (stamps `resolved_at`, sets status `resolved`).
+    /// Resolve a blocker (stamps `resolved_at`, sets status `resolved`) and
+    /// acknowledge its notification.
     pub async fn resolve_blocker(&self, id: i64) -> Result<(), StoreError> {
         sqlx::query(
             "UPDATE checkpoints SET status = 'resolved', resolved_at = datetime('now') WHERE id = ?",
@@ -949,6 +1008,7 @@ impl Store {
         .bind(id)
         .execute(&self.pool)
         .await?;
+        self.acknowledge_notifications_for("checkpoint", id).await?;
         Ok(())
     }
 
@@ -1018,6 +1078,7 @@ impl Store {
         .bind(id)
         .execute(&self.pool)
         .await?;
+        self.acknowledge_notifications_for("checkpoint", id).await?;
         Ok(())
     }
 
@@ -1030,6 +1091,75 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(blocker_from_row).collect())
+    }
+
+    // ---------------------------------------------------- notifications
+
+    /// Record a structured notification event (ROADMAP backlog day-one
+    /// requirement): operator-actionable conditions are emitted here, decoupled
+    /// from any delivery channel. `source_kind`/`source_id` link back to the
+    /// fact that raised it so resolving that fact acknowledges the event.
+    pub async fn record_notification(
+        &self,
+        kind: &str,
+        detail: &str,
+        work_order_id: Option<i64>,
+        run_id: Option<i64>,
+        source_kind: &str,
+        source_id: i64,
+    ) -> Result<NotificationRow, StoreError> {
+        let row: i64 = sqlx::query(
+            "INSERT INTO notifications (kind, detail, work_order_id, run_id, source_kind, source_id) \
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(kind)
+        .bind(detail)
+        .bind(work_order_id)
+        .bind(run_id)
+        .bind(source_kind)
+        .bind(source_id)
+        .fetch_one(&self.pool)
+        .await?
+        .get(0);
+        Ok(NotificationRow {
+            id: row,
+            kind: kind.to_string(),
+            detail: detail.to_string(),
+            work_order_id,
+            run_id,
+            source_kind: source_kind.to_string(),
+            source_id,
+            delivered: false,
+        })
+    }
+
+    /// Pending (undelivered) notifications, oldest first.
+    pub async fn pending_notifications(&self) -> Result<Vec<NotificationRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, kind, detail, work_order_id, run_id, source_kind, source_id, delivered_at \
+             FROM notifications WHERE delivered_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(notification_from_row).collect())
+    }
+
+    /// Acknowledge ("deliver") every pending notification raised by a source —
+    /// called when the underlying condition is resolved.
+    pub async fn acknowledge_notifications_for(
+        &self,
+        source_kind: &str,
+        source_id: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE notifications SET delivered_at = datetime('now') \
+             WHERE source_kind = ? AND source_id = ? AND delivered_at IS NULL",
+        )
+        .bind(source_kind)
+        .bind(source_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     // --------------------------------------------------- delivery analytics
@@ -1608,6 +1738,79 @@ mod tests {
         assert_eq!(v["verdict"], "approved");
         assert_eq!(v["note"], "lgtm");
         assert_eq!(v["detail"], "review before landing");
+    }
+
+    #[tokio::test]
+    async fn raising_a_blocker_emits_a_pending_notification_and_resolving_acknowledges_it() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        assert!(store.pending_notifications().await.unwrap().is_empty());
+        let b = store
+            .raise_blocker("clarification", Some(wo.id), None, "Which DB?")
+            .await
+            .unwrap();
+        let pending = store.pending_notifications().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "clarification");
+        assert_eq!(pending[0].detail, "Which DB?");
+        assert_eq!(pending[0].work_order_id, Some(wo.id));
+        assert_eq!(pending[0].source_kind, "checkpoint");
+        assert_eq!(pending[0].source_id, b.id);
+        assert!(!pending[0].delivered);
+
+        store.resolve_blocker(b.id).await.unwrap();
+        assert!(store.pending_notifications().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn review_gate_notifications_are_acknowledged_by_the_verdict() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        let gate = store
+            .raise_review_gate(wo.id, None, "review before landing")
+            .await
+            .unwrap();
+        let pending = store.pending_notifications().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "review_gate");
+
+        // A second (deduplicated) raise must not stack a notification.
+        store.raise_review_gate(wo.id, None, "again").await.unwrap();
+        assert_eq!(store.pending_notifications().await.unwrap().len(), 1);
+
+        store
+            .resolve_review_gate(gate.id, "rejected", None)
+            .await
+            .unwrap();
+        assert!(store.pending_notifications().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_approval_request_notifies_and_approval_acknowledges() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let plan = store.create_plan(pid, "ship it").await.unwrap();
+
+        store.set_plan_status(plan.id, "in_review").await.unwrap();
+        let pending = store.pending_notifications().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "plan_approval");
+        assert_eq!(pending[0].source_kind, "plan");
+        assert_eq!(pending[0].source_id, plan.id);
+        assert!(pending[0].detail.contains("ship it"));
+
+        store.set_plan_status(plan.id, "approved").await.unwrap();
+        assert!(store.pending_notifications().await.unwrap().is_empty());
     }
 
     #[tokio::test]

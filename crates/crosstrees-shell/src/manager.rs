@@ -19,7 +19,8 @@ use crosstrees_harness::{
     ProviderBudget, ProviderKind, RunBudget,
 };
 use crosstrees_store::control_plane::{
-    BlockerRow, Defect, Evidence, OrderTiming, Plan, WorkOrderDetail, WorkerProfileRow,
+    BlockerRow, Defect, Evidence, NotificationRow, OrderTiming, Plan, WorkOrderDetail,
+    WorkerProfileRow,
 };
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
@@ -682,6 +683,13 @@ impl RunManager {
     /// The bird's-eye blocker view: every unresolved blocker.
     pub async fn blockers(&self) -> Result<Vec<BlockerRow>, String> {
         self.store.list_open_blockers().await.map_err(fmt)
+    }
+
+    /// Pending (undelivered) notification events — the structured, channel-agnostic
+    /// feed of operator-actionable conditions (ROADMAP backlog day-one requirement).
+    /// Resolving the underlying condition acknowledges its notification.
+    pub async fn pending_notifications(&self) -> Result<Vec<NotificationRow>, String> {
+        self.store.pending_notifications().await.map_err(fmt)
     }
 
     /// Resolve a blocker from the bird's-eye view.
@@ -2479,6 +2487,69 @@ mod tests {
         assert!(
             payload.contains("boom"),
             "stderr tail in failure: {payload}"
+        );
+    }
+
+    /// The operator-actionable lifecycle emits structured notifications
+    /// (ROADMAP backlog day-one requirement): a finished implement run raises
+    /// its review gate as a pending notification, and deciding the gate
+    /// acknowledges it.
+    #[tokio::test]
+    async fn review_gate_lifecycle_emits_and_acknowledges_notifications() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "ship it".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: repo,
+                token_budget: None,
+                cli_agent: None,
+            })
+            .await
+            .expect("start_run");
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "run should finish"
+        );
+
+        // The raised review gate is a pending notification.
+        let pending = manager.pending_notifications().await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].kind, "review_gate");
+        let gate_id = pending[0].source_id;
+
+        // Deciding the gate acknowledges the notification.
+        manager
+            .review_gate_decision(gate_id, true, Some("lgtm"))
+            .await
+            .unwrap();
+        assert!(
+            manager.pending_notifications().await.unwrap().is_empty(),
+            "the gate decision should acknowledge its notification"
         );
     }
 

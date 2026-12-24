@@ -340,6 +340,15 @@ async fn resolve_blocker(manager: State<'_, RunManager>, id: i64) -> Result<(), 
     manager.resolve_blocker(id).await
 }
 
+/// Pending (undelivered) notification events — the structured feed of
+/// operator-actionable conditions (ROADMAP backlog day-one requirement).
+#[tauri::command]
+async fn pending_notifications(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::control_plane::NotificationRow>, String> {
+    manager.pending_notifications().await
+}
+
 /// The evidence attached to a work order — what the close gate is looking at.
 #[tauri::command]
 async fn evidence(
@@ -649,6 +658,7 @@ pub fn run() {
             board,
             blockers,
             resolve_blocker,
+            pending_notifications,
             defects,
             triage_defect,
             resolve_defect,
