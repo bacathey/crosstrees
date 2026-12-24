@@ -34,7 +34,21 @@ says so in the log.
 On the machine that should execute work (same LAN or WAN — plaintext today,
 the signed challenge is the trust anchor):
 
+Run this **from the repository root** (`/home/brad/source/crosstrees`) —
+`cargo run -p` only works from the workspace root, not from a crate
+subdirectory. If a debug build already exists, the binary is also at
+`target/debug/crosstrees-node` and you can invoke it directly by absolute
+path (it is not on your PATH and is not bundled inside the app):
+
 ```sh
+./target/debug/crosstrees-node \
+  --controller ws://CONTROLLER_HOST:8710 \
+  --name workshop-laptop \
+  --base-url http://localhost:11434/v1 \
+  --model qwen2.5-coder:7b \
+  --locality "same LAN"
+
+# equivalently, via cargo (repo root only):
 cargo run -p crosstrees-node -- \
   --controller ws://CONTROLLER_HOST:8710 \
   --name workshop-laptop \
