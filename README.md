@@ -35,6 +35,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery plan |
 | [docs/SKELETON.md](docs/SKELETON.md) | Phase 0 skeleton build-out plan |
 | [docs/FLEET.md](docs/FLEET.md) | Fleet quickstart: controller + peer nodes, pairing, dispatch, recovery |
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Tutorial: your first work order, end to end |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
 | [docs/adr/](docs/adr/) | Architecture decision records (0000–0022) |

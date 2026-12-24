@@ -1,0 +1,131 @@
+# Tutorial: your first work order
+
+~15 minutes, one machine, one model. By the end you will have taken a
+project from an idea to a completed work order that ran, was reviewed by a
+dissimilar model, and closed with evidence — the core loop of Crosstrees.
+
+If you only read one section, read [Step 6](#6-run-the-work-order).
+
+## 0. Prerequisites
+
+- **Rust** (stable, pinned by `rust-toolchain.toml`), **Node.js ≥ 18** with
+  **pnpm** (`corepack enable`), and the Tauri Linux system packages
+  (webkit2gtk et al. — see [DEPENDENCIES.md](DEPENDENCIES.md)).
+- **A model**, either:
+  - a local OpenAI-compatible server (e.g. Ollama at
+    `http://localhost:11434/v1`) — no API key needed; or
+  - an Anthropic API key.
+
+  You do **not** need to run Ollama separately if you have an API key —
+  the provider is configurable in the app (Step 2).
+
+## 1. Start the app
+
+From the repository root, in dev mode:
+
+```bash
+cargo tauri dev
+```
+
+This starts the Vite dev server for the UI and opens the desktop window.
+For an installed build instead, run `./scripts/package.sh` and install the
+`.deb` it writes to `target/release/bundle/deb/`.
+
+## 2. Configure the coordinator model
+
+On first start there are no projects, so the middle panel is the **welcome
+chat**. Click the gear (settings toggle) next to the input:
+
+- **Provider**: `openai` for any OpenAI-compatible server (Ollama, LM
+  Studio, vLLM…) or `anthropic` for Claude.
+- **Base URL**: e.g. `http://localhost:11434/v1` for Ollama (the default).
+- **API key**: only for providers that need one.
+- **Model**: e.g. `qwen2.5-coder:7b` (Ollama) or a Claude model name.
+
+Save. The chat's model indicator now shows the configured model. The same
+settings live later under **Coordinator → Coordinator model**.
+
+## 3. Create a project
+
+In the sidebar, open the **new project** toggle and enter a name
+(e.g. `weather-cli`). The project appears in the sidebar; select it. The
+middle panel becomes the project **Dashboard**.
+
+## 4. Draft a plan with the coordinator
+
+Open the **Coordinator** view and use the **Steer** box. The coordinator is
+an agent with tools; talk to it the way you would brief a lead:
+
+> Draft a plan for a small CLI that prints the weather for a city, using a
+> public API, with tests.
+
+The coordinator creates a plan (draft), writes its body, and moves it to
+review. Open the **Plan** view to read the plan body and any revisions —
+the Plan view is where plans live; steering is how they get written.
+
+## 5. Approve the plan
+
+Back in **Coordinator → Decisions**, the plan in review shows an
+**Approve** button. Approving it is the operator gate (audited) — and
+approval fires a dispatch pass automatically, so anything already decomposed
+starts moving.
+
+Now steer the decomposition:
+
+> Decompose the weather plan into work orders.
+
+Each work order lands on the board with acceptance criteria; the coordinator
+may also record effort estimates. You can adjust estimates from the card
+details on the board.
+
+## 6. Run the work order
+
+Open the **Work** view — the kanban board (Draft / Ready / In flight /
+Review / Closed).
+
+- A **Dispatch pass** routes ready orders through the dispatch policy.
+- Or press **Run** on a Ready card to execute it immediately as an agent
+  run. The run uses the last executor you chose in the run console: your
+  configured model, or an external CLI agent (`claude`, `codex`, …) — the
+  console shows an honesty banner for CLI runs (no token accounting).
+
+Open the run console from the board to **watch the run**: events stream in
+as the agent works in its own worktree. You can pause or kill it there.
+
+## 7. Review and close
+
+When a run finishes, its order moves to **Review**. Two gates:
+
+- **Review** — an adversarial code review by a *dissimilar* model (a
+  different provider family or model family than the implementer).
+- **Test review** — reviews the tests specifically; gaps become tracked
+  **Defects** for triage.
+
+A card only closes with **evidence** attached (test output or a passed test
+review is required) and a decided review gate. Rejection sends the work back
+into the rework loop as a defect-driven order.
+
+## 8. Blockers and notifications
+
+Work that needs you raises a **notification** — the bell in the sidebar
+header shows the pending count and lists events (blockers, review gates,
+plan approvals, firewall blocks). Newly raised events also arrive as
+**desktop notifications** (delivery is on by default; turn it off in the
+bell panel; silently degrades when no notification server is present).
+Clicking an event jumps to the linked work order.
+
+Operator-actionable items are decided under **Coordinator → Decisions**:
+clarification questions (they gate the ready queue until answered),
+resource waits (with an audited override), and review gates.
+
+## 9. What's next
+
+- **Changes** view — in-flight source diffs that haven't landed yet.
+- **Statistics** — estimates vs. actuals, burn-down, risk signals.
+- **Fleet** — run work on another machine: see
+  [FLEET.md](FLEET.md) for the two-machine quickstart (pairing, dispatch,
+  kill-mid-run recovery). Sensitive-path payloads are blocked from leaving
+  this machine by the policy firewall; extend its patterns under Fleet →
+  settings.
+- **MCP** — point other tools at the read-only `crosstrees-mcp` server to
+  query the board, blockers, and fleet from your MCP client.
