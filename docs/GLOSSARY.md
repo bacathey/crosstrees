@@ -24,6 +24,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Plan** — a structured, versioned, approvable document: goals, task breakdown, dependencies, acceptance criteria. Plans generate work orders.
 - **Work order** — a unit of dispatched work derived from a plan (or a trigger). Carries state, priority, dependencies, and assignment.
 - **Run** — one agent's execution of a work order on one node: transcript, tool calls, artifacts, checkpoints.
+- **In-flight changes** — the unlanded source diffs a dispatched/running/review work order's latest implement run holds, in a live worktree on this machine or on the fleet peer that ran it; the Changes view surfaces them (a run whose workspace predates the app session is reported honestly as unavailable, not silently empty).
 - **Checkpoint** — a policy-defined pause requiring operator approval to proceed.
 - **Notification event** — a structured emission of any operator-actionable condition (checkpoint, clarification request, resource wait, approval) that delivery channels can subscribe to; the channel is pluggable, the event is the contract (roadmap backlog: connectivity/notification mechanism).
 - **Resource requirements** — the resources a work order needs to complete: hardware access, local resources, project-shared resources, and network access class. Gates readiness and participates in routing (ADR 0010).

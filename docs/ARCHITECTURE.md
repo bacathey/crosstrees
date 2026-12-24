@@ -178,7 +178,9 @@ Event-sourcing lite: the audit log and run events are append-only; entity tables
 
 ## 7. Frontend
 
-**React + TypeScript** (ADR 0019; companion tooling — build/test/chart libs — selected at skeleton, tracked in DEPENDENCIES.md). The webview is presentation only; all security-relevant logic lives in the Rust layers behind IPC. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views** (the home surface), an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, transcript streams with virtualization, and **delivery-observability views** (burn-down, estimates-vs-actuals, risk, worker performance — ADR 0012).
+**React + TypeScript** (ADR 0019; companion tooling — build/test/chart libs — selected at skeleton, tracked in DEPENDENCIES.md). The webview is presentation only; all security-relevant logic lives in the Rust layers behind IPC. Requirements: real-time event streaming (Tauri events), rich diff rendering, **kanban/sprint board views**, an **orchestrator conversation pane** (the operator's directive channel), **spectate views** streaming worker reasoning/thought events, transcript streams with virtualization, and **delivery-observability views** (burn-down, estimates-vs-actuals, risk, worker performance — ADR 0012).
+
+**Shell structure** (operator-directed restructure, 2026-12-23): a project-scoped SPA, minimal chrome, no "control plane" label in the UI. Left column: the projects list; under the selected project, only the active sprint (name), fleet participants with status icons, and the add-worker affordance. Middle panel: with no project selected (also first run), a welcome chat wired to the coordinator; with a project selected, a read-only **dashboard** the operator navigates into — Work (kanban + run console), Changes (in-flight source diffs that haven't landed, fetched from the local live registry or the fleet peer that holds the run), Plan, Statistics, Coordinator (steering/permissions/decisions), Fleet. One worker/agent per machine; a machine never pairs with itself.
 
 ## 8. Security & trust model
 
