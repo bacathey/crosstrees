@@ -8,6 +8,7 @@
 pub mod agent_loop;
 pub mod control;
 pub mod events;
+pub mod landing;
 pub mod orchestrator;
 pub mod tools;
 pub mod workspace;
