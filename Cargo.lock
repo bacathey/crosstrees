@@ -752,6 +752,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosstrees-mcp"
+version = "0.0.0"
+dependencies = [
+ "crosstrees-store",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "crosstrees-node"
 version = "0.0.0"
 dependencies = [

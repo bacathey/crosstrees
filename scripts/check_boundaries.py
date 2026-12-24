@@ -25,6 +25,7 @@ GUI_FREE = {
     "crosstrees-agents-cli",
     "crosstrees-agents-native",
     "crosstrees-core",
+    "crosstrees-mcp",
     "crosstrees-fleet",
     "crosstrees-harness",
     "crosstrees-protocol",

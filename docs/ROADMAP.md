@@ -71,7 +71,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 
 - [ ] First cloud agent-provider adapter.
 - [ ] Policy firewall (sensitive-path rules enforced before payloads leave trusted nodes).
-- [ ] External MCP exposure: let other tools query the fleet.
+- [x] External MCP exposure: let other tools query the fleet. *(Shipped 2026-12-24: `crosstrees-mcp` — a GUI-free stdio MCP server (hand-rolled JSON-RPC 2.0, ADR 0020 posture, no SDK dep) exposing read-only tools: `list_projects`, `board`, `open_blockers`, `pending_notifications`, `fleet_nodes`, `milestones`. Point any MCP client at the binary; it reads the local store (`$CROSSTREES_HOME/crosstrees.db`). Mutating operations stay in the app, behind the coordinator and its audit log. 7 tests.)*
 - [ ] Packaging, auto-update, signing; settings sync (optional). *(Partial 2026-12-24: Linux `.deb` bundling lands — `scripts/package.sh` produces `target/release/bundle/deb/Crosstrees_*_amd64.deb` (tauri bundler, no new dependencies). Auto-update, signing, and Windows/macOS bundling remain, pending CI.)*
 - [ ] Docs site + tutorial ("your first work order").
 

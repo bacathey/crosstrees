@@ -59,7 +59,7 @@ Reference study: [Unsloth Studio](https://github.com/unslothai/unsloth/tree/main
 | Tauri shell spawns and supervises a Python backend with health watchdog | Harness supervises **inference engines and agent processes** as managed children: spawn, health-probe, restart, graceful shutdown. Same watchdog discipline, in Rust (`tokio` supervisor tasks). |
 | Engine catalog + prebuilt installers (`install_*_prebuilt.py`) | **Provider registry**: built-in adapters for cloud APIs (Anthropic, OpenAI, etc.) and local engines (Ollama, llama.cpp server, LM Studio-style OpenAI-compatible endpoints). Crosstrees does not ship engine binaries in v1; it manages and probes engines it is pointed at. |
 | Local desktop auth (ephemeral token between webview and backend) | Same trick for webview↔core IPC auth, plus token-based pairing for peer nodes. |
-| MCP server & client support | Crosstrees is **both**: an MCP client for tools available to its native agent loop, and (later) an MCP server so external tools can query the fleet. |
+| MCP server & client support | Crosstrees is **both**: an MCP client for tools available to its native agent loop, and an MCP server (`crosstrees-mcp`, read-only) so external tools can query the fleet. |
 | Preflight checks and port arbitration before startup | Preflight on launch: store migration, port availability, orphaned agent-process cleanup. |
 
 Key differences from the Unsloth harness:
