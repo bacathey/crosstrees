@@ -19,6 +19,10 @@ export interface StartRunArgs {
   model: string;
   repoPath: string;
   tokenBudget?: number | null;
+  /** External CLI agent command (e.g. `claude`, `codex`); omit for native. */
+  cliCommand?: string | null;
+  /** Whitespace-separated arguments before the goal. */
+  cliArgs?: string | null;
 }
 
 export function startRun(args: StartRunArgs): Promise<number> {
@@ -30,6 +34,8 @@ export function startRun(args: StartRunArgs): Promise<number> {
     model: args.model,
     repoPath: args.repoPath,
     tokenBudget: args.tokenBudget ?? null,
+    cliCommand: args.cliCommand ?? null,
+    cliArgs: args.cliArgs ?? null,
   });
 }
 

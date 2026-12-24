@@ -9,6 +9,7 @@ members = [
     "crates/crosstrees-store",
     "crates/crosstrees-node",
     "crates/crosstrees-agents-native",
+    "crates/crosstrees-agents-cli",
 ]
 
 [workspace.package]

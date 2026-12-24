@@ -13,6 +13,14 @@ use fleet_host::FleetNodeSummary;
 use manager::{RunManager, StartRunParams, WorkOrderRunParams};
 use tauri::{Manager as _, State};
 
+/// Split a whitespace-separated argument string for a CLI agent spec.
+fn split_cli_args(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or("")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
 /// Start an agent run; returns the run id.
 // The arg list mirrors the UI form 1:1; splitting it would only move the
 // unpacking around.
@@ -27,12 +35,20 @@ async fn start_run(
     model: String,
     repo_path: String,
     token_budget: Option<u64>,
+    cli_command: Option<String>,
+    cli_args: Option<String>,
 ) -> Result<i64, String> {
     let kind = match provider.as_deref() {
         None | Some("") => crosstrees_harness::ProviderKind::default(),
         Some(s) => crosstrees_harness::ProviderKind::parse(s)
             .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
     };
+    let cli_agent = cli_command.filter(|c| !c.trim().is_empty()).map(|command| {
+        crosstrees_agents_cli::CliAgentSpec {
+            command: command.trim().to_string(),
+            args: split_cli_args(cli_args.as_deref()),
+        }
+    });
     manager
         .start_run(StartRunParams {
             goal,
@@ -42,6 +58,7 @@ async fn start_run(
             model,
             repo_path: std::path::PathBuf::from(repo_path),
             token_budget,
+            cli_agent,
         })
         .await
 }

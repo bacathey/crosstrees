@@ -111,8 +111,26 @@ export function foldEvents(events: RunEvent[]): {
   return { lines, assistantText, reasoningText, outcome };
 }
 
+type Executor = "native" | "cli";
+
+/** Detect a CLI-agent run from persisted events (works for spectated runs). */
+export function isCliRun(events: RunEvent[]): boolean {
+  return events.some((ev) => {
+    if (ev.kind !== "run_started") return false;
+    try {
+      const payload = JSON.parse(ev.payload) as { model?: string };
+      return String(payload.model ?? "").startsWith("cli:");
+    } catch {
+      return false;
+    }
+  });
+}
+
 export default function RunConsole() {
   const [goal, setGoal] = useState("");
+  const [executor, setExecutor] = useState<Executor>("native");
+  const [cliCommand, setCliCommand] = useState("");
+  const [cliArgs, setCliArgs] = useState("");
   // Prefill from the last-used run settings so a dispatched work order
   // started from the board runs on the same endpoint without retyping.
   const [provider, setProvider] = useState<ProviderKind>(
@@ -233,6 +251,8 @@ export default function RunConsole() {
         model,
         repoPath,
         tokenBudget: null,
+        cliCommand: executor === "cli" ? cliCommand.trim() : null,
+        cliArgs: executor === "cli" ? cliArgs.trim() : null,
       });
       saveRunSettings({ provider, baseUrl, apiKey, model, repoPath });
       setRunId(id);
@@ -306,10 +326,12 @@ export default function RunConsole() {
 
   const { lines, assistantText, reasoningText } = foldEvents(events);
   const active = runId !== null && !TERMINAL.includes(status);
+  const cliRun = executor === "cli" || isCliRun(events);
   const canStart =
     goal.trim() !== "" &&
     repoPath.trim() !== "" &&
-    (provider === "anthropic" ? apiKey.trim() !== "" : true) &&
+    (executor === "cli" ? cliCommand.trim() !== "" : true) &&
+    (executor === "cli" || (provider === "anthropic" ? apiKey.trim() !== "" : true)) &&
     !active;
 
   return (
@@ -328,6 +350,38 @@ export default function RunConsole() {
           onChange={(e) => setGoal(e.target.value)}
           placeholder="What should the agent do?"
         />
+        <label htmlFor="executor">Executor</label>
+        <select
+          id="executor"
+          value={executor}
+          onChange={(e) => setExecutor(e.target.value as Executor)}
+        >
+          <option value="native">Native agent loop</option>
+          <option value="cli">CLI agent (Claude Code, Codex, …)</option>
+        </select>
+        {executor === "cli" ? (
+          <>
+            <label htmlFor="cli-command">CLI command</label>
+            <input
+              id="cli-command"
+              value={cliCommand}
+              onChange={(e) => setCliCommand(e.target.value)}
+              placeholder="e.g. claude or codex"
+            />
+            <label htmlFor="cli-args">CLI arguments (before the goal)</label>
+            <input
+              id="cli-args"
+              value={cliArgs}
+              onChange={(e) => setCliArgs(e.target.value)}
+              placeholder="e.g. -p or exec"
+            />
+            <p className="hint">
+              The goal is appended as the final argument. The transcript is a tee of the
+              CLI’s output — no token accounting.
+            </p>
+          </>
+        ) : (
+          <>
         <label htmlFor="provider">Provider</label>
         <select
           id="provider"
@@ -400,6 +454,8 @@ export default function RunConsole() {
               : "leave empty for local engines"
           }
         />
+          </>
+        )}
         <label htmlFor="repo">Repository</label>
         <input
           id="repo"
@@ -448,6 +504,13 @@ export default function RunConsole() {
       )}
 
       {error && <p className="error">{error}</p>}
+
+      {cliRun && (
+        <p className="hint" data-testid="cli-banner">
+          CLI agent run — transcript is a tee of the CLI’s output; no token accounting.
+          Pause is not supported; Kill works.
+        </p>
+      )}
 
       {reasoningText && (
         <details>

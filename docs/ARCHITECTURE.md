@@ -140,7 +140,7 @@ Degradation: when the orchestrator model is unavailable, the deterministic layer
 
 1. **Local executor** — child process on the host machine. Two flavors:
    - *Native*: Crosstrees's own agent loop (`crosstrees-agents-native`), full telemetry.
-   - *External*: wraps a third-party CLI agent; telemetry is whatever the CLI exposes (transcript tee, exit status, artifacts). Fidelity varies; the UI shows fidelity.
+   - *External*: wraps a third-party CLI agent (`crosstrees-agents-cli`); telemetry is whatever the CLI exposes (transcript tee, exit status, artifacts). Fidelity varies; the UI shows fidelity. Cooperative pause is unsupported for external executors (kill is the honored control).
 2. **Peer node** — another Crosstrees instance started in headless/node mode (`crosstrees-node`). Peers register, advertise capabilities (GPUs, models, tools, network locality), and accept assignments over the wire protocol. A peer can itself host executors and even downstream peers (tree topology allowed, depth policy TBD).
 3. **Cloud node** — adapter translating the orchestrator's run assignments into a provider's agent API. Same interface; different transport.
 

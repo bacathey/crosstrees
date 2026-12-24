@@ -22,6 +22,8 @@ import sys
 
 # Crates that must never pull in Tauri or the shell (the GUI-free core).
 GUI_FREE = {
+    "crosstrees-agents-cli",
+    "crosstrees-agents-native",
     "crosstrees-core",
     "crosstrees-fleet",
     "crosstrees-harness",

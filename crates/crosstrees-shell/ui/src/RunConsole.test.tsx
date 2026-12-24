@@ -260,6 +260,61 @@ describe("RunConsole", () => {
     expect(startArgs.provider).toBe("openai");
   });
 
+  it("cli executor swaps the provider form for the CLI command and tees args", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "start_run") {
+        expect(args.cliCommand).toBe("codex");
+        expect(args.cliArgs).toBe("exec");
+        return 11;
+      }
+      if (cmd === "run_events") {
+        return [
+          ev(1, "run_started", { goal: "do it", model: "cli:codex" }),
+          ev(2, "content_delta", { text: "cli output" }),
+        ];
+      }
+      return null;
+    });
+
+    render(<RunConsole />);
+    // The CLI executor hides the provider endpoint form.
+    expect(screen.getByLabelText("Provider")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Executor"), { target: { value: "cli" } });
+    expect(screen.queryByLabelText("Provider")).toBeNull();
+
+    fillForm("do it");
+    fireEvent.change(screen.getByLabelText(/CLI command/), {
+      target: { value: "codex" },
+    });
+    fireEvent.change(screen.getByLabelText(/CLI arguments/), {
+      target: { value: "exec" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([c]) => c === "start_run")).toBe(true),
+    );
+    // Honest fidelity labeling: a cli: model labels the run.
+    await waitFor(() =>
+      expect(screen.getByTestId("cli-banner").textContent).toContain("no token accounting"),
+    );
+  });
+
+  it("cli runs started elsewhere are labeled when spectated", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "run_events") {
+        return [ev(1, "run_started", { goal: "g", model: "cli:claude" })];
+      }
+      return null;
+    });
+
+    render(<RunConsole />);
+    fireEvent.change(screen.getByTestId("spectate-run-id"), { target: { value: "4" } });
+    fireEvent.click(screen.getByTestId("spectate-go"));
+
+    await waitFor(() => expect(screen.getByTestId("cli-banner")).toBeTruthy());
+  });
+
   it("shows the diff when requested", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "start_run") return 5;

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crosstrees_agents_cli::{run_cli_agent, CliAgentSpec};
 use crosstrees_agents_native::{
     default_tools, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator, OrchestratorConfig,
     RunControl, RunOutcome, RunSpec, RunWorkspace,
@@ -41,6 +42,9 @@ pub struct StartRunParams {
     pub repo_path: PathBuf,
     /// Per-run token cap, when set.
     pub token_budget: Option<u64>,
+    /// An external CLI agent to execute the run (Claude Code, Codex, …).
+    /// `None` runs the native agent loop. Dispatch stays native in v1.
+    pub cli_agent: Option<CliAgentSpec>,
 }
 
 /// Everything needed to execute an already-dispatched work order. The goal
@@ -165,6 +169,9 @@ impl RunManager {
             model: params.model,
             repo_path: params.repo_path,
             token_budget: params.token_budget,
+            // Dispatch stays native in v1: the CLI executor is only for
+            // manually started console runs.
+            cli_agent: None,
         };
         match self
             .launch_run(start, work_order_id, "implement", None)
@@ -283,6 +290,7 @@ impl RunManager {
             model: params.model.clone(),
             repo_path: params.repo_path,
             token_budget: params.token_budget,
+            cli_agent: None,
         };
         let run_id = self
             .launch_run(start, work_order_id, kind, Some(&base_ref))
@@ -321,9 +329,15 @@ impl RunManager {
         role: &str,
         base_ref: Option<&str>,
     ) -> Result<i64, String> {
+        // CLI runs are honestly attributed: provider `cli`, model = the
+        // command (no token accounting is possible through the CLI).
+        let (provider_key, model_label) = match &params.cli_agent {
+            Some(spec) => ("cli".to_string(), spec.command.clone()),
+            None => (params.provider.key().to_string(), params.model.clone()),
+        };
         let run = self
             .store
-            .create_run_with_meta(work_order_id, params.provider.key(), &params.model, role)
+            .create_run_with_meta(work_order_id, &provider_key, &model_label, role)
             .await
             .map_err(fmt)?;
         if role == "implement" {
@@ -362,25 +376,37 @@ impl RunManager {
         }
         .map_err(|e| format!("worktree: {e}"))?;
 
-        // Provider + budget + controls.
+        // Provider + budget + controls. CLI runs skip the provider and its
+        // budget pool entirely — there is nothing to account for.
         let provider = build_provider(
             params.provider,
             &params.base_url,
             params.api_key.as_deref(),
             &params.model,
         );
-        let budget = RunBudget::new(params.token_budget);
-        let provider_key = format!("{}|{}|{}", params.provider, params.base_url, params.model);
-        let provider_budget = {
-            let mut table = self.provider_budgets.lock().await;
-            table
-                .entry(provider_key)
-                .or_insert_with(|| Arc::new(ProviderBudget::new(self.config.provider_budget_cap)))
-                .clone()
-        };
-        let budgets = Budgets {
-            run: budget,
-            provider: Some(provider_budget),
+        let budgets = match &params.cli_agent {
+            Some(_) => Budgets {
+                run: RunBudget::new(None),
+                provider: None,
+            },
+            None => {
+                let budget = RunBudget::new(params.token_budget);
+                let provider_key =
+                    format!("{}|{}|{}", params.provider, params.base_url, params.model);
+                let provider_budget = {
+                    let mut table = self.provider_budgets.lock().await;
+                    table
+                        .entry(provider_key)
+                        .or_insert_with(|| {
+                            Arc::new(ProviderBudget::new(self.config.provider_budget_cap))
+                        })
+                        .clone()
+                };
+                Budgets {
+                    run: budget,
+                    provider: Some(provider_budget),
+                }
+            }
         };
         let control = RunControl::new();
 
@@ -447,13 +473,6 @@ impl RunManager {
             }
         });
 
-        let spec = RunSpec {
-            goal: params.goal.clone(),
-            config: AgentConfig {
-                model: params.model.clone(),
-                ..Default::default()
-            },
-        };
         let workspace_path = self
             .runs
             .lock()
@@ -461,19 +480,38 @@ impl RunManager {
             .get(&run.id)
             .map(|live| live.workspace.path().to_path_buf())
             .ok_or_else(|| "run vanished".to_string())?;
-        tokio::spawn(async move {
-            let outcome = run_agent(
-                provider,
-                default_tools(),
-                workspace_path,
-                spec,
-                control,
-                budgets,
-                tx,
-            )
-            .await;
-            let _ = outcome; // terminal status is stamped by the drainer task
-        });
+        match params.cli_agent {
+            // External CLI executor: tees the CLI's output instead of running
+            // the native loop; no token accounting, no pause (kill works).
+            Some(spec) => {
+                let goal = params.goal.clone();
+                tokio::spawn(async move {
+                    let _ = run_cli_agent(&spec, &goal, workspace_path, control, tx).await;
+                    // terminal status is stamped by the drainer task
+                });
+            }
+            None => {
+                let spec = RunSpec {
+                    goal: params.goal.clone(),
+                    config: AgentConfig {
+                        model: params.model.clone(),
+                        ..Default::default()
+                    },
+                };
+                tokio::spawn(async move {
+                    let _ = run_agent(
+                        provider,
+                        default_tools(),
+                        workspace_path,
+                        spec,
+                        control,
+                        budgets,
+                        tx,
+                    )
+                    .await; // terminal status is stamped by the drainer task
+                });
+            }
+        }
 
         Ok(run.id)
     }
@@ -2258,6 +2296,7 @@ mod tests {
                 model: "test-model".into(),
                 repo_path: repo,
                 token_budget: None,
+                cli_agent: None,
             })
             .await
             .expect("start_run");
@@ -2292,6 +2331,7 @@ mod tests {
             model: "m".into(),
             repo_path,
             token_budget: None,
+            cli_agent: None,
         };
         // Missing directory.
         let err = manager
@@ -2311,6 +2351,135 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not a git repository"), "{err}");
+    }
+
+    /// Start a run executed by an external CLI agent (`sh -c …` stands in
+    /// for `claude`/`codex`): the CLI's stdout is teed as content, the run
+    /// row is honestly attributed (`cli` / the command), and the work order
+    /// advances through the normal lifecycle.
+    #[tokio::test]
+    async fn cli_agent_runs_execute_and_advance_the_work_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "echo hello from the cli".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: "unused".into(),
+                api_key: None,
+                model: "unused".into(),
+                repo_path: repo,
+                token_budget: None,
+                cli_agent: Some(CliAgentSpec {
+                    command: "sh".into(),
+                    args: vec!["-c".into(), "echo hi from $0 && pwd".into()],
+                }),
+            })
+            .await
+            .expect("start_run");
+
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "cli run should finish"
+        );
+
+        // Honest attribution on the run row.
+        use sqlx::Row;
+        let row = sqlx::query("SELECT provider_kind, model FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("provider_kind"), "cli");
+        assert_eq!(row.get::<String, _>("model"), "sh");
+
+        // The CLI's stdout rode the content lane; the goal was appended.
+        let events = manager.events(run_id, 0).await.unwrap();
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert!(kinds.contains(&"content_delta"), "{kinds:?}");
+        assert!(kinds.contains(&"run_finished"), "{kinds:?}");
+        let text: String = events
+            .iter()
+            .filter(|e| e.kind == "content_delta")
+            .map(|e| e.payload.clone())
+            .collect();
+        assert!(text.contains("hi"), "stdout should be teed: {text}");
+        assert!(
+            text.contains("echo hello from the cli"),
+            "goal should reach the cli: {text}"
+        );
+
+        // The work order advanced running → review (a finished implement run).
+        let wo = store
+            .work_order_detail(
+                sqlx::query("SELECT work_order_id FROM runs WHERE id = ?")
+                    .bind(run_id)
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap()
+                    .get::<i64, _>("work_order_id"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wo.status, "review", "work order should advance");
+    }
+
+    /// A CLI that exits non-zero fails the run honestly and rolls the
+    /// lifecycle back to `failed`.
+    #[tokio::test]
+    async fn cli_agent_failure_is_reported_honestly() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "fail".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: "unused".into(),
+                api_key: None,
+                model: "unused".into(),
+                repo_path: repo,
+                token_budget: None,
+                cli_agent: Some(CliAgentSpec {
+                    command: "sh".into(),
+                    args: vec!["-c".into(), "echo boom >&2; exit 3".into()],
+                }),
+            })
+            .await
+            .expect("start_run");
+
+        assert!(
+            wait_for_status(&store, run_id, "failed").await,
+            "a non-zero exit should fail the run"
+        );
+        let events = manager.events(run_id, 0).await.unwrap();
+        let payload: String = events
+            .iter()
+            .filter(|e| e.kind == "run_finished")
+            .map(|e| e.payload.clone())
+            .collect();
+        assert!(
+            payload.contains("boom"),
+            "stderr tail in failure: {payload}"
+        );
     }
 
     #[tokio::test]
@@ -2351,6 +2520,7 @@ mod tests {
                 model: "test-model".into(),
                 repo_path: repo,
                 token_budget: None,
+                cli_agent: None,
             })
             .await
             .expect("start_run");
@@ -4224,6 +4394,7 @@ mod tests {
                 model: "test-model".into(),
                 repo_path: repo,
                 token_budget: None,
+                cli_agent: None,
             })
             .await
             .expect("start_run");
@@ -4295,6 +4466,7 @@ mod tests {
                 base_url: server.uri(),
                 api_key: Some("sk-test".into()),
                 model: "claude-test".into(),
+                cli_agent: None,
                 repo_path: repo,
                 token_budget: None,
             })

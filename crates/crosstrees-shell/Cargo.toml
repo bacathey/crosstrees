@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 crosstrees-agents-native = { path = "../crosstrees-agents-native" }
+crosstrees-agents-cli = { path = "../crosstrees-agents-cli" }
 crosstrees-core = { path = "../crosstrees-core" }
 crosstrees-fleet = { path = "../crosstrees-fleet" }
 crosstrees-harness = { path = "../crosstrees-harness" }
