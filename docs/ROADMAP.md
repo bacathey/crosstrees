@@ -72,7 +72,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 - [ ] First cloud agent-provider adapter.
 - [ ] Policy firewall (sensitive-path rules enforced before payloads leave trusted nodes).
 - [ ] External MCP exposure: let other tools query the fleet.
-- [ ] Packaging, auto-update, signing; settings sync (optional).
+- [ ] Packaging, auto-update, signing; settings sync (optional). *(Partial 2026-12-24: Linux `.deb` bundling lands — `scripts/package.sh` produces `target/release/bundle/deb/Crosstrees_*_amd64.deb` (tauri bundler, no new dependencies). Auto-update, signing, and Windows/macOS bundling remain, pending CI.)*
 - [ ] Docs site + tutorial ("your first work order").
 
 ## Backlog / parking lot

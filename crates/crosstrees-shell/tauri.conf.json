@@ -7,7 +7,7 @@
     "beforeDevCommand": "pnpm --dir ui dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm --dir ui build",
-    "frontendDist": "ui"
+    "frontendDist": "ui/dist"
   },
   "app": {
     "windows": [
@@ -24,7 +24,16 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.png"]
+    "active": true,
+    "targets": ["deb"],
+    "icon": ["icons/icon.png"],
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first multi-agent work orchestration",
+    "longDescription": "Crosstrees coordinates AI agent workers over a project board: plans decompose into work orders, dispatch routes them to local or fleet workers, and reviews, evidence, and notifications keep the operator in control.",
+    "linux": {
+      "deb": {
+        "desktopTemplate": null
+      }
+    }
   }
 }
