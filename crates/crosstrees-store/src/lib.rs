@@ -10,8 +10,9 @@ pub mod fleet;
 pub mod repo;
 
 use std::path::Path;
+use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 /// Errors from opening or migrating the store.
 #[derive(Debug, thiserror::Error)]
@@ -37,13 +38,22 @@ pub struct Store {
 }
 
 impl Store {
+    /// How long a writer waits for a contended write lock before giving up
+    /// with SQLITE_BUSY. Several resident loops (trigger bus, fleet reclaim,
+    /// UI commands) share one file; the busy handler lets them serialize
+    /// instead of failing outright ("database is locked").
+    const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
     /// Open (creating if missing) the store file at `path` and apply all
-    /// pending migrations.
+    /// pending migrations. WAL journal mode lets concurrent readers coexist
+    /// with the single writer; it persists in the file once set.
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
-            .foreign_keys(true);
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Self::BUSY_TIMEOUT);
         Self::connect(options, 4).await
     }
 
@@ -52,7 +62,8 @@ impl Store {
     pub async fn open_in_memory() -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .in_memory(true)
-            .foreign_keys(true);
+            .foreign_keys(true)
+            .busy_timeout(Self::BUSY_TIMEOUT);
         Self::connect(options, 1).await
     }
 
@@ -71,5 +82,63 @@ impl Store {
     /// The underlying pool, for read/write access by upper layers.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "crosstrees-store-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("store.db")
+    }
+
+    #[tokio::test]
+    async fn file_store_runs_in_wal_mode() {
+        let path = temp_store_path("wal");
+        let store = Store::open(&path).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn concurrent_writers_serialize_without_busy_errors() {
+        // Regression: several resident loops write one store file at once;
+        // without WAL + a busy handler the pool fails outright with
+        // SQLITE_BUSY ("database is locked").
+        let path = temp_store_path("concurrent");
+        let store = Store::open(&path).await.unwrap();
+        let mut tasks = Vec::new();
+        for i in 0..8 {
+            let store = store.clone();
+            tasks.push(tokio::spawn(async move {
+                for j in 0..10 {
+                    sqlx::query("INSERT INTO projects (name) VALUES (?1)")
+                        .bind(format!("p{i}-{j}"))
+                        .execute(store.pool())
+                        .await
+                        .unwrap();
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 80);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }
