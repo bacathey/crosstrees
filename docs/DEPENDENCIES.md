@@ -28,7 +28,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | `serde` 1.0.230 / `serde_json` | Wire + store serialization | 0 | All phases |
 | `thiserror` 2.0.21 | Error types | 0 | Landed with store |
 | `tokio-tungstenite` + `serde_json` | Peer/cloud transport (WebSocket + JSON-RPC 2.0) | 3 | Confirmed (ADR 0020) |
-| `rustls` | TLS for fleet transport (ADR 0016/0020) | 3 | Confirmed + ratified (Q9); app-layer challenge-response on node identity keys |
+| `rustls` 0.23 + `tokio-rustls` 0.26 (ring provider) + `rustls-pki-types` + `rustls-webpki` + `rcgen` 0.14 | TLS for fleet transport (ADR 0016/0020) | 3 | Landed 2026-12-24 (`crosstrees-fleet::tls`): identity-bound self-signed certificates — the cert SPKI is derivable from the node id, so clients pin the pairing-allowlist identity (TLS 1.3 only). ring provider matches reqwest's existing rustls use; app-layer challenge-response still the trust anchor |
 | `ed25519-dalek` 2.2 + `getrandom` 0.3 (+ `sha2` 0.10) | Node identity keys + handshake nonces (ADR 0016) — **security-critical** | 3 | Landed 2026-12-23: identity = Ed25519 keypair, node id = hex public key, session proof = signature over controller nonce; `sha2` backs the eyeball-comparison pairing code (digest only, not a secret) |
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
 | Provider SDKs (Anthropic, OpenAI, …) | First adapters | 1 | Or hand-rolled over `reqwest`; decide at Phase 1 kickoff |
