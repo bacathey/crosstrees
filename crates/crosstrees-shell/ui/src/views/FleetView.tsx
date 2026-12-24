@@ -194,8 +194,12 @@ export default function FleetView() {
                   </code>{" "}
                   <span>({t.expires_in_secs}s left)</span>{" "}
                   <code data-testid={`pair-token-cmd-${t.token}`}>
-                    crosstrees-node --controller {listenerUrl || "ws://HOST:PORT"} --name
-                    PEER --base-url URL --pair-token {t.token}
+                    crosstrees-node --controller{" "}
+                    {t.controller_url || listenerUrl || "ws://HOST:PORT"} --name PEER --base-url
+                    URL --pair-token {t.token}
+                    {t.controller_node_id
+                      ? ` --controller-node-id ${t.controller_node_id}`
+                      : ""}
                   </code>
                 </li>
               ))}

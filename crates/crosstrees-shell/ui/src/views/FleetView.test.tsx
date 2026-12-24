@@ -226,7 +226,14 @@ describe("FleetView", () => {
 
   it("lists already-active pairing tokens on load", async () => {
     defaultRoute({
-      fleet_pair_tokens: async () => [{ token: "deadbeef", expires_in_secs: 42 }],
+      fleet_pair_tokens: async () => [
+        {
+          token: "deadbeef",
+          expires_in_secs: 42,
+          controller_url: "ws://127.0.0.1:8710",
+          controller_node_id: null,
+        },
+      ],
     });
     render(<FleetView />);
     const token = await screen.findByTestId("pair-token-value-deadbeef");
@@ -234,6 +241,23 @@ describe("FleetView", () => {
     expect(screen.getByTestId("pair-token-deadbeef").textContent).toContain(
       "42s left",
     );
+  });
+
+  it("a wss token's command hint carries the controller pin", async () => {
+    defaultRoute({
+      fleet_pair_tokens: async () => [
+        {
+          token: "wssstoken",
+          expires_in_secs: 900,
+          controller_url: "wss://10.0.0.2:8710",
+          controller_node_id: "abc123",
+        },
+      ],
+    });
+    render(<FleetView />);
+    const cmd = await screen.findByTestId("pair-token-cmd-wssstoken");
+    expect(cmd.textContent).toContain("--controller wss://10.0.0.2:8710");
+    expect(cmd.textContent).toContain("--controller-node-id abc123");
   });
 
   it("says so when no nodes are discovered on the LAN", async () => {

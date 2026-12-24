@@ -435,6 +435,10 @@ export function fetchFleetListenerUrl(): Promise<string> {
 export interface PairTokenInfo {
   token: string;
   expires_in_secs: number;
+  /** The controller's dial-in URL (wss:// when the TLS posture is on). */
+  controller_url: string;
+  /** The controller's node id — a wss:// peer pins it (--controller-node-id). */
+  controller_node_id: string | null;
 }
 
 /** Issue a one-time WAN pairing token for a peer to dial in with. */

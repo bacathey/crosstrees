@@ -145,6 +145,8 @@ export function defaultRoute(
     fleet_issue_pair_token: async () => ({
       token: "abcd1234ef567890",
       expires_in_secs: 900,
+      controller_url: "ws://127.0.0.1:8710",
+      controller_node_id: null,
     }),
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
