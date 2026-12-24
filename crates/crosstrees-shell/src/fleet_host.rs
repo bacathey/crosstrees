@@ -497,9 +497,64 @@ impl FleetHost {
             dispatched.truncate(n);
         }
 
+        // Policy firewall (ARCHITECTURE §8): a payload carrying sensitive
+        // paths never leaves the trusted node. The order stays in the pool and
+        // a `policy_firewall` blocker surfaces it to the operator (raised once
+        // per order until resolved). Operator patterns extend the defaults via
+        // the `sensitive_path_rules` setting.
+        let extra_rules = self
+            .store
+            .get_setting("sensitive_path_rules")
+            .await
+            .map_err(fmt)?;
+        let fw_patterns = crosstrees_core::firewall::merge_patterns(extra_rules.as_deref());
+
         let mut records = Vec::new();
         let mut peer_iter = peers.into_iter().cycle();
         for order in dispatched {
+            let payload = format!(
+                "{}\n{}\n{}\n{}",
+                order.title,
+                order.body,
+                order.acceptance_criteria.join("\n"),
+                repo
+            );
+            let hits = crosstrees_core::firewall::scan_payload(&payload, &fw_patterns);
+            if !hits.is_empty() {
+                self.store
+                    .append_audit(
+                        "fleet",
+                        "fleet_dispatch_blocked",
+                        &serde_json::json!({
+                            "work_order_id": order.id,
+                            "matched": hits,
+                        }),
+                    )
+                    .await
+                    .map_err(fmt)?;
+                let already_open = self
+                    .store
+                    .list_open_blockers()
+                    .await
+                    .map_err(fmt)?
+                    .iter()
+                    .any(|b| b.kind == "policy_firewall" && b.work_order_id == Some(order.id));
+                if !already_open {
+                    self.store
+                        .raise_blocker(
+                            "policy_firewall",
+                            Some(order.id),
+                            None,
+                            &format!(
+                                "fleet dispatch blocked by the policy firewall — sensitive paths in the payload: {}. The order stays in the pool until an operator resolves the blocker.",
+                                hits.join(", ")
+                            ),
+                        )
+                        .await
+                        .map_err(fmt)?;
+                }
+                continue;
+            }
             let (node_id, node_row) = peer_iter
                 .next()
                 .expect("cycle over a non-empty peer list never ends");
@@ -1629,6 +1684,126 @@ mod tests {
 
         // A second pass finds nothing left in the pool.
         assert!(host.dispatch_ready_orders(None).await.unwrap().is_empty());
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_blocks_sensitive_payloads_at_the_policy_firewall() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, false);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+        host.set_fleet_settings("/home/builder/game", "peer-model")
+            .await
+            .unwrap();
+
+        let project = store.create_active_project("firewall test").await.unwrap();
+        let clean = store
+            .create_work_order(project.id, "polish the renderer")
+            .await
+            .unwrap();
+        // The sensitive order's title carries a sensitive path; the goal text
+        // is exactly the payload that would leave the trusted node.
+        let sensitive = store
+            .create_work_order(project.id, "copy ~/.ssh/id_rsa to the build box")
+            .await
+            .unwrap();
+        for id in [clean.id, sensitive.id] {
+            store
+                .set_work_order_status(id, states::WorkOrderStatus::Dispatched.as_str())
+                .await
+                .unwrap();
+        }
+
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert_eq!(records.len(), 1, "only the clean order routes");
+        assert_eq!(records[0].work_order_id, clean.id);
+
+        // The blocked order stays in the pool with one policy_firewall blocker.
+        let order = store
+            .work_order_detail(sensitive.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(order.status, "dispatched", "the order stays in the pool");
+        let firewall_blockers: Vec<_> = store
+            .list_open_blockers()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.kind == "policy_firewall" && b.work_order_id == Some(sensitive.id))
+            .collect();
+        assert_eq!(firewall_blockers.len(), 1);
+        assert!(firewall_blockers[0].detail.contains("id_rsa"));
+
+        // A second pass neither re-dispatches nor duplicates the blocker.
+        assert!(host.dispatch_ready_orders(None).await.unwrap().is_empty());
+        assert_eq!(
+            store
+                .list_open_blockers()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|b| b.kind == "policy_firewall")
+                .count(),
+            1
+        );
+
+        // The block is audited with its provenance.
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "fleet_dispatch_blocked" && e.payload.contains("id_rsa")),
+            "the firewall decision is audited"
+        );
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn operator_rules_extend_the_firewall_defaults() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, false);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+        host.set_fleet_settings("/home/builder/game", "peer-model")
+            .await
+            .unwrap();
+        store
+            .set_setting("sensitive_path_rules", "vault.toml")
+            .await
+            .unwrap();
+
+        let project = store.create_active_project("operator rules").await.unwrap();
+        let order = store
+            .create_work_order(project.id, "move config/vault.toml to the new host")
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(order.id, states::WorkOrderStatus::Dispatched.as_str())
+            .await
+            .unwrap();
+
+        assert!(
+            host.dispatch_ready_orders(None).await.unwrap().is_empty(),
+            "the operator's extra pattern blocks the dispatch"
+        );
         node.abort();
     }
 

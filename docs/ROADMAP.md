@@ -70,7 +70,7 @@ Status: Draft v0.1 · Dates are relative phases, not calendar commitments.
 ## Phase 4 — Cloud nodes & polish
 
 - [ ] First cloud agent-provider adapter.
-- [ ] Policy firewall (sensitive-path rules enforced before payloads leave trusted nodes).
+- [x] Policy firewall (sensitive-path rules enforced before payloads leave trusted nodes). *(Shipped 2026-12-24: `crosstrees-core::firewall` (no new deps — segment-glob matching, no regex) + enforcement in the fleet dispatch pass: sensitive payloads are blocked with provenance (`fleet_dispatch_blocked` audit), an operator-visible `policy_firewall` blocker + notification, and the order stays in the pool. Defaults cover credential files/key material/private dirs; `sensitive_path_rules` extends them. 6 core tests + 2 fleet-dispatch tests.)*
 - [x] External MCP exposure: let other tools query the fleet. *(Shipped 2026-12-24: `crosstrees-mcp` — a GUI-free stdio MCP server (hand-rolled JSON-RPC 2.0, ADR 0020 posture, no SDK dep) exposing read-only tools: `list_projects`, `board`, `open_blockers`, `pending_notifications`, `fleet_nodes`, `milestones`. Point any MCP client at the binary; it reads the local store (`$CROSSTREES_HOME/crosstrees.db`). Mutating operations stay in the app, behind the coordinator and its audit log. 7 tests.)*
 - [ ] Packaging, auto-update, signing; settings sync (optional). *(Partial 2026-12-24: Linux `.deb` bundling lands — `scripts/package.sh` produces `target/release/bundle/deb/Crosstrees_*_amd64.deb` (tauri bundler, no new dependencies). Auto-update, signing, and Windows/macOS bundling remain, pending CI.)*
 - [ ] Docs site + tutorial ("your first work order").

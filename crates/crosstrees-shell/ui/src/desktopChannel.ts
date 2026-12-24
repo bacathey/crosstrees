@@ -20,6 +20,7 @@ export const KIND_LABEL: Record<string, string> = {
   budget_halt: "Budget halted",
   failed_check: "Check failed",
   plan_approval: "Plan awaiting approval",
+  policy_firewall: "Policy firewall block",
 };
 
 export function kindLabel(kind: string): string {

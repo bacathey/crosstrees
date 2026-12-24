@@ -185,7 +185,7 @@ Event-sourcing lite: the audit log and run events are append-only; entity tables
 ## 8. Security & trust model
 
 - Local-first: no Crosstrees-operated cloud in v1. Peer connections are user-paired and authenticated.
-- Policy firewall: sensitive-path rules enforced in the scheduler before any payload leaves a trusted node.
+- Policy firewall: sensitive-path rules enforced in the scheduler before any payload leaves a trusted node. *(Landed 2026-12-24: `crosstrees-core::firewall` — conservative default patterns (`.env`, `*.pem`, `id_rsa*`, `.ssh`, …) extended via the `sensitive_path_rules` setting; the fleet dispatch pass scans each order's payload, blocks hits with an audited `policy_firewall` blocker, and leaves the order in the pool. Local runs are trusted — the firewall guards egress to peers.)*
 - External CLI agents run with the user's normal permissions but inside managed workspaces; destructive-operation checkpoints are policy-driven.
 - Secrets (API keys) in the OS keychain, never in the store.
 - **Local-first worker posture** (ADR 0015): local engines are the default execution target; cloud providers are first-class and policy-reachable (including for cross-model adversarial review), with cloud egress always an explicit, logged policy outcome.

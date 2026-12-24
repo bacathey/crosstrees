@@ -160,3 +160,16 @@ That is the Phase 3 exit-criteria behavior, end to end.
   it restarts.
 - The controller must be able to reach the peer's *controller* port only —
   peers make all connections outbound.
+
+## Policy firewall (egress)
+
+Before a dispatched work order's payload (title, body, acceptance criteria,
+peer repo path) leaves the trusted node, `crosstrees-core::firewall` scans it
+for sensitive paths — credential files, key material, private config
+directories (`.env`, `*.pem`, `*.key`, `id_rsa*`, `.ssh`, `.aws`, …). A hit
+blocks the dispatch: the order stays in the dispatch pool, the block is
+audited (`fleet_dispatch_blocked`), and a `policy_firewall` blocker (with its
+notification) surfaces to the operator. Defaults are conservative and
+extendable — the `sensitive_path_rules` setting adds patterns (one per line;
+extend, never subtract, in v1). Local runs execute on the operator's own
+machine and are not gated: the firewall guards egress to peers.
