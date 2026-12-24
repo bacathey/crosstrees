@@ -1,0 +1,182 @@
+// Dashboard view: the project at a glance — pipeline progress, delivery
+// reckoning, burn-down, and whatever waits on a decision (which routes to
+// the Coordinator view). Read-only observability by design.
+import { useCallback, useEffect, useState } from "react";
+import {
+  fetchBlockers,
+  fetchBurnDown,
+  fetchDelivery,
+  fetchMilestones,
+  fetchPlans,
+  fetchTriggerSettings,
+  saveTriggerSettings,
+  type BlockerRow,
+  type BurnDown,
+  type DeliverySummary,
+  type MilestoneProgress,
+  type PlanRow,
+} from "../api";
+import BurnDownChart from "./BurnDownChart";
+
+export default function DashboardView({
+  onNavigate,
+}: {
+  /** Route to another project view (e.g. "coordinator" for pending decisions). */
+  onNavigate: (view: string) => void;
+}) {
+  const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
+  const [burnDown, setBurnDown] = useState<BurnDown | null>(null);
+  const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
+  const [blockers, setBlockers] = useState<BlockerRow[]>([]);
+  const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  // Trigger bus settings (timer + git-ref watch): project-flow automation.
+  const [timerSecs, setTimerSecs] = useState("0");
+  const [watchRepo, setWatchRepo] = useState("");
+  const [triggersMsg, setTriggersMsg] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setError(null);
+    try {
+      const [deliverySummary, burn, milestoneRows, blockerRows, planRows] =
+        await Promise.all([
+          fetchDelivery(),
+          fetchBurnDown(),
+          fetchMilestones(),
+          fetchBlockers(),
+          fetchPlans(),
+        ]);
+      setDelivery(deliverySummary ?? null);
+      setBurnDown(burn ?? null);
+      setMilestones(milestoneRows ?? []);
+      setBlockers(blockerRows ?? []);
+      setPlans(planRows ?? []);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    void (async () => {
+      try {
+        const t = await fetchTriggerSettings();
+        setTimerSecs(String(t.timer_secs));
+        setWatchRepo(t.watch_repo);
+      } catch {
+        /* trigger pane stays at defaults */
+      }
+    })();
+  }, [refresh]);
+
+  const onSaveTriggers = async () => {
+    setTriggersMsg(null);
+    setError(null);
+    try {
+      await saveTriggerSettings({
+        timerSecs: Number(timerSecs) || 0,
+        watchRepo: watchRepo.trim(),
+      });
+      setTriggersMsg("saved");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const pendingDecisions =
+    blockers.length +
+    plans.filter((p) => p.status === "in_review").length;
+
+  return (
+    <section className="view dashboard-view">
+      <h2>Dashboard</h2>
+      {error !== null && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+
+      {pendingDecisions > 0 && (
+        <p className="decisions-attention" data-testid="decisions-attention">
+          <span className="badge risk-high">{pendingDecisions} waiting on you</span>{" "}
+          <button onClick={() => onNavigate("coordinator")}>
+            Open Coordinator
+          </button>
+        </p>
+      )}
+
+      {milestones.length > 0 && (
+        <div data-testid="pipeline">
+          <h3>Pipeline</h3>
+          <ul>
+            {milestones.map((m) => (
+              <li key={m.id} data-testid={`milestone-${m.id}`}>
+                {m.done ? "✅" : "⬜"} <strong>#{m.id} {m.title}</strong> —{" "}
+                {m.done_orders}/{m.total_orders} orders done
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <h3>Delivery</h3>
+      {delivery === null ? (
+        <p>No delivery data.</p>
+      ) : (
+        <div className="delivery" data-testid="delivery">
+          <p>
+            <span className={`badge risk-${delivery.risk}`}>risk: {delivery.risk}</span>{" "}
+            {delivery.open_orders} open / {delivery.done_orders} done orders ·{" "}
+            {delivery.open_blockers} open blocker(s) · {delivery.open_defects} open
+            defect(s) · runs: {delivery.runs_finished} finished, {delivery.runs_failed} failed
+          </p>
+          <p data-testid="effort-reckoning">
+            outstanding ≈{delivery.estimated_open_hours.toFixed(1)}h estimated ({' '}
+            {delivery.unestimated_open_orders} unestimated) vs ≈{delivery.actual_run_hours.toFixed(1)}h{' '}
+            actual run time
+          </p>
+          {delivery.risk_signals.length > 0 && (
+            <ul data-testid="risk-signals">
+              {delivery.risk_signals.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {burnDown !== null && burnDown.points.length > 0 && (
+        <BurnDownChart burn={burnDown} />
+      )}
+
+      <h3>Automation</h3>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onSaveTriggers();
+        }}
+        className="trigger-settings"
+      >
+        <label>
+          Timer (seconds, 0 = off)
+          <input
+            aria-label="Timer interval seconds"
+            value={timerSecs}
+            onChange={(e) => setTimerSecs(e.target.value)}
+          />
+        </label>
+        <label>
+          Watched repo (empty = off)
+          <input
+            aria-label="Watched repo"
+            value={watchRepo}
+            onChange={(e) => setWatchRepo(e.target.value)}
+            placeholder="/path/to/repo"
+          />
+        </label>
+        <button type="submit">Save triggers</button>
+        {triggersMsg !== null && <span role="status">{triggersMsg}</span>}
+      </form>
+    </section>
+  );
+}

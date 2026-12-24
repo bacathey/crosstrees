@@ -1,0 +1,155 @@
+// Shared fixtures and the invoke router for view tests. Every view test
+// mocks @tauri-apps/api/core with this router; defaultRoute covers every
+// command so a view only overrides what its test needs.
+import { vi } from "vitest";
+import type {
+  BlockerRow,
+  DeliverySummary,
+  PlanRow,
+  WorkOrderDetail,
+} from "./api";
+
+export const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+export function order(
+  id: number,
+  title: string,
+  status: string,
+  estimated_hours: number | null = null,
+  estimate_confidence: string | null = null,
+): WorkOrderDetail {
+  return {
+    id,
+    project_id: 1,
+    plan_id: null,
+    title,
+    body: "",
+    acceptance_criteria: [],
+    status,
+    priority: 0,
+    depends_on: [],
+    resource_requirements: "{}",
+    estimated_hours,
+    estimate_confidence,
+  };
+}
+
+export const ORDERS: WorkOrderDetail[] = [
+  order(1, "scaffold the parser", "done"),
+  order(2, "build the lexer", "running", 6, "medium"),
+  order(3, "write the grammar tests", "approved"),
+  order(4, "polish the docs", "review"),
+  order(6, "wire up the REPL", "dispatched"),
+];
+
+export const BLOCKERS: BlockerRow[] = [
+  {
+    id: 11,
+    kind: "clarification",
+    work_order_id: 2,
+    run_id: null,
+    detail: "Should the lexer track line numbers?",
+    resolved: false,
+  },
+];
+
+export const PLANS: PlanRow[] = [
+  { id: 5, project_id: 1, title: "Parser pipeline", status: "in_review" },
+];
+
+export const BURN_DOWN_EMPTY = {
+  points: [],
+  total_hours: 0,
+  remaining_hours: 0,
+  done_hours: 0,
+  unestimated_open: 0,
+};
+
+export const DELIVERY_OK: DeliverySummary = {
+  open_orders: 0,
+  done_orders: 0,
+  open_blockers: 0,
+  oldest_blocker_hours: null,
+  open_defects: 0,
+  estimated_open_hours: 0,
+  unestimated_open_orders: 0,
+  actual_run_hours: 0,
+  runs_finished: 0,
+  runs_failed: 0,
+  workers: [],
+  risk: "ok",
+  risk_signals: [],
+};
+
+export function route(handlers: Record<string, (args?: any) => unknown>) {
+  invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+    const h = handlers[cmd];
+    if (!h) throw new Error(`unexpected command ${cmd}`);
+    return h(args);
+  });
+}
+
+export function defaultRoute(
+  overrides: Record<string, (args?: any) => unknown> = {},
+) {
+  route({
+    // projects
+    projects_list: async () => [],
+    project_create: async (args: any) => ({
+      id: 2,
+      name: args.name,
+      is_active: true,
+    }),
+    project_activate: async (args: any) => ({
+      id: args.id,
+      name: `project ${args.id}`,
+      is_active: true,
+    }),
+    // control plane
+    board: async () => ORDERS,
+    blockers: async () => BLOCKERS,
+    plans: async () => PLANS,
+    delivery_summary: async () => DELIVERY_OK,
+    burn_down: async () => BURN_DOWN_EMPTY,
+    milestones: async () => [],
+    defects: async () => [],
+    triage_defect: async () => null,
+    resolve_defect: async () => null,
+    evidence: async () => [],
+    attach_evidence_note: async () => null,
+    estimate_work_order: async () => null,
+    get_orchestrator_settings: async () => null,
+    get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
+    set_trigger_settings: async () => null,
+    resolve_blocker: async () => null,
+    approve_plan: async () => null,
+    plan_body: async () => "the plan body",
+    dispatch_ready: async () => [],
+    run_work_order: async () => 42,
+    override_resource_gate: async () => null,
+    answer_clarification: async () => null,
+    review_gate_decision: async () => null,
+    launch_review_run: async () => 77,
+    close_work_order: async () => null,
+    set_orchestrator_settings: async () => null,
+    orchestrator_chat: async () => "decomposed into three work orders",
+    // fleet
+    fleet_nodes: async () => [],
+    fleet_discovered: async () => [],
+    fleet_listener_url: async () => "ws://127.0.0.1:8710",
+    fleet_pair_tokens: async () => [],
+    fleet_issue_pair_token: async () => ({
+      token: "abcd1234ef567890",
+      expires_in_secs: 900,
+    }),
+    fleet_pair: async () => 1,
+    fleet_unpair: async () => true,
+    get_fleet_settings: async () => ({ repo: "", model: "" }),
+    set_fleet_settings: async () => null,
+    dispatch_fleet: async () => [],
+    ...overrides,
+  });
+}

@@ -1,19 +1,93 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => null),
-}));
-
+// testHelpers must be imported before the app under test: it registers the
+// @tauri-apps/api/core invoke mock that every command flows through.
+import { defaultRoute, invokeMock } from "./testHelpers";
+import type { ProjectRow } from "./api";
 import App from "./App";
 
+beforeEach(() => {
+  invokeMock.mockReset();
+  localStorage.clear();
+  defaultRoute();
+});
+afterEach(cleanup);
+
 describe("App", () => {
-  it("renders the console", () => {
+  it("shows the welcome chat when there are no projects", async () => {
+    defaultRoute({ projects_list: async () => [] });
     render(<App />);
-    expect(screen.getByRole("heading", { name: "Crosstrees" })).toBeTruthy();
-    expect(
-      screen.getByRole("heading", { name: /run console/i }),
-    ).toBeTruthy();
+    expect(await screen.findByTestId("welcome-chat")).toBeTruthy();
+    expect(screen.getByTestId("app-shell")).toBeTruthy();
+  });
+
+  it("focuses the active project on load", async () => {
+    defaultRoute({
+      projects_list: async () => [
+        { id: 1, name: "Alpha", is_active: false },
+        { id: 2, name: "Beta", is_active: true },
+      ],
+    });
+    render(<App />);
+    // The active project's dashboard opens without a click.
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.queryByTestId("welcome-chat")).toBeNull();
+  });
+
+  it("activates and opens a project when selected", async () => {
+    defaultRoute({
+      projects_list: async () => [
+        { id: 1, name: "Alpha", is_active: false },
+        { id: 2, name: "Beta", is_active: false },
+      ],
+    });
+    render(<App />);
+    // No active project: the welcome chat is the first-run surface.
+    await screen.findByTestId("welcome-chat");
+    fireEvent.click(screen.getByTestId("project-select-2"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("project_activate", { id: 2 }),
+    );
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("creates a project from the sidebar and opens it", async () => {
+    const projects: ProjectRow[] = [];
+    defaultRoute({
+      projects_list: async () => projects,
+      project_create: async (args: any) => {
+        const created = { id: 1, name: args.name, is_active: true };
+        projects.push(created);
+        return created;
+      },
+    });
+    render(<App />);
+    await screen.findByTestId("welcome-chat");
+    fireEvent.click(screen.getByTestId("new-project-toggle"));
+    fireEvent.change(screen.getByTestId("new-project-name"), {
+      target: { value: "Game Engine" },
+    });
+    fireEvent.click(screen.getByTestId("new-project-create"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("project_create", {
+        name: "Game Engine",
+      }),
+    );
+    // The new project appears in the sidebar and its dashboard opens.
+    expect(await screen.findByTestId("project-select-1")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("opens the fleet view from the add-worker affordance", async () => {
+    defaultRoute({
+      projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
+    });
+    render(<App />);
+    // The active project is auto-selected; its detail carries add-worker.
+    const addWorker = await screen.findByTestId("add-worker");
+    fireEvent.click(addWorker);
+    expect(await screen.findByRole("heading", { name: "Fleet" })).toBeTruthy();
   });
 });

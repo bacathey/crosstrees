@@ -122,3 +122,453 @@ h1 {
   align-items: center;
 }
 .row input { flex: 1; }
+
+/* ---------------------------------------------------------- app shell
+   One surface: a projects sidebar and the middle panel. No tabs chrome,
+   no "control plane" to find — the app stays out of the way. */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.sidebar {
+  width: 250px;
+  flex-shrink: 0;
+  border-right: 1px solid #30363d;
+  overflow-y: auto;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.main-panel {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem 1.5rem 2rem;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  letter-spacing: 0.04em;
+}
+
+.sidebar-header button {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  width: 1.6rem;
+  height: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sidebar-header button:hover {
+  background: #161b22;
+}
+
+.new-project-form {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.new-project-form input {
+  flex: 1;
+  min-width: 0;
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+}
+
+.new-project-form button {
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.3rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.new-project-form button:disabled {
+  background: #30363d;
+  cursor: default;
+}
+
+.project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.project-list > li > button {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: #e6edf3;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.project-list > li > button:hover {
+  background: #161b22;
+}
+
+.project-list > li > button.project-selected {
+  background: #161b22;
+  font-weight: 600;
+}
+
+/* Under the selected project: active sprint, fleet participants, add worker. */
+.project-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.3rem 0.5rem 0.5rem 0.9rem;
+  font-size: 0.83rem;
+  color: #8b949e;
+}
+
+.project-detail .add-worker,
+.project-detail > button {
+  align-self: flex-start;
+  margin-top: 0.2rem;
+  background: transparent;
+  border: 1px dashed #30363d;
+  color: #8b949e;
+  border-radius: 6px;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.project-detail > button:hover {
+  color: #e6edf3;
+  border-color: #8b949e;
+}
+
+/* ---------------------------------------------------------- project views */
+.view {
+  max-width: 960px;
+}
+
+.view h2 {
+  margin: 0 0 0.5rem;
+}
+
+.view h3 {
+  margin: 1.2rem 0 0.4rem;
+  font-size: 1rem;
+  color: #e6edf3;
+}
+
+.view-note {
+  color: #8b949e;
+  font-size: 0.9rem;
+  margin: 0 0 0.75rem;
+}
+
+.view-nav {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #30363d;
+  padding-bottom: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.view-nav button {
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  padding: 0.35rem 0.7rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.view-nav button:hover {
+  color: #e6edf3;
+  background: #161b22;
+}
+
+.view-nav button[aria-selected="true"] {
+  color: #e6edf3;
+  background: #161b22;
+}
+
+/* Generic form controls inside views (fleet, coordinator, dashboard, work). */
+.view input,
+.view select,
+.view textarea {
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+}
+
+.view label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.83rem;
+  color: #8b949e;
+}
+
+.view button {
+  background: #21262d;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.3rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.view button:hover {
+  background: #30363d;
+}
+
+.view button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.view form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-end;
+  margin: 0.5rem 0;
+}
+
+/* The run console keeps its accent buttons even when embedded in a view. */
+.console button,
+.view .console button {
+  background: #238636;
+  border: none;
+  color: #fff;
+}
+
+.console button:hover,
+.view .console button:hover {
+  background: #2ea043;
+}
+
+.console button:disabled,
+.view .console button:disabled {
+  background: #30363d;
+}
+
+/* ---------------------------------------------------------- welcome chat */
+.welcome-chat {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 8rem;
+  max-height: 48vh;
+  overflow-y: auto;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.chat-line {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.chat-you { color: #e6edf3; }
+.chat-coordinator { color: #d2a8ff; }
+
+.chat-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.chat-form textarea {
+  resize: vertical;
+}
+
+.chat-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.model-indicator {
+  flex: 1;
+  color: #8b949e;
+  font-size: 0.83rem;
+  font-family: ui-monospace, monospace;
+}
+
+/* ---------------------------------------------------------- dashboard bits */
+.decisions-attention {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-left: 3px solid #d29922;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.badge {
+  display: inline-block;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.78rem;
+  color: #8b949e;
+}
+
+.badge.risk-high { border-color: #f85149; color: #f85149; }
+.badge.risk-medium { border-color: #d29922; color: #d29922; }
+.badge.risk-low { border-color: #3fb950; color: #3fb950; }
+.badge.risk-ok { border-color: #3fb950; color: #3fb950; }
+
+/* ---------------------------------------------------------- kanban board */
+.board-toolbar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.board-toolbar label {
+  flex-direction: row;
+  align-items: center;
+}
+
+.board {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: 0.5rem;
+}
+
+.board-column {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem;
+  min-width: 210px;
+  max-width: 210px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.board-column h4 {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #8b949e;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.count {
+  color: #8b949e;
+  font-weight: normal;
+}
+
+.card {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.88rem;
+}
+
+.card-status,
+.card-estimate {
+  color: #8b949e;
+  font-size: 0.78rem;
+}
+
+.card-spike {
+  color: #d29922;
+  font-size: 0.78rem;
+}
+
+.evidence-form,
+.estimate-form {
+  margin: 0.3rem 0 0;
+}
+
+/* ---------------------------------------------------------- fleet + lists */
+.fleet-list,
+.blocker-list,
+.plan-list {
+  list-style: none;
+  margin: 0.25rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.fleet-list li,
+.blocker-list li,
+.plan-list li {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.9rem;
+}
+
+.worker-table {
+  border-collapse: collapse;
+  margin-top: 0.75rem;
+  font-size: 0.88rem;
+}
+
+.worker-table th,
+.worker-table td {
+  border: 1px solid #30363d;
+  padding: 0.3rem 0.7rem;
+  text-align: left;
+}
+
+.worker-table th {
+  color: #8b949e;
+  font-weight: 600;
+  background: #161b22;
+}

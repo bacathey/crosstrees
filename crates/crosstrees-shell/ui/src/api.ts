@@ -87,6 +87,30 @@ export function fetchEvents(runId: number, afterSeq: number): Promise<RunEvent[]
 export function fetchDiff(runId: number): Promise<string> {
   return invoke<string>("run_diff", { runId });
 }
+// ---------------------------------------------------------- projects
+
+/** A project row (the sidebar's project list). */
+export interface ProjectRow {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+
+/** Every project, oldest first. */
+export function fetchProjects(): Promise<ProjectRow[]> {
+  return invoke<ProjectRow[]>("projects_list");
+}
+
+/** Create a project and make it active (ADR 0011). */
+export function createProject(name: string): Promise<ProjectRow> {
+  return invoke<ProjectRow>("project_create", { name });
+}
+
+/** Switch the active project (ADR 0011: exactly one active at a time). */
+export function activateProject(id: number): Promise<ProjectRow> {
+  return invoke<ProjectRow>("project_activate", { id });
+}
+
 // ---------------------------------------------------------- control plane
 
 /** A full work-order row (kanban board card). */

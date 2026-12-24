@@ -1,29 +1,76 @@
-import { useState } from "react";
-import ControlPlane from "./ControlPlane";
-import RunConsole from "./RunConsole";
+// App shell: projects sidebar + the middle panel. No project selected →
+// the welcome chat (first run: describe a project). A project selected →
+// its dashboard and the views you navigate to from there. The app is one
+// surface; there is no "control plane" to find.
+import { useCallback, useEffect, useState } from "react";
+import { fetchProjects, type ProjectRow } from "./api";
+import ProjectView, { type ProjectViewName } from "./ProjectView";
+import Sidebar from "./Sidebar";
+import WelcomeChat from "./WelcomeChat";
 
 export default function App() {
-  const [tab, setTab] = useState<"run" | "board">("run");
+  const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [view, setView] = useState<ProjectViewName>("dashboard");
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshProjects = useCallback(async () => {
+    try {
+      const rows = await fetchProjects();
+      setProjects(rows ?? []);
+      return rows ?? [];
+    } catch (e) {
+      setError(String(e));
+      return [];
+    }
+  }, []);
+
+  // First load: focus the active project if one exists; otherwise the
+  // welcome chat is the first-run surface.
+  useEffect(() => {
+    void (async () => {
+      const rows = await refreshProjects();
+      const active = rows.find((p) => p.is_active);
+      if (active !== undefined) setSelectedId(active.id);
+    })();
+  }, [refreshProjects]);
+
+  const onSelect = (id: number) => {
+    setSelectedId(id);
+    setView("dashboard");
+  };
+
+  const onAddWorker = () => {
+    setView("fleet");
+  };
+
+  const selected = projects.find((p) => p.id === selectedId) ?? null;
+
   return (
-    <main className="deck">
-      <h1>Crosstrees</h1>
-      <nav className="tabs" role="tablist" aria-label="Views">
-        <button
-          role="tab"
-          aria-selected={tab === "run"}
-          onClick={() => setTab("run")}
-        >
-          Run
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "board"}
-          onClick={() => setTab("board")}
-        >
-          Control plane
-        </button>
-      </nav>
-      {tab === "run" ? <RunConsole /> : <ControlPlane />}
+    <main className="app-shell" data-testid="app-shell">
+      <Sidebar
+        projects={projects}
+        selectedId={selectedId}
+        onProjectsChanged={refreshProjects}
+        onSelect={onSelect}
+        onAddWorker={onAddWorker}
+      />
+      <div className="main-panel">
+        {error !== null && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        {selected === null ? (
+          <WelcomeChat />
+        ) : (
+          <ProjectView
+            projectName={selected.name}
+            view={view}
+            onNavigate={setView}
+          />
+        )}
+      </div>
     </main>
   );
 }
