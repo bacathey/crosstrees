@@ -70,6 +70,11 @@ pub struct FleetHostConfig {
     /// Whether to browse the LAN for mDNS pairing candidates. Failure to
     /// join multicast degrades to manual pairing either way.
     pub enable_discovery: bool,
+    /// This machine's own worker identity (hex node id), when known. One
+    /// worker per machine: pairing a node whose identity equals this is
+    /// refused — a machine never joins its own fleet. `None` disables the
+    /// guard (tests; or when the identity file is unreadable).
+    pub self_node_id: Option<String>,
 }
 
 impl Default for FleetHostConfig {
@@ -79,6 +84,7 @@ impl Default for FleetHostConfig {
             lease_ttl_secs: 60,
             reclaim_interval_secs: 5,
             enable_discovery: true,
+            self_node_id: None,
         }
     }
 }
@@ -218,7 +224,18 @@ impl FleetHost {
     // ---- pairing (registry == allowlist, ADR 0016) ----
 
     /// Pair a peer: persist the identity and admit it to the live allowlist.
+    /// Refuses this machine's own identity: one worker per machine — a box
+    /// never joins its own fleet (the local model *is* this machine's worker).
     pub async fn pair(&self, label: &str, node_id: &str, endpoint: &str) -> Result<i64, String> {
+        if let Some(self_id) = self.config.self_node_id.as_deref() {
+            if self_id == node_id {
+                return Err(
+                    "this machine is already a worker — one worker per machine; \
+                     refusing to pair a node with this machine's identity"
+                        .into(),
+                );
+            }
+        }
         let row_id = self
             .store
             .pair_node("peer", label, node_id, Some(endpoint))
@@ -1166,6 +1183,7 @@ mod tests {
                 reclaim_interval_secs: 3600,
                 // Keep tests off the multicast wire.
                 enable_discovery: false,
+                self_node_id: None,
             },
         )
         .await
@@ -1446,6 +1464,37 @@ mod tests {
         assert!(second.is_err(), "one live lease per run: {second:?}");
 
         node.abort();
+    }
+
+    #[tokio::test]
+    async fn pairing_this_machines_own_identity_is_refused() {
+        // One worker per machine: the controller's identity equals any node
+        // run on this box with the default identity file, and pairing it
+        // must be refused — a machine never joins its own fleet.
+        let self_identity = NodeIdentity::generate();
+        let store = Store::open_in_memory().await.unwrap();
+        let host = FleetHost::start(
+            store.clone(),
+            FleetHostConfig {
+                listen_addr: "127.0.0.1:0".into(),
+                lease_ttl_secs: 60,
+                reclaim_interval_secs: 3600,
+                enable_discovery: false,
+                self_node_id: Some(self_identity.node_id()),
+            },
+        )
+        .await
+        .expect("host starts");
+        let err = host
+            .pair("self", &self_identity.node_id(), "")
+            .await
+            .unwrap_err();
+        assert!(err.contains("one worker per machine"), "got: {err}");
+        // A *different* identity still pairs fine.
+        let stranger = NodeIdentity::generate();
+        host.pair("workshop", &stranger.node_id(), "ws://127.0.0.1:1")
+            .await
+            .expect("a remote peer pairs");
     }
 
     #[tokio::test]

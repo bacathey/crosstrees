@@ -105,6 +105,53 @@ impl NodeIdentity {
     }
 }
 
+/// Load the signing key from `path`, generating and persisting it on first
+/// run (file mode 600 on unix). Shared by the node CLI and the controller
+/// app: a machine's worker identity is its default identity file, so the
+/// controller can recognise — and refuse — a node that is *this machine*.
+/// One worker per machine: the controller and a locally-run node share the
+/// same identity by construction, which is exactly what makes the
+/// self-pairing guard enforceable.
+pub fn load_or_create_identity(path: &std::path::Path) -> Result<NodeIdentity, String> {
+    if path.exists() {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read identity file {}: {e}", path.display()))?;
+        let hex = text.trim();
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "identity file {} must hold exactly 64 hex characters",
+                path.display()
+            ));
+        }
+        let mut secret = [0u8; 32];
+        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
+            let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
+            secret[i] = hi * 16 + lo;
+        }
+        Ok(NodeIdentity::from_signing_bytes(&secret))
+    } else {
+        let identity = NodeIdentity::generate();
+        let hex = identity
+            .to_signing_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(path, format!("{hex}\n"))
+            .map_err(|e| format!("cannot write identity file {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(identity)
+    }
+}
+
 /// Why an identity proof failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
@@ -178,6 +225,29 @@ mod tests {
         let id = identity.node_id();
         assert_eq!(id.len(), 64);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn identity_file_round_trip_and_creation() {
+        let dir = std::env::temp_dir().join(format!(
+            "crosstrees-identity-test-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("node-identity.hex");
+        // First load creates and persists.
+        let identity = load_or_create_identity(&path).unwrap();
+        assert!(path.exists());
+        // Second load yields the same identity (stable machine worker).
+        let again = load_or_create_identity(&path).unwrap();
+        assert_eq!(identity.node_id(), again.node_id());
+        // Garbage content is rejected, not silently replaced.
+        std::fs::write(&path, "nope\n").unwrap();
+        assert!(load_or_create_identity(&path).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

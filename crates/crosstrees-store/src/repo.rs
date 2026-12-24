@@ -97,6 +97,58 @@ impl Store {
         }))
     }
 
+    /// Every project, oldest first (the sidebar's project list).
+    pub async fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
+        let rows = sqlx::query("SELECT id, name, is_active FROM projects ORDER BY id ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Project {
+                id: r.get("id"),
+                name: r.get("name"),
+                is_active: r.get::<i64, _>("is_active") != 0,
+            })
+            .collect())
+    }
+
+    /// Make an existing project the active one (ADR 0011: exactly one).
+    /// Errors when the project does not exist — the caller should not
+    /// silently create-and-activate on a typo.
+    pub async fn activate_project(&self, id: i64) -> Result<Project, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i64> = sqlx::query("SELECT id FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|r| r.get(0));
+        if exists.is_none() {
+            return Err(StoreError::NotFound(format!("no such project: {id}")));
+        }
+        sqlx::query("UPDATE projects SET is_active = 0 WHERE is_active = 1")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE projects SET is_active = 1 WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Project {
+            id,
+            name: self.project_name(id).await?.unwrap_or_default(),
+            is_active: true,
+        })
+    }
+
+    /// A project's display name, if it exists.
+    pub async fn project_name(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT name FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get("name")))
+    }
+
     /// Create a work order in a project.
     pub async fn create_work_order(
         &self,
@@ -342,6 +394,36 @@ mod tests {
         let active = store.active_project().await.unwrap().unwrap();
         assert_eq!(active.id, p2.id);
         assert_eq!(active.name, "second");
+    }
+
+    #[tokio::test]
+    async fn list_and_activate_projects_switches_active() {
+        let store = Store::open_in_memory().await.unwrap();
+        let p1 = store.create_active_project("first").await.unwrap();
+        let p2 = store.create_active_project("second").await.unwrap();
+        // The sidebar lists every project, oldest first, with the flag.
+        let all = store.list_projects().await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, p1.id);
+        assert!(!all[0].is_active);
+        assert_eq!(all[1].id, p2.id);
+        assert!(all[1].is_active);
+        // Activating an existing project moves the single-active flag (ADR 0011).
+        let activated = store.activate_project(p1.id).await.unwrap();
+        assert_eq!(activated.name, "first");
+        let active = store.active_project().await.unwrap().unwrap();
+        assert_eq!(active.id, p1.id);
+        let all = store.list_projects().await.unwrap();
+        assert!(all[0].is_active && !all[1].is_active);
+    }
+
+    #[tokio::test]
+    async fn activate_missing_project_is_an_error_not_a_silent_create() {
+        let store = Store::open_in_memory().await.unwrap();
+        let err = store.activate_project(999).await.unwrap_err();
+        assert!(matches!(err, StoreError::NotFound(_)), "got {err:?}");
+        // And the active-project state is untouched by the failed attempt.
+        assert!(store.active_project().await.unwrap().is_none());
     }
 
     #[tokio::test]

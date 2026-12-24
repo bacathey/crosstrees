@@ -25,6 +25,9 @@ pub enum StoreError {
     /// An event payload could not be serialized.
     #[error("serialization error: {0}")]
     Serialize(String),
+    /// The requested entity does not exist.
+    #[error("{0}")]
+    NotFound(String),
 }
 
 /// A Crosstrees installation store: a migrated SQLite pool.

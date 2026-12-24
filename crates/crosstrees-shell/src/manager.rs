@@ -608,6 +608,31 @@ impl RunManager {
 
     // ---------------------------------------------------- control plane
 
+    /// Every project, oldest first — the app shell's project list.
+    pub async fn projects(&self) -> Result<Vec<crosstrees_store::repo::Project>, String> {
+        self.store.list_projects().await.map_err(fmt)
+    }
+
+    /// Create a project and make it active (ADR 0011).
+    pub async fn create_project(
+        &self,
+        name: &str,
+    ) -> Result<crosstrees_store::repo::Project, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("project name is empty".into());
+        }
+        self.store.create_active_project(name).await.map_err(fmt)
+    }
+
+    /// Switch the active project (ADR 0011: exactly one active at a time).
+    pub async fn activate_project(
+        &self,
+        id: i64,
+    ) -> Result<crosstrees_store::repo::Project, String> {
+        self.store.activate_project(id).await.map_err(fmt)
+    }
+
     /// The kanban board: all work orders of the active project.
     pub async fn board(&self) -> Result<Vec<WorkOrderDetail>, String> {
         match self.store.active_project().await.map_err(fmt)? {

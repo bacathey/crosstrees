@@ -251,6 +251,32 @@ async fn dispatch_ready(
     manager.dispatch_ready().await
 }
 
+/// Every project, oldest first (the app shell's sidebar list).
+#[tauri::command]
+async fn projects_list(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::repo::Project>, String> {
+    manager.projects().await
+}
+
+/// Create a project and make it active (ADR 0011).
+#[tauri::command]
+async fn project_create(
+    manager: State<'_, RunManager>,
+    name: String,
+) -> Result<crosstrees_store::repo::Project, String> {
+    manager.create_project(&name).await
+}
+
+/// Switch the active project (ADR 0011: exactly one active at a time).
+#[tauri::command]
+async fn project_activate(
+    manager: State<'_, RunManager>,
+    id: i64,
+) -> Result<crosstrees_store::repo::Project, String> {
+    manager.activate_project(id).await
+}
+
 /// The kanban board: work orders of the active project.
 #[tauri::command]
 async fn board(
@@ -575,6 +601,9 @@ pub fn run() {
             get_dispatch_policy,
             set_dispatch_policy,
             dispatch_ready,
+            projects_list,
+            project_create,
+            project_activate,
             board,
             blockers,
             resolve_blocker,
@@ -632,11 +661,34 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 manager::trigger_loop(trigger_store, manager::TRIGGER_TICK_SECS).await;
             });
+            // This machine's worker identity: the app *is* this machine's
+            // worker (the local model is a given), so it owns the default
+            // identity file — the same one `crosstrees-node` uses. A node
+            // run on this box therefore presents the controller's own
+            // identity, and the fleet refuses to pair a machine with itself
+            // (one worker per machine). A broken identity file degrades to
+            // "guard disabled", never to a failed startup.
+            let mut fleet_config = fleet_host::FleetHostConfig::default();
+            match std::env::var("HOME") {
+                Ok(home) => {
+                    let identity_path = std::path::Path::new(&home)
+                        .join(".crosstrees")
+                        .join("node-identity.hex");
+                    match crosstrees_fleet::load_or_create_identity(&identity_path) {
+                        Ok(identity) => fleet_config.self_node_id = Some(identity.node_id()),
+                        Err(error) => eprintln!(
+                            "crosstrees: worker identity unavailable ({error}); \
+                             self-pairing guard disabled"
+                        ),
+                    }
+                }
+                Err(_) => eprintln!("crosstrees: no HOME; self-pairing guard disabled"),
+            }
             // A bind failure is logged, not fatal: the app still runs
             // local-only; the fleet commands report the absence.
             match tauri::async_runtime::block_on(fleet_host::FleetHost::start(
                 fleet_store,
-                fleet_host::FleetHostConfig::default(),
+                fleet_config,
             )) {
                 Ok(host) => {
                     app.manage(host);

@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crosstrees_fleet::NodeIdentity;
+use crosstrees_fleet::load_or_create_identity;
 use crosstrees_node::{PeerNode, PeerNodeConfig};
 use crosstrees_protocol::messages::NodeCapabilities;
 
@@ -196,45 +196,4 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         no_mdns,
         pair_token,
     })
-}
-
-/// Load the signing key from `path`, generating and persisting it on first run.
-fn load_or_create_identity(path: &Path) -> Result<NodeIdentity, String> {
-    if path.exists() {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read identity file {}: {e}", path.display()))?;
-        let hex = text.trim();
-        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!(
-                "identity file {} must hold exactly 64 hex characters",
-                path.display()
-            ));
-        }
-        let mut secret = [0u8; 32];
-        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
-            let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
-            let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
-            secret[i] = hi * 16 + lo;
-        }
-        Ok(NodeIdentity::from_signing_bytes(&secret))
-    } else {
-        let identity = NodeIdentity::generate();
-        let hex = identity
-            .to_signing_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(path, format!("{hex}\n"))
-            .map_err(|e| format!("cannot write identity file {}: {e}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(identity)
-    }
 }
