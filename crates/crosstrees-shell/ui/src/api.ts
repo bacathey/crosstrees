@@ -87,6 +87,11 @@ export function fetchEvents(runId: number, afterSeq: number): Promise<RunEvent[]
 export function fetchDiff(runId: number): Promise<string> {
   return invoke<string>("run_diff", { runId });
 }
+
+/** The diff of a work order's latest implementing run (the Changes view). */
+export function latestRunDiff(workOrderId: number): Promise<string> {
+  return invoke<string>("latest_run_diff", { workOrderId });
+}
 // ---------------------------------------------------------- projects
 
 /** A project row (the sidebar's project list). */

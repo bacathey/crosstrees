@@ -129,6 +129,7 @@ export function defaultRoute(
     plan_body: async () => "the plan body",
     dispatch_ready: async () => [],
     run_work_order: async () => 42,
+    latest_run_diff: async () => "diff --git a/x b/x\n+changed",
     override_resource_gate: async () => null,
     answer_clarification: async () => null,
     review_gate_decision: async () => null,

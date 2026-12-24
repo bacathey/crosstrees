@@ -3,6 +3,7 @@
 // coordinator as the steering surface and everything else as observability.
 import DashboardView from "./views/DashboardView";
 import WorkView from "./views/WorkView";
+import ChangesView from "./views/ChangesView";
 import PlanView from "./views/PlanView";
 import StatsView from "./views/StatsView";
 import CoordinatorView from "./views/CoordinatorView";
@@ -11,6 +12,7 @@ import FleetView from "./views/FleetView";
 export type ProjectViewName =
   | "dashboard"
   | "work"
+  | "changes"
   | "plan"
   | "stats"
   | "coordinator"
@@ -19,6 +21,7 @@ export type ProjectViewName =
 const NAV: { id: ProjectViewName; label: string }[] = [
   { id: "dashboard", label: "Dashboard" },
   { id: "work", label: "Work" },
+  { id: "changes", label: "Changes" },
   { id: "plan", label: "Plan" },
   { id: "stats", label: "Statistics" },
   { id: "coordinator", label: "Coordinator" },
@@ -52,6 +55,7 @@ export default function ProjectView({
       <div className="project-body" data-project={projectName}>
         {view === "dashboard" && <DashboardView onNavigate={(v) => onNavigate(v as ProjectViewName)} />}
         {view === "work" && <WorkView />}
+        {view === "changes" && <ChangesView />}
         {view === "plan" && <PlanView />}
         {view === "stats" && <StatsView />}
         {view === "coordinator" && <CoordinatorView />}

@@ -226,6 +226,30 @@ async fn run_diff(
     manager.diff(run_id).await
 }
 
+/// The diff of a work order's latest implementing run — the "what's in
+/// flight" view. Peer runs are fetched from the fleet node that holds them;
+/// runs whose workspace is gone (they predate this app session) get an
+/// honest note instead of a bare io error.
+#[tauri::command]
+async fn latest_run_diff(
+    manager: State<'_, RunManager>,
+    app: tauri::AppHandle,
+    work_order_id: i64,
+) -> Result<String, String> {
+    let run_id = manager
+        .latest_implement_run_id(work_order_id)
+        .await?
+        .ok_or_else(|| format!("no implementing run recorded for work order {work_order_id}"))?;
+    if let Some(host) = app.try_state::<Arc<fleet_host::FleetHost>>() {
+        if host.knows_run(run_id).await {
+            return host.fetch_diff(run_id).await;
+        }
+    }
+    manager.diff(run_id).await.map_err(|e| {
+        format!("{e} — the run's live workspace is gone (it may predate this app session)")
+    })
+}
+
 /// The operator's dispatch policy.
 #[tauri::command]
 async fn get_dispatch_policy(
@@ -598,6 +622,7 @@ pub fn run() {
             cancel_run,
             run_events,
             run_diff,
+            latest_run_diff,
             get_dispatch_policy,
             set_dispatch_policy,
             dispatch_ready,

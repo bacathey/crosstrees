@@ -1386,6 +1386,17 @@ impl RunManager {
         Ok(all.into_iter().filter(|e| e.seq > after_seq).collect())
     }
 
+    /// The id of the work order's latest implementing run, if any — the
+    /// entry point for "what changed" questions about in-flight work.
+    pub async fn latest_implement_run_id(&self, work_order_id: i64) -> Result<Option<i64>, String> {
+        let run = self
+            .store
+            .latest_run_for_work_order(work_order_id, "implement")
+            .await
+            .map_err(fmt)?;
+        Ok(run.map(|r| r.id))
+    }
+
     /// The run's cumulative diff (committed + dirty + untracked).
     pub async fn diff(&self, run_id: i64) -> Result<String, String> {
         let runs = self.runs.lock().await;
@@ -2467,6 +2478,39 @@ mod tests {
             manager.dispatch_policy().await.unwrap(),
             crosstrees_core::DispatchPolicyKind::CostCap
         );
+    }
+
+    #[tokio::test]
+    async fn latest_implement_run_id_resolves_the_newest_implementer() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order(project.id, "build it")
+            .await
+            .unwrap();
+        // No run yet.
+        assert_eq!(manager.latest_implement_run_id(wo.id).await.unwrap(), None);
+
+        let _review_run = store
+            .create_run_with_meta(wo.id, "openai", "gpt-test", "test_review")
+            .await
+            .unwrap();
+        // Review runs are not implement runs.
+        assert_eq!(manager.latest_implement_run_id(wo.id).await.unwrap(), None);
+
+        let first = store
+            .create_run_with_meta(wo.id, "openai", "gpt-test", "implement")
+            .await
+            .unwrap();
+        let second = store
+            .create_run_with_meta(wo.id, "openai", "gpt-test", "implement")
+            .await
+            .unwrap();
+        assert_eq!(
+            manager.latest_implement_run_id(wo.id).await.unwrap(),
+            Some(second.id)
+        );
+        assert_ne!(first.id, second.id);
     }
 
     #[tokio::test]
