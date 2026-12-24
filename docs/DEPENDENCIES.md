@@ -36,6 +36,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | `mdns-sd` 0.23.1 | LAN peer discovery | 3 | Settled 2026-12-23: nodes advertise, controller browses (`crosstrees-fleet::discovery`). Security note: discovery is a pairing **hint** only — trust still rides the Ed25519 challenge-response (ADR 0016); unpaired discovered nodes cannot open sessions. Degrades to manual pairing when multicast is unavailable |
 | Git tooling | Worktree/branch management for runs | 1 | `git2` (libgit2) vs shelling out to `git`; decide at Phase 1 — shelling out is more honest for worktree semantics |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
+| `tauri-plugin-notification` 2 + `@tauri-apps/plugin-notification` 2 | Desktop delivery channel for the notification log (ROADMAP backlog: desktop notifications first) | 2 | Landed 2026-12-24: OS notifications for newly-raised events; baseline on startup (no flood), operator toggle, degrades silently when no notification server — the in-app bell remains the source of truth |
 | React 18.3 + TypeScript 5.9 (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed |
 | Vite 5.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed |
 | Vitest 2.1 + React Testing Library 16 + jsdom 24 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. **jsdom pinned to 24**: ≥25 requires a newer Node than the 18.x host |

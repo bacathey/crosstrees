@@ -265,6 +265,18 @@ h1 {
   font-size: 0.75rem;
 }
 
+.notif-desktop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-top: 1px solid #30363d;
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  font-size: 0.75rem;
+  color: #8b949e;
+  cursor: pointer;
+}
+
 .new-project-form {
   display: flex;
   gap: 0.3rem;

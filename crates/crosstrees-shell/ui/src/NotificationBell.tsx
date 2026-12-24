@@ -3,20 +3,16 @@
 // badge, and opens a list of the events. Items linked to a work order can
 // jump to the board. Resolving the underlying condition acknowledges the
 // notification, so the feed shrinks on its own.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchPendingNotifications, type NotificationRow } from "./api";
+import {
+  DesktopChannel,
+  desktopNotificationsEnabled,
+  kindLabel,
+  setDesktopNotificationsEnabled,
+} from "./desktopChannel";
 
 const POLL_MS = 5000;
-
-const KIND_LABEL: Record<string, string> = {
-  clarification: "Clarification needed",
-  resource_wait: "Waiting on resource",
-  review_gate: "Review gate",
-  dependency_wait: "Waiting on dependency",
-  budget_halt: "Budget halted",
-  failed_check: "Check failed",
-  plan_approval: "Plan awaiting approval",
-};
 
 export default function NotificationBell({
   onOpenWorkOrder,
@@ -25,10 +21,18 @@ export default function NotificationBell({
 }) {
   const [items, setItems] = useState<NotificationRow[]>([]);
   const [open, setOpen] = useState(false);
+  const [desktop, setDesktop] = useState(() => desktopNotificationsEnabled());
+  // The desktop delivery channel rides the same poll: new events fire OS
+  // notifications (baseline on first tick), independent of whether the
+  // panel is open.
+  const channelRef = useRef<DesktopChannel | null>(null);
+  if (channelRef.current === null) channelRef.current = new DesktopChannel();
 
   const poll = useCallback(async () => {
     try {
-      setItems(await fetchPendingNotifications());
+      const rows = await fetchPendingNotifications();
+      setItems(rows);
+      await (channelRef.current as DesktopChannel).check(rows);
     } catch {
       /* transient errors keep the last known feed; the next tick retries */
     }
@@ -72,7 +76,7 @@ export default function NotificationBell({
             <ul className="notif-list">
               {items.map((n) => (
                 <li key={n.id} className="notif-item" data-testid={`notif-${n.id}`}>
-                  <span className="notif-kind">{KIND_LABEL[n.kind] ?? n.kind}</span>
+                  <span className="notif-kind">{kindLabel(n.kind)}</span>
                   <span className="notif-detail">{n.detail}</span>
                   {n.work_order_id !== null && (
                     <button
@@ -89,6 +93,18 @@ export default function NotificationBell({
               ))}
             </ul>
           )}
+          <label className="notif-desktop-toggle">
+            <input
+              type="checkbox"
+              data-testid="notif-desktop-toggle"
+              checked={desktop}
+              onChange={(e) => {
+                setDesktopNotificationsEnabled(e.target.checked);
+                setDesktop(e.target.checked);
+              }}
+            />
+            desktop notifications
+          </label>
         </div>
       )}
     </span>

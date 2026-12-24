@@ -650,6 +650,7 @@ async fn dispatch_fleet(
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             start_run,
             run_work_order,
