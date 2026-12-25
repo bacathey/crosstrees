@@ -11,6 +11,7 @@ pub mod error;
 pub mod openai;
 pub mod provider;
 pub mod supervise;
+pub mod tls;
 pub mod types;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
@@ -21,6 +22,7 @@ pub use provider::ModelProvider;
 pub use supervise::{
     HealthCheck, ManagedHandle, ProcessSpec, ProcessState, SupervisionEvent, Supervisor,
 };
+pub use tls::ensure_ring_provider;
 pub use types::{
     CompletionRequest, Health, Message, ModelInfo, ProviderId, ProviderKind, StreamEvent, ToolCall,
     ToolSpec, Usage,

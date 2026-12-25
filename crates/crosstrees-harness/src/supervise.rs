@@ -315,6 +315,7 @@ async fn probe_health(spec: &ProcessSpec) -> Result<(), String> {
     match &spec.health {
         HealthCheck::None => Ok(()),
         HealthCheck::HttpUrl(url) => {
+            crate::tls::ensure_ring_provider();
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(2))
                 .build()

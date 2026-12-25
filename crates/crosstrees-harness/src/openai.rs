@@ -33,6 +33,7 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     /// Build a provider from config.
     pub fn new(config: OpenAiConfig) -> Self {
+        crate::tls::ensure_ring_provider();
         Self {
             config,
             client: reqwest::Client::new(),

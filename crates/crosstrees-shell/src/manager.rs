@@ -2316,6 +2316,7 @@ impl RunManager {
         let base = orch.base_url.trim_end_matches("/v1");
         let url = format!("{base}/api/generate");
 
+        crosstrees_harness::tls::ensure_ring_provider();
         let client = reqwest::Client::new();
         let response = client
             .post(&url)
