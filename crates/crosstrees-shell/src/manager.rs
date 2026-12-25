@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crosstrees_agents_cli::{run_cli_agent, CliAgentSpec};
 use crosstrees_agents_native::{
-    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator, OrchestratorConfig,
-    RunControl, RunOutcome, RunSpec, RunWorkspace,
+    default_tools, landing, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator,
+    OrchestratorConfig, RunControl, RunOutcome, RunSpec, RunWorkspace,
 };
 use crosstrees_core::{
     decide, states, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerProfile,
@@ -22,8 +22,25 @@ use crosstrees_store::control_plane::{
     BlockerRow, Defect, Evidence, NotificationRow, OrderTiming, Plan, WorkOrderDetail,
     WorkerProfileRow,
 };
+use crosstrees_store::pull_requests::PullRequestRow;
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
+
+/// Settings key: the operator's repo path, recorded on every run start so
+/// local PR merges (ADR 0023) know which repo to merge in.
+pub const REPO_PATH_KEY: &str = "repo_path";
+
+/// The work order's feature branch (ADR 0023): one per work order, ensured
+/// when its first implement run starts, reused by rework runs.
+pub fn feature_branch_name(work_order_id: i64) -> String {
+    format!("crosstrees/feature-{work_order_id}")
+}
+
+/// A run's working branch: spun from the work order's feature branch, PR'd
+/// back into it when the run finishes (ADR 0023).
+pub fn run_branch_name(run_id: i64) -> String {
+    format!("crosstrees/run-{run_id}")
+}
 
 /// Everything needed to start one run.
 #[derive(Debug, Clone)]
@@ -355,8 +372,46 @@ impl RunManager {
             .await
             .map_err(fmt)?;
 
+        // Record the operator's repo path so local PR merges (ADR 0023)
+        // know which repo to merge in later.
+        let _ = self
+            .store
+            .set_setting(REPO_PATH_KEY, &params.repo_path.to_string_lossy())
+            .await;
         // Dedicated worktree on a feature branch (ADR 0006); review runs
         // branch from the implementer's branch so the reviewer sees the diff.
+        // Two-level landing (ADR 0023): implement runs spin their working
+        // branch from the work order's *feature branch* (created from HEAD
+        // on first use, reused by rework), not from HEAD directly.
+        let feature_branch;
+        let base_ref = match base_ref {
+            Some(r) => Some(r),
+            None if role == "implement" => {
+                let created = landing::ensure_branch(
+                    &params.repo_path,
+                    &feature_branch_name(work_order_id),
+                    "HEAD",
+                )
+                .await
+                .map_err(|e| format!("feature branch: {e}"))?;
+                if created {
+                    let _ = self
+                        .store
+                        .append_audit(
+                            "system",
+                            "feature_branch_created",
+                            &serde_json::json!({
+                                "work_order_id": work_order_id,
+                                "branch": feature_branch_name(work_order_id),
+                            }),
+                        )
+                        .await;
+                }
+                feature_branch = feature_branch_name(work_order_id);
+                Some(feature_branch.as_str())
+            }
+            None => None,
+        };
         let workspace = match base_ref {
             Some(r) => {
                 RunWorkspace::create_from(
@@ -457,6 +512,9 @@ impl RunManager {
                             if let RunOutcome::FinalAnswer { content } = outcome {
                                 let _ = stamp_spike_findings(&store, run.id, content).await;
                             }
+                            // ADR 0023: the working branch PRs back into the
+                            // work order's feature branch (open PRs are deduped).
+                            let _ = open_landing_pull_request(&store, run.id).await;
                         }
                     }
                     // Re-evaluation at completion (ADR 0005): with the
@@ -1261,6 +1319,144 @@ impl RunManager {
             )
             .await
             .map_err(fmt)?;
+        // ADR 0023: `done` means the feature is complete and passes testing
+        // in isolation (the closeout gates above) — open the feature→main
+        // pull request for the operator to merge locally.
+        if let Some(repo) = self.store.get_setting(REPO_PATH_KEY).await.map_err(fmt)? {
+            match landing::current_branch(Path::new(&repo)).await {
+                Ok(main_branch) => {
+                    let pr = self
+                        .store
+                        .create_pull_request(
+                            wo.project_id,
+                            Some(id),
+                            None,
+                            &feature_branch_name(id),
+                            &main_branch,
+                            &format!("feature: {}", wo.title),
+                        )
+                        .await
+                        .map_err(fmt)?;
+                    let _ = self
+                        .store
+                        .append_audit(
+                            "system",
+                            "pr_opened",
+                            &serde_json::json!({
+                                "pull_request_id": pr.id,
+                                "work_order_id": id,
+                                "source": pr.source_branch,
+                                "target": pr.target_branch,
+                            }),
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    // The repo is unreachable — the order still closed; the
+                    // feature→main PR can be opened from the branches by hand.
+                    let _ = self
+                        .store
+                        .append_audit(
+                            "system",
+                            "pr_open_failed",
+                            &serde_json::json!({"work_order_id": id, "error": e.to_string()}),
+                        )
+                        .await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// All pull requests of the active project, newest first (ADR 0023).
+    pub async fn pull_requests(&self) -> Result<Vec<PullRequestRow>, String> {
+        let Some(project) = self.store.active_project().await.map_err(fmt)? else {
+            return Ok(Vec::new());
+        };
+        self.store.pull_requests(project.id).await.map_err(fmt)
+    }
+
+    /// Merge an open pull request locally (ADR 0023): a non-invasive git
+    /// merge of the source branch into the target in the operator's repo —
+    /// the checkout is never touched. Conflicts abort with the PR left open
+    /// (audited `pr_merge_conflict`); a clean merge stamps the row and is
+    /// audited `pr_merged`.
+    pub async fn merge_pull_request(&self, id: i64) -> Result<String, String> {
+        let pr = self
+            .store
+            .pull_request(id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no pull request {id}"))?;
+        if pr.status != "open" {
+            return Err(format!("pull request {id} is {}", pr.status));
+        }
+        let repo = self
+            .store
+            .get_setting(REPO_PATH_KEY)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no repo path recorded — start a run first".to_string())?;
+        let message = format!("Merge PR #{id}: {}", pr.title);
+        match landing::merge_branches(
+            Path::new(&repo),
+            &pr.source_branch,
+            &pr.target_branch,
+            &message,
+        )
+        .await
+        {
+            Ok(commit) => {
+                self.store
+                    .mark_pull_request_merged(id, &commit)
+                    .await
+                    .map_err(fmt)?;
+                self.store
+                    .append_audit(
+                        "operator",
+                        "pr_merged",
+                        &serde_json::json!({
+                            "pull_request_id": id,
+                            "source": pr.source_branch,
+                            "target": pr.target_branch,
+                            "commit": commit,
+                        }),
+                    )
+                    .await
+                    .map_err(fmt)?;
+                Ok(commit)
+            }
+            Err(e) => {
+                let _ = self
+                    .store
+                    .append_audit(
+                        "operator",
+                        "pr_merge_conflict",
+                        &serde_json::json!({
+                            "pull_request_id": id,
+                            "source": pr.source_branch,
+                            "target": pr.target_branch,
+                            "error": e.to_string(),
+                        }),
+                    )
+                    .await;
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Close a pull request without merging (the operator declines the
+    /// landing; the branches stay for manual reconciliation). Audited.
+    pub async fn close_pull_request(&self, id: i64) -> Result<(), String> {
+        self.store.close_pull_request(id).await.map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "pr_closed",
+                &serde_json::json!({"pull_request_id": id}),
+            )
+            .await
+            .map_err(fmt)?;
         Ok(())
     }
 
@@ -1772,6 +1968,47 @@ fn work_order_goal(wo: &WorkOrderDetail) -> String {
         }
     }
     goal
+}
+
+/// Open the run's landing pull request (ADR 0023): the working branch
+/// `crosstrees/run-<id>` PRs back into the work order's feature branch.
+/// Best-effort (dedup: the store keeps one open PR per branch pair).
+pub(crate) async fn open_landing_pull_request(store: &Store, run_id: i64) -> Result<(), String> {
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let wo = store
+        .work_order_detail(run.work_order_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no work order {}", run.work_order_id))?;
+    let pr = store
+        .create_pull_request(
+            wo.project_id,
+            Some(wo.id),
+            Some(run_id),
+            &run_branch_name(run_id),
+            &feature_branch_name(wo.id),
+            &format!("run #{run_id}: {}", wo.title),
+        )
+        .await
+        .map_err(fmt)?;
+    let _ = store
+        .append_audit(
+            "system",
+            "pr_opened",
+            &serde_json::json!({
+                "pull_request_id": pr.id,
+                "work_order_id": wo.id,
+                "run_id": run_id,
+                "source": pr.source_branch,
+                "target": pr.target_branch,
+            }),
+        )
+        .await;
+    Ok(())
 }
 
 /// Advance the kanban lifecycle when a run finishes: the work order that
@@ -3241,6 +3478,194 @@ mod tests {
 
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "review_gate_approved"));
+    }
+
+    /// Run a git command in `repo`, panicking on failure (test helper).
+    async fn git_in(repo: &Path, args: &[&str]) -> String {
+        let out = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    /// Wait until `probe` returns Some, polling briefly (the PR open rides
+    /// the run drainer, just after the terminal status stamp).
+    async fn eventually<T, F, Fut>(mut probe: F) -> Option<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Option<T>>,
+    {
+        for _ in 0..100 {
+            if let Some(v) = probe().await {
+                return Some(v);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn implement_run_opens_landing_pr_and_local_merge_lands_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "ship the landing flow".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: repo.clone(),
+                token_budget: None,
+                cli_agent: None,
+            })
+            .await
+            .expect("start_run");
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "run should finish"
+        );
+
+        // ADR 0023: the work order grew a feature branch, and the finished
+        // run opened its working→feature pull request.
+        let run = store.run(run_id).await.unwrap().unwrap();
+        let wo_id = run.work_order_id;
+        let branches = git_in(&repo, &["branch", "--list"]).await;
+        assert!(
+            branches.contains(&feature_branch_name(wo_id)),
+            "feature branch missing: {branches}"
+        );
+        let pr = eventually(|| async {
+            manager
+                .pull_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|p| p.work_order_id == Some(wo_id) && p.status == "open")
+        })
+        .await
+        .expect("landing PR should open");
+        assert_eq!(pr.source_branch, run_branch_name(run_id));
+        assert_eq!(pr.target_branch, feature_branch_name(wo_id));
+
+        // Merging locally stamps the row (the stub run made no commits, so
+        // this is the already-landed no-op path — still a valid merge).
+        manager.merge_pull_request(pr.id).await.unwrap();
+        let merged = manager
+            .pull_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pr.id)
+            .unwrap();
+        assert_eq!(merged.status, "merged");
+        assert!(merged.merge_commit.is_some());
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "pr_merged"));
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_conflict_leaves_pr_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+
+        // A common ancestor, then both sides edit the same line.
+        tokio::fs::write(repo.join("shared.txt"), "base\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "base"]).await;
+        git_in(&repo, &["branch", "feat"]).await;
+        tokio::fs::write(repo.join("shared.txt"), "theirs\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["commit", "-am", "theirs"]).await;
+        git_in(&repo, &["checkout", "feat"]).await;
+        tokio::fs::write(repo.join("shared.txt"), "ours\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["commit", "-am", "ours"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+
+        let pr = store
+            .create_pull_request(project.id, None, None, "feat", "main", "clash")
+            .await
+            .unwrap();
+        let before = git_in(&repo, &["rev-parse", "main"]).await;
+        let err = manager.merge_pull_request(pr.id).await.unwrap_err();
+        assert!(err.contains("conflict"), "{err}");
+        let after = git_in(&repo, &["rev-parse", "main"]).await;
+        assert_eq!(before, after, "target must not move on conflict");
+        let row = store.pull_request(pr.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "open", "conflict leaves the PR open");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "pr_merge_conflict"));
+    }
+
+    #[tokio::test]
+    async fn close_work_order_opens_feature_to_main_pr() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        store
+            .attach_evidence(wo.id, "test_output", "cargo test", "all green")
+            .await
+            .unwrap();
+        manager.close_work_order(wo.id).await.unwrap();
+
+        // Closing means "tested in isolation": the feature→main PR exists.
+        let prs = store.pull_requests(project.id).await.unwrap();
+        assert_eq!(prs.len(), 1);
+        assert_eq!(prs[0].source_branch, feature_branch_name(wo.id));
+        assert_eq!(prs[0].target_branch, "main");
+        assert_eq!(prs[0].status, "open");
     }
 
     #[tokio::test]
