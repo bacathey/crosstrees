@@ -305,6 +305,50 @@ async fn dispatch_ready(
     manager.dispatch_ready().await
 }
 
+/// Join a remote project by spawning the headless node binary.
+#[tauri::command]
+async fn join_project(
+    manager: State<'_, RunManager>,
+    controller_url: String,
+    node_name: String,
+    pair_token: Option<String>,
+    controller_node_id: Option<String>,
+) -> Result<manager::PeerStatus, String> {
+    manager
+        .join_project(controller_url, node_name, pair_token, controller_node_id)
+        .await
+}
+
+/// Leave the current project by killing the spawned node.
+#[tauri::command]
+async fn leave_project(manager: State<'_, RunManager>) -> Result<(), String> {
+    manager.leave_project().await
+}
+
+/// The current peer join status.
+#[tauri::command]
+async fn peer_status(manager: State<'_, RunManager>) -> Result<manager::PeerStatus, String> {
+    manager.peer_status().await
+}
+
+/// Pause all running work orders in the active project.
+#[tauri::command]
+async fn pause_project_work(manager: State<'_, RunManager>) -> Result<usize, String> {
+    manager.pause_project_work().await
+}
+
+/// Resume all paused work orders in the active project.
+#[tauri::command]
+async fn resume_project_work(manager: State<'_, RunManager>) -> Result<usize, String> {
+    manager.resume_project_work().await
+}
+
+/// Unload models from the orchestrator endpoint (Ollama-style best-effort).
+#[tauri::command]
+async fn unload_models(manager: State<'_, RunManager>) -> Result<(), String> {
+    manager.unload_models().await
+}
+
 /// Every project, oldest first (the app shell's sidebar list).
 #[tauri::command]
 async fn projects_list(
@@ -759,6 +803,12 @@ pub fn run() {
             get_dispatch_policy,
             set_dispatch_policy,
             dispatch_ready,
+            join_project,
+            leave_project,
+            peer_status,
+            pause_project_work,
+            resume_project_work,
+            unload_models,
             projects_list,
             project_create,
             project_activate,

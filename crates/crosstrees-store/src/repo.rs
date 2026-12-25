@@ -300,6 +300,25 @@ impl Store {
         Ok(())
     }
 
+    /// Run ids for a project, filtered by status (for project-level pause/resume).
+    pub async fn project_run_ids(
+        &self,
+        project_id: i64,
+        statuses: &[&str],
+    ) -> Result<Vec<i64>, StoreError> {
+        let placeholders = statuses.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let query = format!(
+            "SELECT r.id FROM runs r JOIN work_orders w ON r.work_order_id = w.id \
+             WHERE w.project_id = ? AND r.status IN ({placeholders})"
+        );
+        let mut q = sqlx::query_scalar::<_, i64>(&query).bind(project_id);
+        for status in statuses {
+            q = q.bind(status);
+        }
+        let ids = q.fetch_all(&self.pool).await?;
+        Ok(ids)
+    }
+
     /// Append one event to a run's log; sequence numbers are assigned
     /// automatically (max + 1).
     pub async fn append_run_event(
@@ -459,6 +478,42 @@ mod tests {
             assert!(run.id >= 1, "run id must be real, got {}", run.id);
             assert!(store.work_order(wo.id).await.unwrap().is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn project_run_ids_filters_by_status() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo1 = store.create_work_order(project.id, "order 1").await.unwrap();
+        let wo2 = store.create_work_order(project.id, "order 2").await.unwrap();
+
+        // Create runs in different states.
+        let run1 = store.create_run(wo1.id).await.unwrap();
+        let run2 = store.create_run(wo2.id).await.unwrap();
+
+        store.set_run_status(run1.id, "running").await.unwrap();
+        store.set_run_status(run2.id, "paused").await.unwrap();
+
+        // Query for running runs.
+        let running = store.project_run_ids(project.id, &["running"]).await.unwrap();
+        assert_eq!(running, vec![run1.id]);
+
+        // Query for paused runs.
+        let paused = store.project_run_ids(project.id, &["paused"]).await.unwrap();
+        assert_eq!(paused, vec![run2.id]);
+
+        // Query for multiple statuses.
+        let both = store
+            .project_run_ids(project.id, &["running", "paused"])
+            .await
+            .unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(&run1.id));
+        assert!(both.contains(&run2.id));
+
+        // Query for a status with no matches.
+        let finished = store.project_run_ids(project.id, &["finished"]).await.unwrap();
+        assert_eq!(finished, Vec::<i64>::new());
     }
 
     #[tokio::test]

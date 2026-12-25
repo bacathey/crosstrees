@@ -796,6 +796,7 @@ dependencies = [
  "crosstrees-protocol",
  "crosstrees-store",
  "futures",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sqlx",

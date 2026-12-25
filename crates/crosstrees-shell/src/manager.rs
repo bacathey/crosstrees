@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+
+use tokio::process::{Child, Command as TokioCommand};
 
 use crosstrees_agents_cli::{run_cli_agent, CliAgentSpec};
 use crosstrees_agents_native::{
@@ -139,12 +142,21 @@ struct LiveRun {
     workspace: RunWorkspace,
 }
 
+/// A joined peer project: the spawned child process and connection details.
+#[derive(Debug)]
+struct PeerJoin {
+    child: Child,
+    controller_url: String,
+    node_name: String,
+}
+
 /// Owns live runs and the store they persist to.
 pub struct RunManager {
     store: Store,
     config: ManagerConfig,
     runs: Mutex<HashMap<i64, LiveRun>>,
     provider_budgets: Mutex<HashMap<String, Arc<ProviderBudget>>>,
+    peer: Mutex<Option<PeerJoin>>,
 }
 
 impl RunManager {
@@ -155,6 +167,7 @@ impl RunManager {
             config,
             runs: Mutex::new(HashMap::new()),
             provider_budgets: Mutex::new(HashMap::new()),
+            peer: Mutex::new(None),
         }
     }
 
@@ -2054,6 +2067,280 @@ impl RunManager {
             .map(|live| live.control.clone())
             .ok_or_else(|| format!("no live run {run_id}"))
     }
+
+    /// Join a remote project by spawning the headless node binary.
+    pub async fn join_project(
+        &self,
+        controller_url: String,
+        node_name: String,
+        pair_token: Option<String>,
+        controller_node_id: Option<String>,
+    ) -> Result<PeerStatus, String> {
+        // Validate the controller URL scheme.
+        if !controller_url.starts_with("ws://") && !controller_url.starts_with("wss://") {
+            return Err("controller URL must start with ws:// or wss://".to_string());
+        }
+
+        // Require orchestrator settings (the node serves the same local model).
+        let orch = self
+            .orchestrator_settings()
+            .await?
+            .ok_or_else(|| "orchestrator settings not configured (model required)".to_string())?;
+
+        // Locate the crosstrees-node binary as a sibling of the current executable.
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        let node_bin = exe
+            .parent()
+            .ok_or_else(|| "current executable has no parent directory".to_string())?
+            .join("crosstrees-node");
+        if !node_bin.exists() {
+            return Err(format!(
+                "crosstrees-node binary not found at {}",
+                node_bin.display()
+            ));
+        }
+
+        // Build the workspace directory under worktrees_dir.
+        let workspaces = self.config.worktrees_dir.join("peer");
+        std::fs::create_dir_all(&workspaces).map_err(|e| format!("create workspaces dir: {e}"))?;
+
+        // Build the command.
+        let mut cmd = TokioCommand::new(&node_bin);
+        cmd.arg("--controller").arg(&controller_url);
+        cmd.arg("--name").arg(&node_name);
+        cmd.arg("--base-url").arg(&orch.base_url);
+        if let Some(ref key) = orch.api_key {
+            cmd.arg("--api-key").arg(key);
+        }
+        cmd.arg("--model").arg(&orch.model);
+        cmd.arg("--workspaces").arg(&workspaces);
+        if let Some(ref token) = pair_token {
+            cmd.arg("--pair-token").arg(token);
+        }
+        if let Some(ref node_id) = controller_node_id {
+            cmd.arg("--controller-node-id").arg(node_id);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn crosstrees-node: {e}"))?;
+
+        // Store the peer join state.
+        let join = PeerJoin {
+            child,
+            controller_url: controller_url.clone(),
+            node_name: node_name.clone(),
+        };
+        *self.peer.lock().await = Some(join);
+
+        // Audit the join.
+        self.store
+            .append_audit(
+                "system",
+                "peer_joined",
+                &serde_json::json!({
+                    "controller_url": controller_url,
+                    "node_name": node_name,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+
+        Ok(PeerStatus {
+            joined: true,
+            connected: true,
+            controller_url,
+            node_name,
+        })
+    }
+
+    /// Leave the current project by killing the spawned node.
+    pub async fn leave_project(&self) -> Result<(), String> {
+        let mut peer = self.peer.lock().await;
+        let mut join = peer
+            .take()
+            .ok_or_else(|| "not joined to any project".to_string())?;
+
+        // Kill the child process (SIGKILL; the controller's heartbeat-loss reclaim
+        // is the designed kill-mid-run recovery).
+        let _ = join.child.kill().await;
+
+        // Audit the leave.
+        self.store
+            .append_audit(
+                "system",
+                "peer_left",
+                &serde_json::json!({
+                    "controller_url": join.controller_url,
+                    "node_name": join.node_name,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+
+        Ok(())
+    }
+
+    /// The current peer join status.
+    pub async fn peer_status(&self) -> Result<PeerStatus, String> {
+        let mut peer = self.peer.lock().await;
+        match peer.as_mut() {
+            None => Ok(PeerStatus {
+                joined: false,
+                connected: false,
+                controller_url: String::new(),
+                node_name: String::new(),
+            }),
+            Some(join) => {
+                // Check if the child has exited.
+                match join.child.try_wait() {
+                    Ok(Some(_status)) => {
+                        // Child exited; clear the state.
+                        let controller_url = join.controller_url.clone();
+                        let node_name = join.node_name.clone();
+                        *peer = None;
+                        Ok(PeerStatus {
+                            joined: false,
+                            connected: false,
+                            controller_url,
+                            node_name,
+                        })
+                    }
+                    Ok(None) => {
+                        // Child still running.
+                        Ok(PeerStatus {
+                            joined: true,
+                            connected: true,
+                            controller_url: join.controller_url.clone(),
+                            node_name: join.node_name.clone(),
+                        })
+                    }
+                    Err(_e) => {
+                        // try_wait failed; treat as disconnected.
+                        Ok(PeerStatus {
+                            joined: false,
+                            connected: false,
+                            controller_url: join.controller_url.clone(),
+                            node_name: join.node_name.clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pause all running work orders in the active project.
+    pub async fn pause_project_work(&self) -> Result<usize, String> {
+        let project = match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => p,
+            None => return Ok(0),
+        };
+
+        let run_ids = self
+            .store
+            .project_run_ids(project.id, &["running"])
+            .await
+            .map_err(fmt)?;
+
+        let mut paused = 0;
+        for run_id in run_ids {
+            // Skip runs without a live control handle (stale after restart).
+            if self.control(run_id).await.is_err() {
+                continue;
+            }
+            if self.pause(run_id).await.is_ok() {
+                paused += 1;
+            }
+        }
+        Ok(paused)
+    }
+
+    /// Resume all paused work orders in the active project.
+    pub async fn resume_project_work(&self) -> Result<usize, String> {
+        let project = match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => p,
+            None => return Ok(0),
+        };
+
+        let run_ids = self
+            .store
+            .project_run_ids(project.id, &["paused"])
+            .await
+            .map_err(fmt)?;
+
+        let mut resumed = 0;
+        for run_id in run_ids {
+            // Skip runs without a live control handle (stale after restart).
+            if self.control(run_id).await.is_err() {
+                continue;
+            }
+            if self.resume(run_id).await.is_ok() {
+                resumed += 1;
+            }
+        }
+        Ok(resumed)
+    }
+
+    /// Unload models from the orchestrator endpoint (Ollama-style best-effort).
+    pub async fn unload_models(&self) -> Result<(), String> {
+        let orch = self
+            .orchestrator_settings()
+            .await?
+            .ok_or_else(|| "orchestrator settings not configured".to_string())?;
+
+        // Only target Ollama-style endpoints (base_url contains /v1).
+        if !orch.base_url.contains("/v1") {
+            return Err(
+                "unload_models requires an Ollama-style endpoint (base_url must contain /v1)"
+                    .to_string(),
+            );
+        }
+
+        // Strip /v1 to get the base endpoint.
+        let base = orch.base_url.trim_end_matches("/v1");
+        let url = format!("{base}/api/generate");
+
+        let client = reqwest::Client::new();
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({
+                "model": orch.model,
+                "keep_alive": 0,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("unload request failed: {e}"))?;
+
+        if !response.status().is_success() {
+            return Err(format!("unload failed with status {}", response.status()));
+        }
+
+        // Audit the unload.
+        self.store
+            .append_audit(
+                "system",
+                "models_unloaded",
+                &serde_json::json!({
+                    "model": orch.model,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+
+        Ok(())
+    }
+}
+
+/// The peer join status.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PeerStatus {
+    pub joined: bool,
+    pub connected: bool,
+    pub controller_url: String,
+    pub node_name: String,
 }
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
