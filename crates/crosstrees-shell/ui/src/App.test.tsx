@@ -190,7 +190,9 @@ describe("App", () => {
     );
     expect(await screen.findByText(/Step 2 of 5/)).toBeTruthy();
     // Confirm the work model (same as the coordinator's): the choice is
-    // persisted where the run console reads it.
+    // persisted where the run console reads it. Wait for the step's async
+    // coordinator-model load to land first, or Continue persists nothing.
+    expect(await screen.findByText("gpt-4o")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     const runSettings = JSON.parse(
       localStorage.getItem("crosstrees.run-settings") ?? "null",
