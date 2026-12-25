@@ -547,6 +547,28 @@ async fn close_work_order(
     manager.close_work_order(work_order_id).await
 }
 
+/// Local pull requests of the active project (ADR 0023).
+#[tauri::command]
+async fn pull_requests(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::pull_requests::PullRequestRow>, String> {
+    manager.pull_requests().await
+}
+
+/// Land a local PR by merging its source into its target (ADR 0023).
+/// Returns the merge summary; a conflict leaves the PR open and is
+/// reported in the error string.
+#[tauri::command]
+async fn merge_pull_request(manager: State<'_, RunManager>, id: i64) -> Result<String, String> {
+    manager.merge_pull_request(id).await
+}
+
+/// Close a local PR without merging (ADR 0023).
+#[tauri::command]
+async fn close_pull_request(manager: State<'_, RunManager>, id: i64) -> Result<(), String> {
+    manager.close_pull_request(id).await
+}
+
 /// One orchestrator chat turn; returns the final answer.
 #[tauri::command]
 async fn orchestrator_chat(
@@ -696,6 +718,9 @@ pub fn run() {
             set_orchestrator_settings,
             orchestrator_chat,
             close_work_order,
+            pull_requests,
+            merge_pull_request,
+            close_pull_request,
             fleet_nodes,
             fleet_listener_url,
             fleet_issue_pair_token,

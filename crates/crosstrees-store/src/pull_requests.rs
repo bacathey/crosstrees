@@ -2,12 +2,13 @@
 //! owns the rows and their state machine (open → merged | closed); the
 //! actual git merge lives in the landing layer (crosstrees-agents-native).
 
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::{Store, StoreError};
 
 /// One pull-request row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PullRequestRow {
     pub id: i64,
     pub project_id: i64,
