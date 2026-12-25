@@ -1,0 +1,60 @@
+# 24. Coordinator-hosted remote (fleet git topology)
+
+- **Status:** Accepted (operator decision, 2026-12-24)
+- **Date:** 2026-12-24
+- **Deciders:** Brad
+
+## Context
+
+ADR 0023 made PRs local, git-native records merged on one machine — fine
+while every run happens on the coordinator. In a multi-machine setup the
+problem is where a peer's commits live: they exist only in the peer's local
+clone, while the PR targets (the work order's feature branch, and `main`)
+live on the coordinator. The operator clarified the topology:
+
+> The master/coordinator's machine serves as the remote git repo, and
+> commits to local git repos on the worker machines are pushed back to the
+> remote.
+
+## Decision
+
+1. **One authoritative repo per project, on the coordinator.** The
+   coordinator's project repository (the `repo_path` recorded at run start)
+   *is* the fleet's remote. Nothing else is a source of truth.
+2. **Peers keep local clones and sync with it.** At run start a peer fetches
+   from the coordinator's remote and spins its worktree from the fetched
+   feature branch (`origin/crosstrees/feature-<id>`) — not from a stale local
+   HEAD. Commits happen locally on the peer, as always.
+3. **Work flows back by push.** When a peer run finishes, its working branch
+   (`crosstrees/run-<id>`) is pushed to the coordinator's remote. The
+   coordinator then records the working → feature PR against *its* repo —
+   same store, same state machine, same dedup as ADR 0023. Peers never merge
+   anything; every merge (working→feature, feature→main) happens on the
+   coordinator, operator-executed, via the same non-invasive plumbing.
+4. **Peers push only their own working branches.** A peer never pushes to
+   feature branches or `main`, never to any branch checked out on the
+   coordinator, and never force-pushes. The feature→main PR still opens at
+   closeout and merges only on the coordinator.
+5. **Transport is plain git.** v1 posture: `ssh://` to the coordinator (no
+   new dependencies; ssh is ubiquitous on the operator's LAN). The
+   coordinator's *working tree* is never a push target for a checked-out
+   branch — peers only push `crosstrees/run-*` refs, so the operator's
+   checkout is untouched, consistent with ADR 0023's isolation guarantee.
+
+## Consequences
+
+- "Local" in ADR 0023 means "local to the coordinator" for fleet work; the
+  PR model itself is unchanged. PR records, audits, and the Changes view already
+  live on the coordinator, where peer run events already stream to.
+- Peer setup changes from "a checkout of the project repo" to "a clone of
+  the coordinator's remote"; the peer repo path setting gains a fetch-before-
+  branch step, and run finish gains a push-back step. The wire protocol grows
+  a branch/push signal carried on run completion so the coordinator can open
+  the PR against the received ref.
+- Single-machine behavior is unchanged — the local repo was already the
+  authoritative one.
+- Alternative considered: a crosstrees-managed **bare** repo on the
+  coordinator as the remote, with the operator's checkout demoted to a clone.
+  Cleaner separation (the operator's repo is never a push target at all), but
+  it changes the single-machine UX and adds repo lifecycle to manage. Kept as
+  a future refinement; the operator's checkout stays authoritative for now.

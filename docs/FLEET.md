@@ -113,6 +113,11 @@ In the Fleet section, save the **peer-run defaults**:
 
 - **Peer repo path** — the repository path *on the peer's filesystem* (the
   node cuts its run worktree from it; the controller's path means nothing).
+  Per ADR 0024 this must be a **clone of the coordinator's project repo**
+  (its `origin` is the fleet's authoritative remote): before a run the node
+  fetches from the coordinator and branches from the fetched feature branch,
+  and when the run finishes it **pushes its working branch back** to the
+  coordinator, where the working → feature PR is recorded. Peers never merge.
 - **Peer model** — optional; empty means the node's own default.
 
 Then run work:
@@ -151,8 +156,12 @@ criteria, verifiable in one sitting:
    `crosstrees-node --controller ws://A:PORT --name B --model <model>`.
    Pair it from A's Fleet view (mDNS one-click, or the short pairing code
    for eyeball confirmation).
-2. **Fleet defaults.** On A, set the peer repo path (B's checkout of the
-   project repo) and optionally the peer model in Fleet → settings.
+2. **Fleet defaults.** On B, clone the project repo *from A* (ADR 0024: the
+   coordinator's repo is the fleet's remote — e.g. `git clone
+   ssh://A/path/to/repo`), and on A set the peer repo path (that clone) and
+   optionally the peer model in Fleet → settings. When peer runs finish, their
+   working branches push back to A — watch for the PRs appearing in A's
+   Changes view.
 3. **Decompose enough work.** A plan approved into at least 4 ready work
    orders, so a split is observable.
 4. **Split dispatch.** Run the fleet dispatch pass on A (Fleet view →
