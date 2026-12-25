@@ -38,9 +38,9 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | Git tooling | Worktree/branch management for runs; local PR merges (ADR 0023) | 1 | Decided: shell out to host `git` — more honest for worktree semantics. Local PR merges use git plumbing (`merge-tree --write-tree` + `commit-tree` + `update-ref`): no new library dependency, but requires host git ≥ 2.38 |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
 | `tauri-plugin-notification` 2 + `@tauri-apps/plugin-notification` 2 | Desktop delivery channel for the notification log (ROADMAP backlog: desktop notifications first) | 2 | Landed 2026-12-24: OS notifications for newly-raised events; baseline on startup (no flood), operator toggle, degrades silently when no notification server — the in-app bell remains the source of truth |
-| React 18.3 + TypeScript 5.9 (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed |
-| Vite 5.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed |
-| Vitest 2.1 + React Testing Library 16 + jsdom 24 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. **jsdom pinned to 24**: ≥25 requires a newer Node than the 18.x host |
+| React 19.3 + TypeScript 7.1 (strict), Vite 6.4 + Vitest 3.2 | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed. Bumped 2026-12-25 (dep refresh); Vite 7+/Vitest 4+/jsdom 27+ await a host Node upgrade (current: Node 18) |
+| Vite 6.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: 5.4 → 6.4 — newest major the Node 18.x host supports (7+ needs Node ≥ 20.19) |
+| Vitest 3.2 + React Testing Library 16 + jsdom 26 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: vitest 2.1 → 3.2, jsdom 24 → 26 — both at the Node 18.x ceiling (vitest 4+ / jsdom 27+ need newer Node) |
 | recharts | Delivery observability charts (ADR 0012) | 2 | Confirmed + ratified (Q10) for v1; visx if a specific widget demands it |
 
 ## 3. Host connections (external dependencies at runtime)
