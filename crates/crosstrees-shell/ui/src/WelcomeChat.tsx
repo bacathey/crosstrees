@@ -1,11 +1,10 @@
 // Welcome chat: the middle panel when no project is selected — and the
-// first-run surface — and, when given a project name, the setup surface of
-// a freshly-created project (the grilling chat; the dashboard takes over
-// once the conversation produces content). A simple conversation with the
-// coordinator's model: describe what you want to build.
+// first-run surface. A simple conversation with the coordinator's model:
+// describe what you want to build. Project setup itself (model choices,
+// workers, grilling) lives in the ProjectSetupWizard, opened from a
+// freshly-created project.
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import SetupChecklist from "./components/SetupChecklist";
 import {
   fetchOrchestratorSettings,
   saveOrchestratorSettings,
@@ -18,15 +17,7 @@ interface ChatLine {
   text: string;
 }
 
-export default function WelcomeChat({
-  projectName,
-  onReply,
-}: {
-  /** Set when this chat initializes a freshly-created project. */
-  projectName?: string;
-  /** Fired after each coordinator reply (the init view re-checks content). */
-  onReply?: () => void;
-} = {}) {
+export default function WelcomeChat() {
   const [lines, setLines] = useState<ChatLine[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,16 +41,10 @@ export default function WelcomeChat({
           if (s.base_url) setBaseUrl(s.base_url);
           setApiKey(s.api_key ?? "");
           setModel(s.model);
-          const hasModel = s.model.trim() !== "";
-          setConfigured(hasModel);
-          // Auto-open model setup if not configured yet.
-          if (!hasModel) {
-            setShowModelSetup(true);
-          }
+          setConfigured(s.model.trim() !== "");
         }
       } catch {
         /* first run: nothing configured yet */
-        setShowModelSetup(true);
       }
     })();
   }, []);
@@ -72,10 +57,9 @@ export default function WelcomeChat({
     setError(null);
     try {
       // For local models, use a default localhost URL (crosstrees will host it)
-      const finalBaseUrl = setupMode === "local" 
-        ? "http://localhost:11434/v1" 
-        : baseUrl;
-      
+      const finalBaseUrl =
+        setupMode === "local" ? "http://localhost:11434/v1" : baseUrl;
+
       await saveOrchestratorSettings({
         provider,
         baseUrl: finalBaseUrl,
@@ -99,7 +83,6 @@ export default function WelcomeChat({
     try {
       const answer = await sendDirective(text);
       setLines((prev) => [...prev, { role: "coordinator", text: answer }]);
-      onReply?.();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -108,14 +91,9 @@ export default function WelcomeChat({
   };
 
   return (
-    <>
-      <section className="view welcome-chat" data-testid="welcome-chat">
-      {projectName !== undefined ? (
-        <h2 data-testid="init-heading">Setting up “{projectName}”</h2>
-      ) : (
-        <h2>What are we building?</h2>
-      )}
-      
+    <section className="view welcome-chat" data-testid="welcome-chat">
+      <h2>What are we building?</h2>
+
       {/* Model configuration state */}
       {!configured ? (
         <div className="model-setup-prompt">
@@ -273,9 +251,7 @@ export default function WelcomeChat({
         <>
           {/* Configured: show the chat interface */}
           <p className="view-note">
-            {projectName !== undefined
-              ? "Describe what you want to build. The coordinator will ask what it needs to shape the project into a plan."
-              : "Describe a new project and the coordinator will help you shape it."}
+            Describe a new project and the coordinator will help you shape it.
           </p>
           <p className="view-note" style={{ fontSize: '0.8rem', marginTop: '0.3rem' }}>
             <strong>Coordinator:</strong> {provider} · {model}
@@ -326,10 +302,6 @@ export default function WelcomeChat({
           </form>
         </>
       )}
-      </section>
-      {projectName !== undefined && (
-        <SetupChecklist />
-      )}
-    </>
+    </section>
   );
 }

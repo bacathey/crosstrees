@@ -985,6 +985,214 @@ h1 {
   line-height: 1.4;
 }
 
+.checklist-step.current {
+  border-color: #58a6ff;
+  background: #161b22;
+}
+
+.checklist-step.current .step-icon {
+  color: #58a6ff;
+}
+
+/* ---------------------------------------------------------- project setup wizard */
+.project-setup-wizard {
+  display: flex;
+  height: 100%;
+  gap: 0;
+}
+
+.wizard-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 1.5rem;
+  overflow-y: auto;
+  max-width: 800px;
+}
+
+.wizard-header {
+  margin-bottom: 1.5rem;
+}
+
+.wizard-header h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.5rem;
+  color: #e6edf3;
+}
+
+.wizard-step-content {
+  flex: 1;
+  margin-bottom: 1.5rem;
+}
+
+.wizard-navigation {
+  display: flex;
+  gap: 0.75rem;
+  padding-top: 1rem;
+  border-top: 1px solid #30363d;
+}
+
+.wizard-nav-button {
+  background: #21262d;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.wizard-nav-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wizard-nav-button:hover:not(:disabled) {
+  background: #30363d;
+}
+
+.wizard-nav-primary {
+  background: #238636;
+  border-color: #238636;
+  color: #fff;
+  font-weight: 600;
+}
+
+.wizard-nav-primary:hover:not(:disabled) {
+  background: #2ea043;
+}
+
+/* ---------------------------------------------------------- step components */
+.step-complete {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.success-message {
+  color: #238636;
+  font-size: 0.95rem;
+  margin: 0;
+}
+
+.step-actions {
+  margin-top: 1rem;
+}
+
+.primary-button {
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.6rem 1.2rem;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.primary-button:hover {
+  background: #2ea043;
+}
+
+.work-model-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.radio-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.radio-option:hover {
+  border-color: #8b949e;
+}
+
+.radio-option input[type="radio"] {
+  margin-top: 0.2rem;
+  cursor: pointer;
+}
+
+.radio-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+}
+
+.radio-content strong {
+  color: #e6edf3;
+  font-size: 0.95rem;
+}
+
+.radio-content span {
+  color: #8b949e;
+  font-size: 0.85rem;
+}
+
+.workers-list {
+  margin: 1rem 0;
+}
+
+.worker-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.worker-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.worker-status {
+  font-size: 1rem;
+}
+
+.worker-name {
+  color: #e6edf3;
+  font-size: 0.9rem;
+}
+
+.no-workers {
+  margin: 1rem 0;
+}
+
+.worker-options {
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+  color: #8b949e;
+  font-size: 0.9rem;
+}
+
+.worker-options li {
+  margin: 0.25rem 0;
+}
+
+.grilling-step {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  height: 100%;
+}
+
 .setup-actions button[type="submit"] {
   background: #238636;
   color: #fff;

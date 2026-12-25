@@ -1,18 +1,25 @@
 // Setup checklist: a right-panel guide for project initialization.
 // Shows the four key steps and their completion status.
+// Now supports navigation and highlights the current step.
 import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings, fetchFleetNodes } from "../api";
 
+export type SetupStep = "coordinator-model" | "work-model" | "workers" | "grilling";
+
 interface ChecklistStep {
-  id: string;
+  id: SetupStep;
   title: string;
   description: string;
   complete: boolean;
 }
 
 export default function SetupChecklist({
+  currentStep,
+  completedSteps,
   onStepClick,
 }: {
+  currentStep: SetupStep;
+  completedSteps: Set<SetupStep>;
   onStepClick?: (stepId: string) => void;
 }) {
   const [steps, setSteps] = useState<ChecklistStep[]>([]);
@@ -25,8 +32,7 @@ export default function SetupChecklist({
         const hasCoordinatorModel = orchestrator !== null && orchestrator.model.trim() !== "";
 
         // Check work model (for now, we'll check if it's different from coordinator)
-        // In a real implementation, this might check a separate "work model" setting
-        const hasWorkModel = hasCoordinatorModel; // Simplified for now
+        const hasWorkModel = hasCoordinatorModel;
 
         // Check fleet workers
         const fleetNodes = await fetchFleetNodes();
@@ -37,30 +43,29 @@ export default function SetupChecklist({
             id: "coordinator-model",
             title: "Choose coordination model",
             description: "Select the AI model that will handle planning, steering, and project management",
-            complete: hasCoordinatorModel,
+            complete: completedSteps.has("coordinator-model") || hasCoordinatorModel,
           },
           {
             id: "work-model",
             title: "Confirm work model",
             description: "Choose the model for executing work tasks (can be the same as coordinator)",
-            complete: hasWorkModel,
+            complete: completedSteps.has("work-model") || hasWorkModel,
           },
           {
             id: "workers",
             title: "Set up workers",
             description: "Add cloud models or remote machines to execute work",
-            complete: hasWorkers,
+            complete: completedSteps.has("workers") || hasWorkers,
           },
           {
             id: "grilling",
             title: "Project grilling",
             description: "Describe your project and let the coordinator shape it into a plan",
-            complete: false, // This would need to check if a plan exists
+            complete: completedSteps.has("grilling"),
           },
         ]);
       } catch (e) {
         console.error("Failed to load checklist status:", e);
-        // Set default incomplete state
         setSteps([
           {
             id: "coordinator-model",
@@ -89,7 +94,7 @@ export default function SetupChecklist({
         ]);
       }
     })();
-  }, []);
+  }, [completedSteps]);
 
   const completedCount = steps.filter((s) => s.complete).length;
   const totalCount = steps.length;
@@ -106,12 +111,14 @@ export default function SetupChecklist({
         {steps.map((step) => (
           <li
             key={step.id}
-            className={`checklist-step ${step.complete ? "complete" : "incomplete"}`}
+            className={`checklist-step ${step.complete ? "complete" : "incomplete"} ${
+              currentStep === step.id ? "current" : ""
+            }`}
             onClick={() => onStepClick?.(step.id)}
             data-testid={`checklist-${step.id}`}
           >
             <span className="step-icon">
-              {step.complete ? "✓" : "○"}
+              {step.complete ? "✓" : currentStep === step.id ? "▶" : "○"}
             </span>
             <div className="step-content">
               <strong className="step-title">{step.title}</strong>

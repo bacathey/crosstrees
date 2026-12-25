@@ -121,12 +121,87 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
     ).toBeTruthy();
-    fireEvent.change(screen.getByTestId("chat-input"), {
+    // The coordinator model is already configured: confirm through the steps
+    // until the grilling chat appears.
+    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+    fireEvent.change(await screen.findByTestId("chat-input"), {
       target: { value: "a game engine with ECS" },
     });
     fireEvent.click(screen.getByTestId("chat-send"));
     // The reply lands and the re-check finds the new plan: dashboard.
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("the setup wizard walks through its steps with forward and back navigation", async () => {
+    const projects: ProjectRow[] = [];
+    // Stateful orchestrator settings: what the wizard saves is what the
+    // steps read back (revisiting step 1 shows the configured model).
+    let savedSettings: any = null;
+    defaultRoute({
+      projects_list: async () => projects,
+      project_create: async (args: any) => {
+        const created = { id: 1, name: args.name, is_active: true };
+        projects.push(created);
+        return created;
+      },
+      // A fresh project has nothing in it, and no model is configured yet.
+      board: async () => [],
+      plans: async () => [],
+      get_orchestrator_settings: async () => savedSettings,
+      set_orchestrator_settings: async (args: any) => {
+        savedSettings = {
+          provider: args.provider,
+          base_url: args.baseUrl,
+          api_key: args.apiKey,
+          model: args.model,
+        };
+        return null;
+      },
+    });
+    render(<App />);
+    await screen.findByTestId("welcome-chat");
+    fireEvent.click(screen.getByTestId("new-project-toggle"));
+    fireEvent.change(screen.getByTestId("new-project-name"), {
+      target: { value: "Game Engine" },
+    });
+    fireEvent.click(screen.getByTestId("new-project-create"));
+    // Step 1: coordinator model. Back is disabled at the first step.
+    expect(
+      await screen.findByRole("heading", { name: /Setting up “Game Engine”/ }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("wizard-back")).toBeTruthy();
+    expect((screen.getByTestId("wizard-back") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Step 1 of 4/)).toBeTruthy();
+    // Choose the cloud path and save a model: the wizard advances.
+    fireEvent.click(screen.getByTestId("setup-cloud-model"));
+    fireEvent.change(screen.getByTestId("cloud-model-name"), {
+      target: { value: "gpt-4o" },
+    });
+    fireEvent.click(screen.getByTestId("save-model-config"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_orchestrator_settings",
+        expect.objectContaining({ model: "gpt-4o" }),
+      ),
+    );
+    expect(await screen.findByText(/Step 2 of 4/)).toBeTruthy();
+    // Confirm the work model, then the workers step.
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByText(/Step 3 of 4/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByText(/Step 4 of 4/)).toBeTruthy();
+    // The final step is the grilling chat.
+    expect(await screen.findByTestId("chat-input")).toBeTruthy();
+    // Back returns to the previous step (backward navigation).
+    fireEvent.click(screen.getByTestId("wizard-back"));
+    expect(await screen.findByText(/Step 3 of 4/)).toBeTruthy();
+    // The checklist is navigation: clicking a step jumps to it.
+    fireEvent.click(screen.getByTestId("checklist-coordinator-model"));
+    expect(await screen.findByText(/Step 1 of 4/)).toBeTruthy();
+    // The completed step shows its configured model.
+    expect(await screen.findByText(/gpt-4o/)).toBeTruthy();
   });
 
   it("skip setup reveals the standard dashboard", async () => {

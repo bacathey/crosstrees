@@ -3,13 +3,14 @@
 // coordinator as the steering surface and everything else as observability.
 //
 // A project with nothing in it yet (no plan, no work orders) gets the
-// simplified setup surface instead: a grilling chat, no dashboard clutter.
-// The moment the coordinator's conversation produces content, the standard
-// dashboard and menu take over. App keys this component by project id, so
-// switching projects remounts everything — context switches are absolute.
+// setup wizard instead: model choices, workers and the grilling chat, one
+// step at a time, no dashboard clutter. The moment the coordinator's
+// conversation produces content, the standard dashboard and menu take over.
+// App keys this component by project id, so switching projects remounts
+// everything — context switches are absolute.
 import { useCallback, useEffect, useState } from "react";
 import { fetchBoard, fetchPlans } from "./api";
-import WelcomeChat from "./WelcomeChat";
+import ProjectSetupWizard from "./components/ProjectSetupWizard";
 import DashboardView from "./views/DashboardView";
 import WorkView from "./views/WorkView";
 import ChangesView from "./views/ChangesView";
@@ -93,9 +94,10 @@ export default function ProjectView({
   if (empty && !skipped) {
     return (
       <section className="project-view" data-project={projectName}>
-        <WelcomeChat
+        <ProjectSetupWizard
           projectName={projectName}
           onReply={() => void check()}
+          onComplete={() => void check()}
         />
         <p className="view-note">
           <button
