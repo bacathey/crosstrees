@@ -1,8 +1,9 @@
-//! Non-invasive local merges for pull-request landing (ADR 0023): merges
-//! are computed with git plumbing (`merge-tree --write-tree` + `commit-tree`
-//! + `update-ref`), so the operator's checkout is never touched and a
-//! conflict aborts cleanly instead of leaving a half-merged worktree.
-//! Requires git ≥ 2.38.
+//! Non-invasive local merges for pull-request landing (ADR 0023).
+//!
+//! Merges are computed with git plumbing (`merge-tree --write-tree` +
+//! `commit-tree` + `update-ref`), so the operator's checkout is never
+//! touched and a conflict aborts cleanly instead of leaving a half-merged
+//! worktree. Requires git ≥ 2.38.
 
 use std::path::Path;
 use std::process::Stdio;
