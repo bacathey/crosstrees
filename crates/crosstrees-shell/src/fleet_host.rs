@@ -530,6 +530,20 @@ impl FleetHost {
             .map_err(fmt)?;
         let fw_patterns = crosstrees_core::firewall::merge_patterns(extra_rules.as_deref());
 
+        // ADR 0024: when the coordinator's own repo path is configured, the
+        // assignment pins the order's feature branch (`crosstrees/feature-<id>`)
+        // so the worker's `sync_base_ref` fetches it from the coordinator's
+        // repo — the fleet's authoritative remote. Without the setting, the
+        // assignment carries no branch (legacy posture: peer works on HEAD).
+        let coordinator_repo = self
+            .store
+            .get_setting(crate::manager::REPO_PATH_KEY)
+            .await
+            .map_err(fmt)?;
+        let coordinator_repo = coordinator_repo
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::PathBuf::from);
+
         let mut records = Vec::new();
         let mut peer_iter = peers.into_iter().cycle();
         for order in dispatched {
@@ -615,22 +629,45 @@ impl FleetHost {
                 .await
                 .map_err(fmt)?;
 
-            let result = self
-                .dispatch(
-                    &node_id,
-                    PeerDispatch {
-                        run_id: run.id,
-                        work_order_id: order.id,
-                        goal,
-                        repo: repo.clone(),
-                        branch: None,
-                        kind: "implement".into(),
-                        model: model.clone(),
-                        max_iterations: None,
-                        max_tokens: None,
-                    },
-                )
-                .await;
+            // A feature-branch ensure failure routes through the same
+            // rollback path as a refused dispatch: the order returns to the
+            // pool and the run is stamped failed (ADR 0024: the fleet remote
+            // must carry the branch before work starts).
+            let branch_result: Result<Option<String>, String> = match &coordinator_repo {
+                Some(coord) => {
+                    let name = crate::manager::feature_branch_name(order.id);
+                    crosstrees_agents_native::landing::ensure_branch(coord, &name, "HEAD")
+                        .await
+                        .map(|_| Some(name.clone()))
+                        .map_err(|e| {
+                            format!(
+                                "ensure feature branch {name} in coordinator repo {}: {e}",
+                                coord.display()
+                            )
+                        })
+                }
+                None => Ok(None),
+            };
+            let result = match branch_result {
+                Ok(branch) => {
+                    self.dispatch(
+                        &node_id,
+                        PeerDispatch {
+                            run_id: run.id,
+                            work_order_id: order.id,
+                            goal,
+                            repo: repo.clone(),
+                            branch,
+                            kind: "implement".into(),
+                            model: model.clone(),
+                            max_iterations: None,
+                            max_tokens: None,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
             match result {
                 Ok(assignment_id) => {
                     self.store
@@ -1041,6 +1078,19 @@ impl FleetHost {
             let _ =
                 crate::manager::stamp_work_order_lifecycle(&self.store, event.run_id, outcome_kind)
                     .await;
+            // ADR 0024: a peer's implement run lands like a local one — its
+            // working branch gets a landing PR into the order's feature branch
+            // (open PRs dedupe). Best-effort: the node may still be pushing;
+            // the merge happens later, operator-gated, after a pre-merge sync.
+            if matches!(outcome, WireOutcome::FinalAnswer { .. }) {
+                if let Ok(Some(run_row)) = self.store.run(event.run_id).await {
+                    if run_row.kind == "implement" {
+                        let _ =
+                            crate::manager::open_landing_pull_request(&self.store, event.run_id)
+                                .await;
+                    }
+                }
+            }
             // The lease has served its purpose.
             for lease in self
                 .store
@@ -1585,6 +1635,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn peer_implement_completion_opens_a_landing_pull_request() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let node = spawn_fake_node(session, true);
+        let node_id = identity.node_id();
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer registers as connected"
+        );
+
+        let (order_id, run_id) = seeded_run(&store).await;
+        let _assignment_id = host
+            .dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        assert!(
+            eventually(|| async { store.run(run_id).await.unwrap().unwrap().status == "finished" })
+                .await,
+            "run finished"
+        );
+
+        // ADR 0024: the peer's implement run lands like a local one — its
+        // working branch gets a landing PR into the order's feature branch.
+        assert!(
+            eventually(|| async {
+                let wo = store.work_order_detail(order_id).await.unwrap().unwrap();
+                let prs = store.pull_requests(wo.project_id).await.unwrap();
+                prs.iter().any(|p| {
+                    p.status == "open"
+                        && p.run_id == Some(run_id)
+                        && p.source_branch == crate::manager::run_branch_name(run_id)
+                        && p.target_branch == crate::manager::feature_branch_name(order_id)
+                })
+            })
+            .await,
+            "the peer's final answer opened a landing PR"
+        );
+        node.abort();
+    }
+
+    #[tokio::test]
     async fn dispatch_refuses_a_second_live_lease_per_run() {
         let (host, store) = test_host().await;
         let identity = NodeIdentity::generate();
@@ -1705,6 +1800,206 @@ mod tests {
 
         // A second pass finds nothing left in the pool.
         assert!(host.dispatch_ready_orders(None).await.unwrap().is_empty());
+        node.abort();
+    }
+
+    /// A fake peer that acks every assignment and forwards it to `tx` for
+    /// inspection (ADR 0024 branch-pinning tests).
+    fn spawn_capturing_node(
+        session: Session,
+        tx: tokio::sync::mpsc::UnboundedSender<Assignment>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Some(incoming) = session.next_incoming().await {
+                let crosstrees_protocol::jsonrpc::Incoming::Request(request) = incoming else {
+                    continue;
+                };
+                if request.method == method::ASSIGN {
+                    let assignment: Assignment =
+                        serde_json::from_value(request.params.unwrap_or_default()).unwrap();
+                    let ack = serde_json::to_value(AssignmentAck {
+                        assignment_id: assignment.assignment_id.clone(),
+                        lease_id: assignment.assignment_id.clone(),
+                        lease_expires_in_secs: assignment.lease_ttl_secs,
+                    })
+                    .unwrap();
+                    let _ = session.respond(request.id, ack);
+                    let _ = tx.send(assignment);
+                }
+            }
+        })
+    }
+
+    /// A minimal git repo with one commit on `main` — a stand-in for the
+    /// coordinator's own checkout, the fleet's authoritative remote.
+    async fn git_repo(dir: &std::path::Path) -> std::path::PathBuf {
+        let repo = dir.join("repo");
+        tokio::fs::create_dir_all(&repo).await.unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.email", "test@crosstrees"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            let out = tokio::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        tokio::fs::write(repo.join("README.md"), "# repo\n")
+            .await
+            .unwrap();
+        let out = tokio::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let out = tokio::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        repo
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_pins_the_feature_branch_when_the_coordinator_repo_is_configured() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let node = spawn_capturing_node(session, tx);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+
+        // The coordinator's own repo is configured: it is the fleet remote.
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git_repo(dir.path()).await;
+        store
+            .set_setting(crate::manager::REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
+            .await
+            .unwrap();
+
+        let order_ids = seed_dispatched(&store, 2).await;
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert_eq!(records.len(), 2);
+        for (record, order_id) in records.iter().zip(&order_ids) {
+            let assignment = rx.recv().await.expect("assignment arrives");
+            assert_eq!(assignment.run_id, record.run_id);
+            assert_eq!(
+                assignment.branch.as_deref(),
+                Some(crate::manager::feature_branch_name(*order_id).as_str()),
+                "the assignment pins the order's feature branch"
+            );
+            // The branch exists in the coordinator's repo, ready for the
+            // worker's pre-work sync.
+            let name = crate::manager::feature_branch_name(*order_id);
+            let out = tokio::process::Command::new("git")
+                .args(["rev-parse", "--verify", &format!("refs/heads/{name}")])
+                .current_dir(&repo)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name} missing in the coordinator repo"
+            );
+        }
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_leaves_the_branch_unset_without_a_coordinator_repo() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let node = spawn_capturing_node(session, tx);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+
+        // No coordinator repo: the legacy posture — no branch rides along.
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
+            .await
+            .unwrap();
+        let order_ids = seed_dispatched(&store, 1).await;
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert_eq!(records.len(), 1);
+        let assignment = rx.recv().await.expect("assignment arrives");
+        assert_eq!(assignment.run_id, records[0].run_id);
+        assert_eq!(order_ids[0], assignment.work_order_id);
+        assert_eq!(assignment.branch, None, "no repo path — no branch pin");
+        node.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_pass_rolls_back_when_the_feature_branch_cannot_be_ensured() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let node_id = identity.node_id();
+        let session = connect_node(&host.bound_url(), &identity).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let node = spawn_capturing_node(session, tx);
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer connects"
+        );
+
+        // The configured repo path is not a git repo: the ensure fails, and
+        // the order takes the rollback path like any refused dispatch.
+        let dir = tempfile::tempdir().unwrap();
+        let bogus = dir.path().join("not-a-repo");
+        store
+            .set_setting(crate::manager::REPO_PATH_KEY, bogus.to_str().unwrap())
+            .await
+            .unwrap();
+        host.set_fleet_settings("/home/builder/game", "peer-model", "")
+            .await
+            .unwrap();
+
+        let order_ids = seed_dispatched(&store, 1).await;
+        let records = host.dispatch_ready_orders(None).await.unwrap();
+        assert!(records.is_empty(), "no dispatch record on ensure failure");
+        let order = store
+            .work_order_detail(order_ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(order.status, "dispatched", "the order returns to the pool");
+        let run = store
+            .run(newest_run_id(&store, order_ids[0]).await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, "failed", "the orphaned attempt is stamped");
         node.abort();
     }
 

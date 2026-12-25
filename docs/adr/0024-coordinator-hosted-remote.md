@@ -70,3 +70,35 @@ live on the coordinator. The operator clarified the topology:
   Cleaner separation (the operator's repo is never a push target at all), but
   it changes the single-machine UX and adds repo lifecycle to manage. Kept as
   a future refinement; the operator's checkout stays authoritative for now.
+## Implementation
+
+Landed 2026-12-24 in three stages:
+
+1. **Sync primitives** (`crosstrees-agents-native::landing`): `ref_exists`,
+   `has_origin`, `fetch_origin`, `merge_origin_into_worktree` (real merge in
+   the checked-out worktree; conflict aborts cleanly), and
+   `push_working_branch` (refuses anything outside `crosstrees/run-*`, never
+   forces).
+2. **Worker wiring** (`crosstrees-node`): assignments now carry an optional
+   branch; `execute_assignment` fetches `origin` and spins the worktree from
+   `origin/<branch>` when the peer repo has an `origin` remote (assignment
+   fails if the remote is unreachable), and after committing, re-fetches,
+   merges the feature branch into the working branch, then pushes the
+   `crosstrees/run-<id>` back up. Peers without `origin` keep the old
+   no-op posture (single-machine compatibility).
+3. **Coordinator wiring** (`crosstrees-shell`):
+   - The fleet dispatch pass pins each assignment's branch to the order's
+     feature branch (`crosstrees/feature-<id>`), ensuring the branch exists
+     in the coordinator's repo first. A failed ensure rolls the order back to
+     the pool like any refused dispatch. Without a `repo_path` setting, the
+     assignment carries no branch (legacy posture).
+   - A peer's `RunFinished` with a final answer on an implement run opens the
+     working→feature landing PR on the coordinator (same dedup and audit as
+     local runs). The PR is store-only; merges remain operator-executed.
+   - `merge_pull_request` merges the PR *target* into the PR *source* before
+     executing the landing merge (idempotent when already synced). A
+     conflicting sync leaves the PR open and audits `pr_merge_conflict` with
+     `"phase": "pre-merge-sync"`.
+
+No wire-protocol change was needed: the `Assignment.branch` field already
+existed, and the pushed refs arrive through plain git.

@@ -1398,6 +1398,42 @@ impl RunManager {
             .map_err(fmt)?
             .ok_or_else(|| "no repo path recorded — start a run first".to_string())?;
         let message = format!("Merge PR #{id}: {}", pr.title);
+        // ADR 0024: the coordinator merges only after the PR target has been
+        // merged into the PR source — updates that landed on the feature/main
+        // branch ride into the source branch first, so conflicts surface here
+        // (PR stays open, audited) rather than in the landing merge. A no-op
+        // when the source already contains the target.
+        let sync_message = format!(
+            "Sync {} into {} before PR #{id}",
+            pr.target_branch, pr.source_branch
+        );
+        if let Err(e) = landing::merge_branches(
+            Path::new(&repo),
+            &pr.target_branch,
+            &pr.source_branch,
+            &sync_message,
+        )
+        .await
+        {
+            let _ = self
+                .store
+                .append_audit(
+                    "operator",
+                    "pr_merge_conflict",
+                    &serde_json::json!({
+                        "pull_request_id": id,
+                        "source": pr.source_branch,
+                        "target": pr.target_branch,
+                        "phase": "pre-merge-sync",
+                        "error": e.to_string(),
+                    }),
+                )
+                .await;
+            return Err(format!(
+                "pre-merge sync failed — {e}. Reconcile {} into {} manually, then retry the merge.",
+                pr.target_branch, pr.source_branch
+            ));
+        }
         match landing::merge_branches(
             Path::new(&repo),
             &pr.source_branch,
@@ -3635,6 +3671,114 @@ mod tests {
         assert_eq!(row.status, "open", "conflict leaves the PR open");
         let audit = store.list_audit(10).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "pr_merge_conflict"));
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_syncs_the_target_into_the_source_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+
+        // The PR source carries one commit; afterwards the target moves on
+        // with a different commit. ADR 0024: merging the PR first rides the
+        // target's update into the source branch, then lands source → target.
+        git_in(&repo, &["checkout", "-b", "work"]).await;
+        tokio::fs::write(repo.join("work.txt"), "work\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "work commit"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+        tokio::fs::write(repo.join("main.txt"), "main\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "main moves on"]).await;
+
+        let pr = store
+            .create_pull_request(project.id, None, None, "work", "main", "ride the sync")
+            .await
+            .unwrap();
+        let merge = manager.merge_pull_request(pr.id).await.unwrap();
+        assert!(!merge.is_empty());
+
+        // The sync merge is visible in the source branch's history, and the
+        // target now carries both sides' files.
+        let log = git_in(&repo, &["log", "--format=%s", "work"]).await;
+        assert!(
+            log.contains("Sync main into work"),
+            "the pre-merge sync commit should be in the source history: {log}"
+        );
+        let main_log = git_in(&repo, &["log", "--format=%s", "main"]).await;
+        assert!(
+            main_log.contains("work commit"),
+            "target carries the source: {main_log}"
+        );
+        let tree = git_in(&repo, &["ls-tree", "--name-only", &merge]).await;
+        assert!(
+            tree.contains("work.txt") && tree.contains("main.txt"),
+            "merged tree: {tree}"
+        );
+
+        let row = store.pull_request(pr.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "merged");
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "pr_merged"));
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_sync_conflict_is_audited_with_phase() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+
+        // Divergent edits to the same line: the pre-merge sync itself
+        // conflicts, the PR stays open, and the audit names the phase.
+        tokio::fs::write(repo.join("shared.txt"), "base\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-am", "base"]).await;
+        git_in(&repo, &["checkout", "-b", "feat"]).await;
+        tokio::fs::write(repo.join("shared.txt"), "ours\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["commit", "-am", "ours"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+        tokio::fs::write(repo.join("shared.txt"), "theirs\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["commit", "-am", "theirs"]).await;
+
+        let pr = store
+            .create_pull_request(project.id, None, None, "feat", "main", "clash at sync")
+            .await
+            .unwrap();
+        let err = manager.merge_pull_request(pr.id).await.unwrap_err();
+        assert!(err.contains("conflict"), "{err}");
+        assert!(err.contains("pre-merge sync"), "{err}");
+        let row = store.pull_request(pr.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "open", "a sync conflict leaves the PR open");
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "pr_merge_conflict")
+            .expect("sync conflict audited");
+        assert!(
+            entry.payload.contains("pre-merge-sync"),
+            "{:?}",
+            entry.payload
+        );
     }
 
     #[tokio::test]
