@@ -143,7 +143,7 @@ export default function WelcomeChat({
           placeholder={
             configured
               ? "Describe the project you want to build…"
-              : "Configure a model first (gear below), then describe your project…"
+              : "Configure a model first, then describe your project…"
           }
           rows={3}
         />
