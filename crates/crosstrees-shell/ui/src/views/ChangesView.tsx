@@ -7,6 +7,7 @@
 // and the landed history, then the branch-policy report and the PR/sync/
 // merge audit trail (ADR 0025) — the high-level landing record.
 import { useCallback, useEffect, useState } from "react";
+import DiffDrawer from "../components/DiffDrawer";
 import {
   closePullRequest,
   fetchBoard,
@@ -68,9 +69,11 @@ function trailDetail(entry: AuditTrailEntry): string {
 export default function ChangesView() {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
-  // work order id → diff text (fetched on demand), or "" once known-unavailable.
+  // work order id → diff text (fetched on demand), or null once known-unavailable.
   const [diffs, setDiffs] = useState<Record<number, string | null>>({});
-  const [open, setOpen] = useState<Record<number, boolean>>({});
+  // The diff shows in the dynamic right-hand column (DiffDrawer): which work
+  // order's diff is on display, or null when the column is minimized.
+  const [drawerId, setDrawerId] = useState<number | null>(null);
   const [prs, setPrs] = useState<PullRequestRow[]>([]);
   // PR action feedback (merge conflicts, close failures); null when quiet.
   const [prActionError, setPrActionError] = useState<string | null>(null);
@@ -112,9 +115,12 @@ export default function ChangesView() {
   }, [refresh]);
 
   const toggle = async (id: number) => {
-    const next = !open[id];
-    setOpen((prev) => ({ ...prev, [id]: next }));
-    if (next && diffs[id] === undefined) {
+    if (drawerId === id) {
+      setDrawerId(null);
+      return;
+    }
+    setDrawerId(id);
+    if (diffs[id] === undefined) {
       try {
         const diff = await latestRunDiff(id);
         setDiffs((prev) => ({ ...prev, [id]: diff }));
@@ -167,25 +173,36 @@ export default function ChangesView() {
             <li key={o.id} data-testid={`change-${o.id}`}>
               <strong>#{o.id} {o.title}</strong> <span className="badge">{o.status}</span>{" "}
               <button onClick={() => void toggle(o.id)}>
-                {open[o.id] ? "hide diff" : "show diff"}
+                {drawerId === o.id ? "hide diff" : "show diff"}
               </button>
-              {open[o.id] &&
-                (diffs[o.id] === undefined ? (
-                  <p className="view-note">loading diff…</p>
-                ) : diffs[o.id] === null ? (
-                  <p className="view-note" data-testid={`change-${o.id}-unavailable`}>
-                    No live workspace for this change — its run predates the
-                    current app session (or the peer node holding it is gone).
-                  </p>
-                ) : (
-                  <pre className="diff" data-testid={`change-${o.id}-diff`}>
-                    {diffs[o.id]}
-                  </pre>
-                ))}
             </li>
           ))}
         </ul>
       )}
+
+      <DiffDrawer
+        open={drawerId !== null}
+        title={
+          drawerId !== null
+            ? `#${drawerId} ${orders.find((o) => o.id === drawerId)?.title ?? ""}`.trim()
+            : "Diff"
+        }
+        onClose={() => setDrawerId(null)}
+      >
+        {drawerId !== null &&
+          (diffs[drawerId] === undefined ? (
+            <p className="view-note">loading diff…</p>
+          ) : diffs[drawerId] === null ? (
+            <p className="view-note" data-testid={`change-${drawerId}-unavailable`}>
+              No live workspace for this change — its run predates the
+              current app session (or the peer node holding it is gone).
+            </p>
+          ) : (
+            <pre className="diff" data-testid={`change-${drawerId}-diff`}>
+              {diffs[drawerId]}
+            </pre>
+          ))}
+      </DiffDrawer>
 
       <h3>Pull requests</h3>
       <p className="view-note">

@@ -15,6 +15,7 @@ import {
   type RunEvent,
 } from "./api";
 import { loadRunSettings, saveRunSettings, type Executor } from "./runSettings";
+import DiffDrawer from "./components/DiffDrawer";
 
 const OLLAMA_URL = "http://localhost:11434/v1";
 const ANTHROPIC_URL = "https://api.anthropic.com";
@@ -147,6 +148,9 @@ export default function RunConsole() {
   const [status, setStatus] = useState<RunStatus>("idle");
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<string | null>(null);
+  // The diff shows in the dynamic right-hand column (DiffDrawer), not the
+  // middle panel: wide diffs never squeeze the transcript.
+  const [diffOpen, setDiffOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [healthMsg, setHealthMsg] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
@@ -243,6 +247,7 @@ export default function RunConsole() {
     setError(null);
     setDiff(null);
     setEvents([]);
+    setDiffOpen(false);
     lastSeqRef.current = 0;
     try {
       const id = await startRun({
@@ -330,6 +335,7 @@ export default function RunConsole() {
     if (runId === null) return;
     try {
       setDiff(await fetchDiff(runId));
+      setDiffOpen(true);
     } catch (e) {
       setError(String(e));
     }
@@ -510,7 +516,11 @@ export default function RunConsole() {
             <button onClick={() => void onResume()}>Resume</button>
           )}
           {active && <button onClick={() => void onKill()}>Kill</button>}
-          <button onClick={() => void onDiff()}>Show diff</button>
+          <button
+            onClick={() => (diffOpen ? setDiffOpen(false) : void onDiff())}
+          >
+            {diffOpen ? "Hide diff" : "Show diff"}
+          </button>
         </div>
       )}
 
@@ -540,12 +550,13 @@ export default function RunConsole() {
         ))}
       </ul>
 
-      {diff !== null && (
-        <details open>
-          <summary>Diff</summary>
-          <pre className="diff">{diff || "(no changes)"}</pre>
-        </details>
-      )}
+      <DiffDrawer
+        open={diffOpen}
+        title={runId !== null ? `Run #${runId} diff` : "Diff"}
+        onClose={() => setDiffOpen(false)}
+      >
+        <pre className="diff" data-testid="run-diff">{diff || "(no changes)"}</pre>
+      </DiffDrawer>
     </section>
   );
 }

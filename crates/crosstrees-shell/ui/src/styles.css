@@ -292,6 +292,61 @@ h1 {
   font-size: 0.75rem;
 }
 
+/* Dynamic right-hand column for source diffs (same pattern as the
+   notification panel): opened on demand, minimized with its close button. */
+.diff-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100vh;
+  width: 34rem;
+  max-width: 60vw;
+  z-index: 50;
+  background: #161b22;
+  border-left: 1px solid #30363d;
+  padding: 0.75rem;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.diff-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  letter-spacing: 0.04em;
+  color: #e6edf3;
+}
+
+.diff-drawer-header button {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  width: 1.6rem;
+  height: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+}
+
+.diff-drawer-header button:hover {
+  background: #21262d;
+}
+
+.diff-drawer-body {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+
+.diff-drawer-body .diff {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+}
+
 .notif-desktop-toggle {
   display: flex;
   align-items: center;

@@ -34,6 +34,17 @@ describe("ChangesView", () => {
     expect(call?.[1]).toEqual({ workOrderId: 2 });
   });
 
+  it("minimizes the diff drawer with its close button", async () => {
+    render(<ChangesView />);
+    await screen.findByTestId("changes-list");
+    fireEvent.click(screen.getAllByText("show diff")[0]);
+    await screen.findByTestId("change-2-diff");
+    fireEvent.click(screen.getByTestId("diff-drawer-close"));
+    // The column is gone and the card offers to show the diff again.
+    expect(screen.queryByTestId("change-2-diff")).toBeNull();
+    expect(screen.getAllByText("show diff").length).toBeGreaterThan(0);
+  });
+
   it("shows an honest note when the run's workspace is gone", async () => {
     defaultRoute({
       latest_run_diff: async () => {
