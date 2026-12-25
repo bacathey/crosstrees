@@ -19,7 +19,7 @@ use crosstrees_harness::{
     ProviderBudget, ProviderKind, RunBudget,
 };
 use crosstrees_store::control_plane::{
-    BlockerRow, Defect, Evidence, NotificationRow, OrderTiming, Plan, WorkOrderDetail,
+    AuditEntry, BlockerRow, Defect, Evidence, NotificationRow, OrderTiming, Plan, WorkOrderDetail,
     WorkerProfileRow,
 };
 use crosstrees_store::pull_requests::PullRequestRow;
@@ -1821,6 +1821,16 @@ impl RunManager {
             compliant: violations.is_empty(),
             violations,
         })
+    }
+
+    /// The PR/sync/merge audit trail (ADR 0025): the most recent `pr_*`
+    /// audit entries, newest first — the high-level record of syncs, PRs
+    /// and merges the operator can request at any time.
+    pub async fn pr_audit_trail(&self, limit: usize) -> Result<Vec<AuditEntry>, String> {
+        self.store
+            .list_audit_prefix("pr_", limit as i64)
+            .await
+            .map_err(fmt)
     }
 
     /// Close a pull request without merging (the operator declines the
@@ -4424,6 +4434,44 @@ mod tests {
             report.violations
         );
         assert!(!report.compliant);
+    }
+
+    #[tokio::test]
+    async fn pr_audit_trail_lists_only_pr_kinds_newest_first() {
+        let (store, manager) = bare_manager().await;
+        store
+            .append_audit(
+                "system",
+                "pr_opened",
+                &serde_json::json!({"pull_request_id": 1}),
+            )
+            .await
+            .unwrap();
+        store
+            .append_audit(
+                "scheduler",
+                "dispatch",
+                &serde_json::json!({"worker": "local"}),
+            )
+            .await
+            .unwrap();
+        store
+            .append_audit(
+                "operator",
+                "pr_merged",
+                &serde_json::json!({"pull_request_id": 1}),
+            )
+            .await
+            .unwrap();
+
+        let trail = manager.pr_audit_trail(10).await.unwrap();
+        assert_eq!(trail.len(), 2, "non-PR kinds are filtered out: {trail:?}");
+        assert_eq!(trail[0].kind, "pr_merged"); // newest first
+        assert_eq!(trail[1].kind, "pr_opened");
+
+        let limited = manager.pr_audit_trail(1).await.unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].kind, "pr_merged");
     }
 
     #[tokio::test]

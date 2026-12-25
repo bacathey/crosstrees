@@ -1323,6 +1323,34 @@ impl Store {
             .collect())
     }
 
+    /// The most recent audit entries whose kind starts with `prefix`,
+    /// newest first — the PR/sync/merge trail the Changes view shows (ADR
+    /// 0025). Unlike `list_audit`, non-matching kinds never consume the
+    /// limit, so a busy audit log cannot starve the trail.
+    pub async fn list_audit_prefix(
+        &self,
+        prefix: &str,
+        limit: i64,
+    ) -> Result<Vec<AuditEntry>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, at, actor, kind, payload FROM audit_log WHERE kind LIKE ? ORDER BY id DESC LIMIT ?",
+        )
+        .bind(format!("{prefix}%"))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| AuditEntry {
+                id: r.get("id"),
+                at: r.get("at"),
+                actor: r.get("actor"),
+                kind: r.get("kind"),
+                payload: r.get("payload"),
+            })
+            .collect())
+    }
+
     // ---------------------------------------------------------------- settings
 
     /// Read a setting.
@@ -1895,6 +1923,35 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].actor, "operator"); // newest first
         assert!(log[1].payload.contains("qwen"));
+    }
+
+    #[tokio::test]
+    async fn audit_prefix_filter_keeps_only_matching_kinds() {
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .append_audit("system", "pr_opened", &json!({"pull_request_id": 1}))
+            .await
+            .unwrap();
+        store
+            .append_audit("scheduler", "dispatch", &json!({"worker": "qwen"}))
+            .await
+            .unwrap();
+        store
+            .append_audit("operator", "pr_merged", &json!({"pull_request_id": 1}))
+            .await
+            .unwrap();
+
+        // Only `pr_` kinds come back, newest first; the `dispatch` entry is
+        // invisible to the filter.
+        let trail = store.list_audit_prefix("pr_", 10).await.unwrap();
+        assert_eq!(trail.len(), 2);
+        assert_eq!(trail[0].kind, "pr_merged");
+        assert_eq!(trail[1].kind, "pr_opened");
+
+        // The limit applies to matching entries only.
+        let limited = store.list_audit_prefix("pr_", 1).await.unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].kind, "pr_merged");
     }
 
     #[tokio::test]

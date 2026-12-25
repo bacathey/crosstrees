@@ -485,6 +485,45 @@ export function closePullRequest(id: number): Promise<void> {
   return invoke<void>("close_pull_request", { id });
 }
 
+// ------------------------------------------------------- branch policy
+
+/** A trunk merge that did not arrive via a recorded PR (ADR 0025). */
+export interface PolicyViolation {
+  commit: string;
+  subject: string;
+}
+
+/** The high-level branch-policy state of the repo (ADR 0025). */
+export interface BranchPolicyReport {
+  trunk: string;
+  merges_checked: number;
+  violations: PolicyViolation[];
+  compliant: boolean;
+}
+
+/** Branch-policy compliance of the repo (ADR 0025): every trunk merge
+ * traceable to a recorded PR. Rejects when no repo is recorded yet. */
+export function fetchBranchPolicyReport(): Promise<BranchPolicyReport> {
+  return invoke<BranchPolicyReport>("branch_policy_report");
+}
+
+/** One PR/sync/merge audit-trail entry (ADR 0025). */
+export interface AuditTrailEntry {
+  id: number;
+  /** UTC timestamp. */
+  at: string;
+  actor: string;
+  /** One of the `pr_*` kinds: opened, synced, merged, conflict, closed… */
+  kind: string;
+  /** JSON payload with provenance (PR id, branches, commit). */
+  payload: string;
+}
+
+/** The PR/sync/merge audit trail, newest first (ADR 0025). */
+export function fetchPrAuditTrail(limit?: number): Promise<AuditTrailEntry[]> {
+  return invoke<AuditTrailEntry[]>("pr_audit_trail", { limit: limit ?? null });
+}
+
 // ---------------------------------------------------------------- fleet
 
 /** A node registry row (pairing registry == allowlist, ADR 0016). */

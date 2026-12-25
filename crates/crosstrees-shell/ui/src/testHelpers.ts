@@ -166,6 +166,14 @@ export function defaultRoute(
     pull_requests: async () => [],
     merge_pull_request: async () => "c0ffee1234567890abcdef1234567890abcdef12",
     close_pull_request: async () => null,
+    // branch policy (ADR 0025)
+    branch_policy_report: async () => ({
+      trunk: "main",
+      merges_checked: 0,
+      violations: [],
+      compliant: true,
+    }),
+    pr_audit_trail: async () => [],
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
     // fleet

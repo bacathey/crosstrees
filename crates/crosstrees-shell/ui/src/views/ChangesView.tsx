@@ -4,14 +4,19 @@
 // fetched on demand. Runs whose workspace predates this app session get an
 // honest note instead of pretending the changes exist. Below that sits the
 // local pull-request queue (ADR 0023): open PRs with merge/close actions
-// and the landed history.
+// and the landed history, then the branch-policy report and the PR/sync/
+// merge audit trail (ADR 0025) — the high-level landing record.
 import { useCallback, useEffect, useState } from "react";
 import {
   closePullRequest,
   fetchBoard,
+  fetchBranchPolicyReport,
+  fetchPrAuditTrail,
   fetchPullRequests,
   latestRunDiff,
   mergePullRequest,
+  type AuditTrailEntry,
+  type BranchPolicyReport,
   type PullRequestRow,
   type WorkOrderDetail,
 } from "../api";
@@ -23,6 +28,43 @@ const IN_FLIGHT = new Set(["dispatched", "running", "review"]);
  * their own when runs finish, so the view keeps itself current. */
 const POLL_MS = 5000;
 
+/** How many audit-trail entries the collapsible history shows. */
+const TRAIL_LIMIT = 10;
+
+/** Human labels for the `pr_*` audit kinds (ADR 0025). */
+const TRAIL_LABEL: Record<string, string> = {
+  pr_opened: "PR opened",
+  pr_open_failed: "PR open failed",
+  pr_synced: "PR synced",
+  pr_merged: "PR merged",
+  pr_merge_conflict: "merge conflict",
+  pr_merge_rejected: "merge refused",
+  pr_closed: "PR closed",
+};
+
+/** A one-line human summary of an audit entry's JSON payload: PR number,
+ * branch pair, commit — or the error when there is nothing else to show. */
+function trailDetail(entry: AuditTrailEntry): string {
+  let p: Record<string, unknown>;
+  try {
+    p = JSON.parse(entry.payload) as Record<string, unknown>;
+  } catch {
+    return entry.payload.slice(0, 80);
+  }
+  const parts: string[] = [];
+  if (p.pull_request_id != null) parts.push(`PR #${p.pull_request_id}`);
+  if (typeof p.source === "string" && typeof p.target === "string") {
+    parts.push(`${p.source} \u2192 ${p.target}`);
+  }
+  if (typeof p.commit === "string" && p.commit.length > 0) {
+    parts.push(p.commit.slice(0, 7));
+  }
+  if (parts.length === 0 && typeof p.error === "string") {
+    parts.push(p.error.slice(0, 80));
+  }
+  return parts.join(" \u00b7 ");
+}
+
 export default function ChangesView() {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +74,10 @@ export default function ChangesView() {
   const [prs, setPrs] = useState<PullRequestRow[]>([]);
   // PR action feedback (merge conflicts, close failures); null when quiet.
   const [prActionError, setPrActionError] = useState<string | null>(null);
+  // Branch policy (ADR 0025): null until a report arrives (or ever, when no
+  // repo is recorded yet); the trail is the pr_* audit history.
+  const [report, setReport] = useState<BranchPolicyReport | null>(null);
+  const [trail, setTrail] = useState<AuditTrailEntry[]>([]);
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -45,6 +91,17 @@ export default function ChangesView() {
       setPrs(await fetchPullRequests());
     } catch {
       setPrs([]);
+    }
+    try {
+      setReport(await fetchBranchPolicyReport());
+    } catch {
+      // No repo recorded yet (no run started): an honest gap, not an alarm.
+      setReport(null);
+    }
+    try {
+      setTrail(await fetchPrAuditTrail(TRAIL_LIMIT));
+    } catch {
+      setTrail([]);
     }
   }, []);
 
@@ -180,6 +237,58 @@ export default function ChangesView() {
           </ul>
         </details>
       )}
+
+      <h3>Branch policy</h3>
+      {report === null ? (
+        <p className="view-note" data-testid="policy-unavailable">
+          No branch-policy report yet — it appears once a run records the repo.
+        </p>
+      ) : (
+        <>
+          <p className="view-note">
+            Merges into {report.trunk} arrive only through recorded pull
+            requests; anything else is detected, never silent.
+          </p>
+          {report.compliant ? (
+            <p data-testid="policy-compliant">
+              {report.merges_checked === 0
+                ? `No merges into ${report.trunk} yet — nothing to check.`
+                : `✓ Compliant — all ${report.merges_checked} trunk ${
+                    report.merges_checked === 1 ? "merge" : "merges"
+                  } traceable to a PR.`}
+            </p>
+          ) : (
+            <p role="alert" className="error" data-testid="policy-violations">
+              ⚠ {report.violations.length} of {report.merges_checked} trunk
+              merges did not arrive via a pull request:
+            </p>
+          )}
+          {report.violations.length > 0 && (
+            <ul className="changes-list" data-testid="policy-violation-list">
+              {report.violations.map((v) => (
+                <li key={v.commit} data-testid={`violation-${v.commit.slice(0, 7)}`}>
+                  <code>{v.commit.slice(0, 7)}</code> {v.subject}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <details data-testid="pr-trail">
+        <summary>PR / sync / merge history ({trail.length})</summary>
+        {trail.length === 0 ? (
+          <p className="view-note">Nothing recorded yet.</p>
+        ) : (
+          <ul>
+            {trail.map((e) => (
+              <li key={e.id} data-testid={`trail-${e.id}`}>
+                <span className="badge">{TRAIL_LABEL[e.kind] ?? e.kind}</span>{" "}
+                {trailDetail(e)} <span className="view-note">{e.at}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
     </section>
   );
 }

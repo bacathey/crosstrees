@@ -628,6 +628,16 @@ async fn branch_policy_report(
     manager.branch_policy_report().await
 }
 
+/// The PR/sync/merge audit trail (ADR 0025): recent `pr_*` audit entries,
+/// newest first. `limit` defaults to 20.
+#[tauri::command]
+async fn pr_audit_trail(
+    manager: State<'_, RunManager>,
+    limit: Option<u32>,
+) -> Result<Vec<crosstrees_store::control_plane::AuditEntry>, String> {
+    manager.pr_audit_trail(limit.unwrap_or(20) as usize).await
+}
+
 /// One orchestrator chat turn; returns the final answer.
 #[tauri::command]
 async fn orchestrator_chat(
@@ -783,6 +793,7 @@ pub fn run() {
             merge_pull_request,
             close_pull_request,
             branch_policy_report,
+            pr_audit_trail,
             fleet_nodes,
             fleet_listener_url,
             fleet_issue_pair_token,

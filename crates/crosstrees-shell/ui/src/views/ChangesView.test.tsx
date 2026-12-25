@@ -162,4 +162,94 @@ describe("ChangesView", () => {
     expect(history.textContent).toContain("land the lexer");
     expect(history.textContent).toContain("c0ffee1");
   });
+
+  it("reports branch-policy compliance (ADR 0025)", async () => {
+    defaultRoute({
+      branch_policy_report: async () => ({
+        trunk: "main",
+        merges_checked: 2,
+        violations: [],
+        compliant: true,
+      }),
+    });
+    render(<ChangesView />);
+    const ok = await screen.findByTestId("policy-compliant");
+    expect(ok.textContent).toContain("2 trunk merges traceable to a PR");
+    expect(screen.queryByTestId("policy-violations")).toBeNull();
+  });
+
+  it("surfaces trunk merges that did not arrive via a PR", async () => {
+    defaultRoute({
+      branch_policy_report: async () => ({
+        trunk: "main",
+        merges_checked: 3,
+        violations: [
+          {
+            commit: "deadbeefcafe1234567890abcdef1234567890ab",
+            subject: "Merge branch 'scratch'",
+          },
+        ],
+        compliant: false,
+      }),
+    });
+    render(<ChangesView />);
+    const alert = await screen.findByTestId("policy-violations");
+    expect(alert.textContent).toContain("1 of 3 trunk merges");
+    const list = screen.getByTestId("policy-violation-list");
+    expect(list.textContent).toContain("deadbee");
+    expect(list.textContent).toContain("Merge branch 'scratch'");
+  });
+
+  it("shows an honest gap when no branch-policy report exists yet", async () => {
+    defaultRoute({
+      branch_policy_report: async () => {
+        throw new Error("no repo path recorded — start a run first");
+      },
+    });
+    render(<ChangesView />);
+    expect(await screen.findByTestId("policy-unavailable")).toBeTruthy();
+    expect(screen.queryByTestId("policy-compliant")).toBeNull();
+  });
+
+  it("lists the PR/sync/merge audit trail", async () => {
+    defaultRoute({
+      pr_audit_trail: async () => [
+        {
+          id: 3,
+          at: "2026-01-02T00:00:00Z",
+          actor: "operator",
+          kind: "pr_merged",
+          payload: JSON.stringify({
+            pull_request_id: 1,
+            source: "crosstrees/feature-2",
+            target: "main",
+            commit: "c0ffee1234567890abcdef1234567890abcdef12",
+          }),
+        },
+        {
+          id: 1,
+          at: "2026-01-01T00:00:00Z",
+          actor: "system",
+          kind: "pr_opened",
+          payload: JSON.stringify({
+            pull_request_id: 1,
+            source: "crosstrees/run-9",
+            target: "crosstrees/feature-2",
+          }),
+        },
+      ],
+    });
+    render(<ChangesView />);
+    const trail = await screen.findByTestId("pr-trail");
+    expect(trail.textContent).toContain("PR / sync / merge history (2)");
+    const merged = screen.getByTestId("trail-3");
+    expect(merged.textContent).toContain("PR merged");
+    expect(merged.textContent).toContain("PR #1");
+    expect(merged.textContent).toContain("crosstrees/feature-2 \u2192 main");
+    expect(merged.textContent).toContain("c0ffee1");
+    const opened = screen.getByTestId("trail-1");
+    expect(opened.textContent).toContain("PR opened");
+    // The trail requests a bounded number of entries.
+    expect(invokeMock).toHaveBeenCalledWith("pr_audit_trail", { limit: 10 });
+  });
 });
