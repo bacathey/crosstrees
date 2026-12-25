@@ -79,6 +79,56 @@ describe("CoordinatorView", () => {
     );
   });
 
+  it("decides a design-review gate", async () => {
+    defaultRoute({
+      blockers: async () => [
+        {
+          id: 41,
+          kind: "design_review",
+          work_order_id: 9,
+          run_id: null,
+          detail: "design review required before work starts",
+          resolved: false,
+        },
+      ],
+    });
+    render(<CoordinatorView />);
+    const note = await screen.findByLabelText("Design note for gate 41");
+    const gateRow = note.closest("li") as HTMLElement;
+    fireEvent.change(note, { target: { value: "sound design" } });
+    fireEvent.click(within(gateRow).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("review_gate_decision", {
+        checkpointId: 41,
+        approve: true,
+        note: "sound design",
+      }),
+    );
+  });
+
+  it("overrides a design-review gate", async () => {
+    defaultRoute({
+      blockers: async () => [
+        {
+          id: 42,
+          kind: "design_review",
+          work_order_id: 9,
+          run_id: null,
+          detail: "design review required before work starts",
+          resolved: false,
+        },
+      ],
+    });
+    render(<CoordinatorView />);
+    await screen.findByLabelText("Design note for gate 42");
+    fireEvent.click(screen.getByRole("button", { name: "Override" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("override_design_gate", {
+        workOrderId: 9,
+      }),
+    );
+  });
+
   it("overrides a resource-wait blocker", async () => {
     defaultRoute({
       blockers: async () => [

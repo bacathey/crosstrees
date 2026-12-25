@@ -212,6 +212,25 @@ impl RunManager {
         states::transition(from, states::WorkOrderStatus::Running)
             .map_err(|e| format!("{e} — only dispatched work orders run"))?;
 
+        // Design-review hard gate (ADR 0027): a major-module order does not
+        // start implementation work until its design review gate is decided
+        // approved. Checked before any status move — a refusal leaves the
+        // order dispatched and runnable after an override or approval.
+        let approved = self
+            .store
+            .approved_design_reviews(work_order_id)
+            .await
+            .map_err(fmt)?;
+        crosstrees_core::require_design_review(
+            crosstrees_core::is_major_module(&wo.resource_requirements),
+            approved,
+        )
+        .map_err(|e| {
+            format!(
+                "{e} — run a design review and approve its gate, or override via override_design_gate"
+            )
+        })?;
+
         // Move to running before launch so the completion drainer always
         // observes the order in flight; roll back if launch fails.
         self.store
@@ -363,6 +382,98 @@ impl RunManager {
                     "implementer_model": implementer.model,
                     "implementer_provider": implementer.provider_kind,
                     "base_ref": base_ref,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(run_id)
+    }
+
+    /// Launch a design review run for a major-module work order (ADR 0027):
+    /// the design is reviewed *before* implementation exists. The reviewer
+    /// must be dissimilar from the design's author — in v1, the configured
+    /// orchestrator model; with no orchestrator configured any real reviewer
+    /// counts as dissimilar. Same-model review requires the explicit
+    /// small-setups allowance, audited. Allowed while the order has not
+    /// started (`planned` or `approved`).
+    pub async fn launch_design_review(
+        &self,
+        work_order_id: i64,
+        params: WorkOrderRunParams,
+        allow_same_model: bool,
+    ) -> Result<i64, String> {
+        validate_repo_path(&params.repo_path).await?;
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        if from != states::WorkOrderStatus::Planned && from != states::WorkOrderStatus::Approved {
+            return Err(format!(
+                "design reviews happen before implementation work (this order is `{}`)",
+                wo.status
+            ));
+        }
+        let (author_provider, author_model) = match self.orchestrator_settings().await? {
+            Some(s) => (s.provider.key().to_string(), s.model),
+            None => (String::new(), String::new()),
+        };
+        let dissimilar = crosstrees_core::models_are_dissimilar(
+            &author_provider,
+            &author_model,
+            params.provider.key(),
+            &params.model,
+        );
+        if !dissimilar {
+            if !allow_same_model {
+                return Err(format!(
+                    "design review gate (ADR 0027): reviewer `{}` is not dissimilar from the design author `{}` — pick a different provider or model family, or allow same-model review explicitly for small setups",
+                    params.model, author_model
+                ));
+            }
+            self.store
+                .append_audit(
+                    "operator",
+                    "design_review_same_model_override",
+                    &serde_json::json!({
+                        "work_order_id": work_order_id,
+                        "reviewer_model": params.model,
+                        "author_model": author_model,
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        let goal = design_review_goal(&wo);
+        let start = StartRunParams {
+            goal,
+            provider: params.provider,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            model: params.model.clone(),
+            repo_path: params.repo_path,
+            token_budget: params.token_budget,
+            // Design reviews stay native: the verdict is read from the event
+            // stream, which a CLI tee cannot honestly provide (ADR 0021).
+            cli_agent: None,
+        };
+        let run_id = self
+            .launch_run(start, work_order_id, "design_review", None)
+            .await?;
+        self.store
+            .append_audit(
+                "operator",
+                "design_review_run_started",
+                &serde_json::json!({
+                    "work_order_id": work_order_id,
+                    "run_id": run_id,
+                    "reviewer_model": params.model,
+                    "reviewer_provider": params.provider.key(),
+                    "author_model": author_model,
+                    "author_provider": author_provider,
                 }),
             )
             .await
@@ -538,9 +649,9 @@ impl RunManager {
                     // Advance the kanban lifecycle: the work order that
                     // produced this run moves running → review/failed/cancelled.
                     let _ = stamp_work_order_lifecycle(&store, run.id, outcome_kind).await;
-                    // Adversarial review runs (ADR 0006) and test reviews
-                    // (ADR 0017) stamp their verdict: LGTM attaches evidence,
-                    // findings file a defect.
+                    // Adversarial review runs (ADR 0006), test reviews
+                    // (ADR 0017), and design reviews (ADR 0027) stamp their
+                    // verdict: LGTM attaches evidence, findings file a defect.
                     if let Ok(Some(run_row)) = store.run(run.id).await {
                         if run_row.kind == "review" || run_row.kind == "test_review" {
                             let summary = match outcome {
@@ -548,6 +659,21 @@ impl RunManager {
                                 other => format!("run ended: {other:?}"),
                             };
                             let _ = stamp_review_verdict(&store, run.id, &summary).await;
+                        } else if run_row.kind == "design_review" {
+                            let summary = match outcome {
+                                RunOutcome::FinalAnswer { content } => content.clone(),
+                                other => format!("run ended: {other:?}"),
+                            };
+                            let _ = stamp_review_verdict(&store, run.id, &summary).await;
+                            // ADR 0027: with the design review finished, the
+                            // operator decides the gate — approve unlocks
+                            // dispatch; reject sends the design back.
+                            let _ = store
+                                .raise_design_gate(
+                                    run_row.work_order_id,
+                                    "design review finished — decide the gate",
+                                )
+                                .await;
                         } else if run_row.kind == "implement" {
                             // Spike findings (ADR 0008 §1): for a spike work order the
                             // implementing run's final answer *is* the deliverable —
@@ -741,6 +867,40 @@ impl RunManager {
             .append_audit(
                 "operator",
                 "resource_gate_override",
+                &serde_json::json!({"work_order_id": work_order_id}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Operator override of the design-review hard gate (ADR 0027): let a
+    /// major-module order dispatch without a decided approved design review.
+    /// Audited with provenance; any open design-review gate resolves as
+    /// `overridden` so nothing lingers on the bird's-eye view.
+    pub async fn override_design_gate(&self, work_order_id: i64) -> Result<(), String> {
+        let wo = self
+            .store
+            .work_order_detail(work_order_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {work_order_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        states::transition(from, states::WorkOrderStatus::Dispatched)
+            .map_err(|e| format!("{e} — only gated (approved) orders override"))?;
+        self.store
+            .set_work_order_status(work_order_id, states::WorkOrderStatus::Dispatched.as_str())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .resolve_open_design_gates(work_order_id, "overridden", Some("operator override"))
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "design_gate_override",
                 &serde_json::json!({"work_order_id": work_order_id}),
             )
             .await
@@ -1696,8 +1856,10 @@ impl RunManager {
             .await
             .map_err(fmt)?
             .ok_or_else(|| format!("no checkpoint {checkpoint_id}"))?;
-        if blocker.kind != "review_gate" {
-            return Err(format!("checkpoint {checkpoint_id} is not a review gate"));
+        if blocker.kind != "review_gate" && blocker.kind != "design_review" {
+            return Err(format!(
+                "checkpoint {checkpoint_id} is neither a review gate nor a design-review gate"
+            ));
         }
         if blocker.resolved {
             return Err(format!("checkpoint {checkpoint_id} already decided"));
@@ -1730,11 +1892,20 @@ impl RunManager {
                     .map_err(fmt)?;
             }
         }
+        // ADR 0027: design-review gates carry their own audit flavor so the
+        // trail distinguishes design decisions from landing decisions.
+        let is_design = blocker.kind == "design_review";
         self.store
             .append_audit(
                 "operator",
                 if approve {
-                    "review_gate_approved"
+                    if is_design {
+                        "design_review_gate_approved"
+                    } else {
+                        "review_gate_approved"
+                    }
+                } else if is_design {
+                    "design_review_gate_rejected"
                 } else {
                     "review_gate_rejected"
                 },
@@ -1937,6 +2108,38 @@ async fn dispatch_one(
     order: &WorkOrderDetail,
     workers: &[WorkerProfile],
 ) -> Result<Option<DispatchDecision>, String> {
+    // Design-review hard gate (ADR 0027): a major-module order without a
+    // decided approved design review stays in the pool — with a
+    // first-class `design_review` blocker, mirroring resource-wait.
+    let approved = store.approved_design_reviews(order.id).await.map_err(fmt)?;
+    if crosstrees_core::require_design_review(
+        crosstrees_core::is_major_module(&order.resource_requirements),
+        approved,
+    )
+    .is_err()
+    {
+        store
+            .raise_design_gate(order.id, "design review required before work starts")
+            .await
+            .map_err(fmt)?;
+        let decision = DispatchDecision {
+            work_order_id: order.id,
+            worker: None,
+            policy,
+            rationale: "design review gate (ADR 0027): major module awaits a decided design review"
+                .to_string(),
+        };
+        store
+            .append_audit(
+                "scheduler",
+                "dispatch_decision",
+                &serde_json::to_value(&decision).unwrap_or_default(),
+            )
+            .await
+            .map_err(fmt)?;
+        return Ok(Some(decision));
+    }
+
     let ready_order =
         ReadyOrder::from_requirements(order.id, &order.title, &order.resource_requirements);
     let decision = decide(&ready_order, workers, policy);
@@ -2332,6 +2535,18 @@ fn review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
     )
 }
 
+/// The design-reviewer goal (ADR 0027): the work order *is* the design under
+/// review — no code exists yet — assessed adversarially before implementation
+/// is allowed to start, ending with an exact verdict line the drainer can
+/// parse honestly.
+fn design_review_goal(wo: &WorkOrderDetail) -> String {
+    format!(
+        "{work}\n\nYou are an adversarial design reviewer, deliberately dissimilar from whoever authored this design. No code exists yet — you are reviewing the *design* of a major module before implementation is allowed to start.\n\nAssess the design against the current state of the repository (you are on a fresh checkout of its default branch): is the decomposition sound? Are the acceptance criteria testable and complete? What boundaries, failure modes, dependencies, or resource constraints has the design missed? Be adversarial — your job is to find the reason this design will fail in implementation.\n\nEnd your review with exactly one verdict line: `REVIEW: LGTM` if the design is sound enough to build, or `CHANGES REQUESTED` followed by the specific design changes required."
+        ,
+        work = work_order_goal(wo),
+    )
+}
+
 /// The test-reviewer goal (ADR 0017 §4): the work order's own shape plus the
 /// testing protocol — review what the tests actually cover and how well, then
 /// end with an exact verdict line the drainer can parse honestly.
@@ -2365,12 +2580,13 @@ async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Resu
         .await
         .map_err(fmt)?
         .ok_or_else(|| format!("no work order {}", run.work_order_id))?;
-    // ADR 0017: code review and test review are distinct kinds; each stamps
-    // its own evidence/defect flavor so the closeout test gate is meaningful.
-    let (evidence_kind, evidence_label, defect_prefix) = if run.kind == "test_review" {
-        ("test_review", "test review", "test gaps on")
-    } else {
-        ("review", "adversarial review", "review findings on")
+    // ADR 0017/0027: code review, test review, and design review are
+    // distinct kinds; each stamps its own evidence/defect flavor so the
+    // gates that consume them stay meaningful.
+    let (evidence_kind, evidence_label, defect_prefix) = match run.kind.as_str() {
+        "test_review" => ("test_review", "test review", "test gaps on"),
+        "design_review" => ("design_review", "design review", "design findings on"),
+        _ => ("review", "adversarial review", "review findings on"),
     };
     let mut defect_id = None;
     match verdict {
@@ -5146,6 +5362,367 @@ mod tests {
         manager.approve_plan(plan.id).await.unwrap();
         let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
         assert_eq!(wo.status, "dispatched");
+    }
+
+    #[tokio::test]
+    async fn design_gate_blocks_dispatch_until_approved() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "scheduler core",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"capabilities": ["rust"], "major_module": true}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        store
+            .upsert_worker_profile(
+                "rusty",
+                &caps(&["rust"]),
+                &caps(&["rust"]),
+                None,
+                "{}",
+                true,
+            )
+            .await
+            .unwrap();
+        manager
+            .set_dispatch_policy(crosstrees_core::DispatchPolicyKind::CapabilityMatch)
+            .await
+            .unwrap();
+
+        // Pass 1: the hard gate refuses; a design_review blocker surfaces.
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].worker, None);
+        assert!(decisions[0].rationale.contains("design review"));
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "approved",
+            "gated order stays in the pool"
+        );
+        let blockers = manager.blockers().await.unwrap();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].kind, "design_review");
+
+        // Pass 2: the blocker is not duplicated.
+        manager.dispatch_ready().await.unwrap();
+        assert_eq!(manager.blockers().await.unwrap().len(), 1);
+
+        // The operator decides the gate: approval unlocks dispatch.
+        let gate = store
+            .raise_design_gate(wo.id, "design review")
+            .await
+            .unwrap();
+        manager
+            .review_gate_decision(gate.id, true, Some("sound design"))
+            .await
+            .unwrap();
+        let audit = store.list_audit(30).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "design_review_gate_approved"),
+            "gate decision audited"
+        );
+
+        let decisions = manager.dispatch_ready().await.unwrap();
+        assert!(decisions[0].worker.is_some(), "gate cleared, worker picked");
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "dispatched"
+        );
+        assert!(manager.blockers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn design_gate_rejection_keeps_order_gated_and_overrides_work() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "scheduler core",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"major_module": true}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+
+        // Rejection: audited, order stays gated (no transition forced).
+        let gate = store
+            .raise_design_gate(wo.id, "design review")
+            .await
+            .unwrap();
+        manager
+            .review_gate_decision(gate.id, false, Some("rethink boundaries"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "approved"
+        );
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit
+            .iter()
+            .any(|e| e.kind == "design_review_gate_rejected"));
+        assert_eq!(store.approved_design_reviews(wo.id).await.unwrap(), 0);
+
+        // Operator override: dispatched anyway, gates resolved, audited.
+        store.raise_design_gate(wo.id, "re-review").await.unwrap();
+        manager.override_design_gate(wo.id).await.unwrap();
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "dispatched"
+        );
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "design_gate_override" && e.actor == "operator"),
+            "override audited"
+        );
+        // A dispatched order can't be overridden again.
+        let err = manager.override_design_gate(wo.id).await.unwrap_err();
+        assert!(err.contains("only gated"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn design_review_runs_guard_status_and_dissimilarity() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "scheduler core",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"major_module": true}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+
+        // No orchestrator configured: any real reviewer is dissimilar.
+        let run_id = manager
+            .launch_design_review(wo.id, review_params(&repo, "claude-x"), false)
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "design_review");
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "approved",
+            "design review never moves the order"
+        );
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "design_review_run_started"));
+
+        // Started orders get no design review (work already underway).
+        store.set_work_order_status(wo.id, "running").await.unwrap();
+        let err = manager
+            .launch_design_review(wo.id, review_params(&repo, "other"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before implementation"), "{err}");
+
+        // Orchestrator configured: same-model review refused unless allowed.
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        manager
+            .set_orchestrator_settings("openai", "http://127.0.0.1:9/v1", None, "gpt-author")
+            .await
+            .unwrap();
+        let err = manager
+            .launch_design_review(wo.id, review_params(&repo, "gpt-reviewer"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not dissimilar"), "{err}");
+        let run_id = manager
+            .launch_design_review(wo.id, review_params(&repo, "gpt-reviewer"), true)
+            .await
+            .unwrap();
+        assert!(run_id > 0);
+        let audit = store.list_audit(30).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "design_review_same_model_override"),
+            "same-model allowance audited"
+        );
+        // A dissimilar reviewer never needs the allowance.
+        store
+            .set_work_order_status(wo.id, "approved")
+            .await
+            .unwrap();
+        manager
+            .launch_design_review(wo.id, review_params(&repo, "claude-z"), false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn implement_run_refused_until_design_gate_approved() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "scheduler core",
+                "",
+                &[],
+                &[],
+                0,
+                r#"{"major_module": true}"#,
+            )
+            .await
+            .unwrap();
+        store
+            .set_work_order_status(wo.id, "dispatched")
+            .await
+            .unwrap();
+
+        // No decided design review: the implement run is refused, and the
+        // order stays dispatched (runnable once the gate clears).
+        let err = manager
+            .run_work_order(wo.id, review_params(&repo, "m"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("design review gate"), "{err}");
+        assert_eq!(
+            store
+                .work_order_detail(wo.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "dispatched"
+        );
+
+        // Approved gate: the run starts.
+        let gate = store
+            .raise_design_gate(wo.id, "design review")
+            .await
+            .unwrap();
+        manager
+            .review_gate_decision(gate.id, true, None)
+            .await
+            .unwrap();
+        manager
+            .run_work_order(wo.id, review_params(&repo, "m"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn design_review_verdicts_stamp_evidence_or_defects() {
+        let (store, _manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "scheduler core", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // LGTM: design_review evidence.
+        let run = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-x", "design_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(&store, run.id, "Sound decomposition.\nREVIEW: LGTM")
+            .await
+            .unwrap();
+        let evidence = store.list_evidence(wo.id).await.unwrap();
+        assert!(evidence.iter().any(|e| e.kind == "design_review"));
+
+        // Findings: an open defect titled from the design flavor.
+        let run2 = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-x", "design_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(
+            &store,
+            run2.id,
+            "Boundaries unclear.\nCHANGES REQUESTED: define the sync protocol",
+        )
+        .await
+        .unwrap();
+        let defects = store.list_defects(project.id, true).await.unwrap();
+        assert_eq!(defects.len(), 1);
+        assert!(
+            defects[0].title.contains("design findings on"),
+            "{}",
+            defects[0].title
+        );
     }
 
     #[tokio::test]

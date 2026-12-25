@@ -160,6 +160,7 @@ export function defaultRoute(
     answer_clarification: async () => null,
     review_gate_decision: async () => null,
     launch_review_run: async () => 77,
+    launch_design_review: async () => 78,
     close_work_order: async () => null,
     // pull requests (ADR 0023)
     pull_requests: async () => [],

@@ -12,13 +12,13 @@ pub mod states;
 pub use blockers::{Blocker, BlockerKind};
 pub use firewall::{merge_patterns, path_is_sensitive, scan_payload, DEFAULT_SENSITIVE_PATTERNS};
 pub use policy::{
-    decide, model_family, models_are_dissimilar, parse_resource_map, resources_satisfied,
-    validate_estimate, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerPick, WorkerProfile,
-    ESTIMATE_CONFIDENCES,
+    decide, is_major_module, model_family, models_are_dissimilar, parse_resource_map,
+    resources_satisfied, validate_estimate, DispatchDecision, DispatchPolicyKind, ReadyOrder,
+    WorkerPick, WorkerProfile, ESTIMATE_CONFIDENCES,
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
 pub use states::{
-    require_closeout_evidence, require_closeout_for, require_review_gate_cleared,
-    require_spike_closeout, require_test_evidence, transition, transition_defect, transition_plan,
-    DefectStatus, PlanStatus, TransitionError, WorkOrderStatus,
+    require_closeout_evidence, require_closeout_for, require_design_review,
+    require_review_gate_cleared, require_spike_closeout, require_test_evidence, transition,
+    transition_defect, transition_plan, DefectStatus, PlanStatus, TransitionError, WorkOrderStatus,
 };

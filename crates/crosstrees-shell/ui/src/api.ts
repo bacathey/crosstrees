@@ -145,6 +145,19 @@ export interface WorkOrderDetail {
   kind?: string;
 }
 
+/**
+ * Does the work order declare itself a major module (ADR 0027)? The flag
+ * lives in the `resource_requirements` blob; garbage degrades to false.
+ */
+export function isMajorModule(order: WorkOrderDetail): boolean {
+  try {
+    const v = JSON.parse(order.resource_requirements);
+    return v?.major_module === true;
+  } catch {
+    return false;
+  }
+}
+
 /** A milestone with derived progress (ADR 0008 §1). */
 export interface MilestoneProgress {
   id: number;
@@ -301,6 +314,37 @@ export function resolveDefect(id: number): Promise<void> {
 /** Operator override of the resource-wait hard gate (ADR 0010). */
 export function overrideResourceGate(workOrderId: number): Promise<void> {
   return invoke<void>("override_resource_gate", { workOrderId });
+}
+
+/** Operator override of the design-review hard gate (ADR 0027). */
+export function overrideDesignGate(workOrderId: number): Promise<void> {
+  return invoke<void>("override_design_gate", { workOrderId });
+}
+
+/**
+ * Launch a design review run for a major-module work order (ADR 0027).
+ * The reviewer must be dissimilar from the design author (the coordinator
+ * model) unless `allowSameModel` explicitly permits self-review.
+ */
+export function launchDesignReview(args: {
+  workOrderId: number;
+  provider?: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+  repoPath: string;
+  allowSameModel: boolean;
+}): Promise<number> {
+  return invoke<number>("launch_design_review", {
+    workOrderId: args.workOrderId,
+    provider: args.provider ?? "openai",
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+    repoPath: args.repoPath,
+    tokenBudget: null,
+    allowSameModel: args.allowSameModel,
+  });
 }
 
 /** The operator answers a clarification question (ADR 0013). */

@@ -16,6 +16,8 @@ export const KIND_LABEL: Record<string, string> = {
   clarification: "Clarification needed",
   resource_wait: "Waiting on resource",
   review_gate: "Review gate",
+  design_review: "Design review gate",
+  dangerous_command: "Dangerous command blocked",
   dependency_wait: "Waiting on dependency",
   budget_halt: "Budget halted",
   failed_check: "Check failed",

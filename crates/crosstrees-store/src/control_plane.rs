@@ -1082,6 +1082,70 @@ impl Store {
         Ok(())
     }
 
+    // -------------------------------------------------- design review gate
+
+    /// Raise the design-review gate for a work order (checkpoint kind
+    /// `design_review`, ADR 0027). Idempotent: an order with an open gate
+    /// keeps the existing checkpoint rather than stacking duplicates.
+    pub async fn raise_design_gate(
+        &self,
+        work_order_id: i64,
+        label: &str,
+    ) -> Result<BlockerRow, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, run_id, work_order_id, kind, payload, resolved_at FROM checkpoints \
+             WHERE work_order_id = ? AND kind = 'design_review' AND resolved_at IS NULL \
+             ORDER BY id LIMIT 1",
+        )
+        .bind(work_order_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = rows.as_ref() {
+            return Ok(blocker_from_row(row));
+        }
+        self.raise_blocker("design_review", Some(work_order_id), None, label)
+            .await
+    }
+
+    /// How many design-review gates for a work order have been decided
+    /// **approved** (ADR 0027) — the count `require_design_review` consumes.
+    pub async fn approved_design_reviews(&self, work_order_id: i64) -> Result<usize, StoreError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) FROM checkpoints \
+             WHERE work_order_id = ? AND kind = 'design_review' AND resolved_at IS NOT NULL \
+             AND json_extract(payload, '$.verdict') = 'approved'",
+        )
+        .bind(work_order_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let n: i64 = row.get(0);
+        Ok(n.max(0) as usize)
+    }
+
+    /// Resolve every open design-review gate for a work order with a verdict
+    /// (used by the operator override so no gate lingers). Returns the count.
+    pub async fn resolve_open_design_gates(
+        &self,
+        work_order_id: i64,
+        verdict: &str,
+        note: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id FROM checkpoints WHERE work_order_id = ? \
+             AND kind = 'design_review' AND resolved_at IS NULL",
+        )
+        .bind(work_order_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut n = 0;
+        for row in &rows {
+            let id: i64 = row.get(0);
+            self.resolve_review_gate(id, verdict, note).await?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// All unresolved blockers, oldest first (bird's-eye view).
     pub async fn list_open_blockers(&self) -> Result<Vec<BlockerRow>, StoreError> {
         let rows = sqlx::query(
@@ -1857,5 +1921,44 @@ mod tests {
                 .as_deref(),
             Some("manual_assign_only")
         );
+    }
+
+    #[tokio::test]
+    async fn design_gate_is_idempotent_and_counts_only_approved() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "major module", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Raising twice keeps one open gate.
+        let g1 = store
+            .raise_design_gate(wo.id, "design review")
+            .await
+            .unwrap();
+        let g2 = store
+            .raise_design_gate(wo.id, "design review")
+            .await
+            .unwrap();
+        assert_eq!(g1.id, g2.id);
+        assert_eq!(store.approved_design_reviews(wo.id).await.unwrap(), 0);
+
+        // A rejection does not clear the gate.
+        store
+            .resolve_review_gate(g1.id, "rejected", Some("redo the design"))
+            .await
+            .unwrap();
+        assert_eq!(store.approved_design_reviews(wo.id).await.unwrap(), 0);
+
+        // A fresh gate decided approved clears it — and stacking works: a
+        // second review cycle raises a new gate independently.
+        let g3 = store.raise_design_gate(wo.id, "re-review").await.unwrap();
+        assert_ne!(g3.id, g1.id);
+        store
+            .resolve_review_gate(g3.id, "approved", Some("lgtm"))
+            .await
+            .unwrap();
+        assert_eq!(store.approved_design_reviews(wo.id).await.unwrap(), 1);
     }
 }

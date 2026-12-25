@@ -232,6 +232,46 @@ describe("WorkView", () => {
     ).toBe(false);
   });
 
+  it("launches a design review for a major module (ADR 0027)", async () => {
+    defaultRoute({
+      board: async () => [
+        {
+          ...order(7, "scheduler core", "approved"),
+          resource_requirements: '{"major_module": true}',
+        },
+      ],
+    });
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+      }),
+    );
+    render(<WorkView />);
+    const board = await screen.findByTestId("board");
+    expect(screen.getByTestId("major-7")).toBeTruthy();
+    const ready = board.querySelector('[data-column="Ready"]');
+    fireEvent.click(
+      within(ready as HTMLElement).getByRole("button", { name: "Design review" }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "launch_design_review",
+        expect.objectContaining({
+          workOrderId: 7,
+          model: "qwen2.5-coder:7b",
+          repoPath: "/home/op/src/game",
+          allowSameModel: false,
+        }),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("launches an adversarial review with the coordinator's settings", async () => {
     defaultRoute({
       get_orchestrator_settings: async () => ({

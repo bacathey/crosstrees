@@ -51,6 +51,19 @@ pub fn resources_satisfied(requested: &[(String, f64)], supply: &[(String, f64)]
     })
 }
 
+/// The design-review flag (ADR 0027): does the work order declare itself a
+/// **major module**? The flag lives in the order's `resource_requirements`
+/// JSON blob (`{"major_module": true, ...}`) — the order's existing
+/// free-form requirements document, so no schema change is needed. This is
+/// the single reader of the flag; the orchestrator sets it at decomposition
+/// and the operator may override.
+pub fn is_major_module(resource_requirements: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(resource_requirements)
+        .ok()
+        .and_then(|v| v.get("major_module").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// The confidence labels an effort estimate may carry (ADR 0012, Q6).
 pub const ESTIMATE_CONFIDENCES: [&str; 3] = ["low", "medium", "high"];
 
@@ -119,6 +132,9 @@ pub struct ReadyOrder {
     pub cost_cap_per_mtok: Option<f64>,
     /// Resource requirements (ADR 0010): class → amount needed.
     pub required_resources: Vec<(String, f64)>,
+    /// Major-module declaration (ADR 0027): the order gates dispatch on a
+    /// decided design review.
+    pub major_module: bool,
 }
 
 impl ReadyOrder {
@@ -148,12 +164,17 @@ impl ReadyOrder {
                     .collect()
             })
             .unwrap_or_default();
+        let major_module = v
+            .get("major_module")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         ReadyOrder {
             id,
             title: title.to_string(),
             required_capabilities,
             cost_cap_per_mtok,
             required_resources,
+            major_module,
         }
     }
 }
@@ -400,6 +421,7 @@ mod tests {
             required_capabilities: caps.iter().map(|s| s.to_string()).collect(),
             cost_cap_per_mtok: cap,
             required_resources: Vec::new(),
+            major_module: false,
         }
     }
 
@@ -549,6 +571,26 @@ mod tests {
         let ro = ReadyOrder::from_requirements(3, "t", "not json");
         assert!(ro.required_capabilities.is_empty());
         assert_eq!(ro.cost_cap_per_mtok, None);
+    }
+
+    #[test]
+    fn major_module_flag_parsing() {
+        // ADR 0027: the declaration lives in the requirements blob.
+        assert!(is_major_module(r#"{"major_module": true}"#));
+        assert!(!is_major_module(r#"{"major_module": false}"#));
+        assert!(is_major_module(
+            r#"{"capabilities": ["rust"], "major_module": true}"#
+        ));
+        // Absent flag, non-bool flag, and garbage all degrade to false.
+        assert!(!is_major_module("{}"));
+        assert!(!is_major_module(r#"{"major_module": "yes"}"#));
+        assert!(!is_major_module("not json"));
+        assert!(!is_major_module(""));
+
+        let ro = ReadyOrder::from_requirements(7, "t", r#"{"major_module": true}"#);
+        assert!(ro.major_module);
+        let ro = ReadyOrder::from_requirements(7, "t", "{}");
+        assert!(!ro.major_module);
     }
 
     #[test]

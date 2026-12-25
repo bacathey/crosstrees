@@ -419,6 +419,56 @@ async fn override_resource_gate(
     manager.override_resource_gate(work_order_id).await
 }
 
+/// Operator override of the design-review hard gate (ADR 0027): dispatch a
+/// major-module order without a decided approved design review.
+#[tauri::command]
+async fn override_design_gate(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+) -> Result<(), String> {
+    manager.override_design_gate(work_order_id).await
+}
+
+/// Launch a design review run for a major-module work order (ADR 0027).
+/// The reviewer must be dissimilar from the design author (the configured
+/// orchestrator model) unless `allow_same_model` explicitly permits
+/// self-review for small setups.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn launch_design_review(
+    manager: State<'_, RunManager>,
+    work_order_id: i64,
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    repo_path: String,
+    token_budget: Option<u64>,
+    allow_same_model: bool,
+) -> Result<i64, String> {
+    let kind = match provider.as_deref() {
+        None | Some("") => crosstrees_harness::ProviderKind::default(),
+        Some(s) => crosstrees_harness::ProviderKind::parse(s)
+            .ok_or_else(|| format!("unknown provider {s:?} — use \"openai\" or \"anthropic\""))?,
+    };
+    manager
+        .launch_design_review(
+            work_order_id,
+            WorkOrderRunParams {
+                provider: kind,
+                base_url,
+                api_key,
+                model,
+                repo_path: std::path::PathBuf::from(repo_path),
+                token_budget,
+                // Design reviews stay native (ADR 0021 honesty posture).
+                cli_agent: None,
+            },
+            allow_same_model,
+        )
+        .await
+}
+
 /// The operator answers a clarification question (ADR 0013).
 #[tauri::command]
 async fn answer_clarification(
@@ -712,6 +762,8 @@ pub fn run() {
             evidence,
             attach_evidence_note,
             override_resource_gate,
+            override_design_gate,
+            launch_design_review,
             answer_clarification,
             review_gate_decision,
             delivery_summary,

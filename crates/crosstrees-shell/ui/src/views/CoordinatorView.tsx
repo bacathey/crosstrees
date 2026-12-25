@@ -18,6 +18,7 @@ import {
   sendDirective,
   triageDefect,
   overrideResourceGate,
+  overrideDesignGate,
   type BlockerRow,
   type DefectRow,
   type PlanRow,
@@ -117,6 +118,18 @@ export default function CoordinatorView() {
     setError(null);
     try {
       await overrideResourceGate(workOrderId);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // Operator override of the design-review gate (ADR 0027): dispatch a
+  // major-module order without a decided design review; audited backend-side.
+  const onDesignOverride = async (workOrderId: number) => {
+    setError(null);
+    try {
+      await overrideDesignGate(workOrderId);
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -232,6 +245,26 @@ export default function CoordinatorView() {
                     <button onClick={() => void onOverride(b.work_order_id as number)}>
                       Override
                     </button>
+                  )}
+                  {b.kind === "design_review" && (
+                    <>
+                      <input
+                        aria-label={`Design note for gate ${b.id}`}
+                        value={answers[b.id] ?? ""}
+                        onChange={(e) =>
+                          setAnswers((prev) => ({ ...prev, [b.id]: e.target.value }))
+                        }
+                        placeholder="Design note (optional)…" />{" "}
+                      <button onClick={() => void onGateDecision(b, true)}>Approve</button>{" "}
+                      <button onClick={() => void onGateDecision(b, false)}>
+                        Request changes
+                      </button>{" "}
+                      {b.work_order_id !== null && (
+                        <button onClick={() => void onDesignOverride(b.work_order_id as number)}>
+                          Override
+                        </button>
+                      )}
+                    </>
                   )}
                   {b.kind === "review_gate" && (
                     <>

@@ -287,6 +287,22 @@ pub fn require_review_gate_cleared(open_review_gates: usize) -> Result<(), Strin
     }
 }
 
+/// The design-review gate (ADR 0027): a work order that declares itself a
+/// major module may not start implementation work until a `design_review`
+/// gate for it has been decided **approved**. The gate itself is a
+/// `design_review` checkpoint; this is the pure check the dispatch pass and
+/// the implement-run start apply before letting work begin.
+pub fn require_design_review(
+    major_module: bool,
+    approved_design_reviews: usize,
+) -> Result<(), String> {
+    if !major_module || approved_design_reviews > 0 {
+        Ok(())
+    } else {
+        Err("design review gate (ADR 0027): major modules require a decided design review before work starts".into())
+    }
+}
+
 /// The mandatory-tests gate (ADR 0017): a work order closes only with test
 /// evidence — either recorded `test_output` (tests ran) or a passed
 /// `test_review` (a dissimilar model reviewed coverage/efficacy/gaps). Any
@@ -348,6 +364,17 @@ mod tests {
         assert!(require_review_gate_cleared(0).is_ok());
         let err = require_review_gate_cleared(1).unwrap_err();
         assert!(err.contains("review gate"), "{err}");
+    }
+
+    #[test]
+    fn design_review_gates_major_modules_only() {
+        // ADR 0027: ordinary work is never gated.
+        assert!(require_design_review(false, 0).is_ok());
+        // A major module without a decided approved design review is refused.
+        let err = require_design_review(true, 0).unwrap_err();
+        assert!(err.contains("design review gate"), "{err}");
+        // One approved decision clears it.
+        assert!(require_design_review(true, 1).is_ok());
     }
 
     #[test]

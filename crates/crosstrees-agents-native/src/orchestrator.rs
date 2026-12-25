@@ -765,7 +765,7 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
         ),
         (
             "create_work_order",
-            "Create a draft work order with acceptance criteria, dependencies and required capabilities. kind=\"spike\" marks time-boxed exploration (closes with findings, not code); milestone_id places it in a pipeline milestone.",
+            "Create a draft work order with acceptance criteria, dependencies and required capabilities. kind=\"spike\" marks time-boxed exploration (closes with findings, not code); milestone_id places it in a pipeline milestone. major_module=true marks a major module (ADR 0027): it may not dispatch or start implementation until a design review by a dissimilar model is decided approved — set it for the design of any significant, hard-to-reverse module.",
             json!({"type": "object", "properties": {
                 "title": {"type": "string"},
                 "body": {"type": "string"},
@@ -777,6 +777,7 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
                 "plan_id": {"type": "integer"},
                 "milestone_id": {"type": "integer"},
                 "kind": {"type": "string", "enum": ["task", "spike"]},
+                "major_module": {"type": "boolean"},
             }, "required": ["title"]}),
         ),
         (
@@ -928,6 +929,12 @@ fn resource_requirements(args: &Value) -> String {
     }
     if let Some(cap) = args.get("cost_cap_per_mtok").and_then(Value::as_f64) {
         obj.insert("cost_cap_per_mtok".into(), json!(cap));
+    }
+    // ADR 0027: the major-module declaration rides in the same blob.
+    if let Some(true_flag) = args.get("major_module").and_then(Value::as_bool) {
+        if true_flag {
+            obj.insert("major_module".into(), json!(true));
+        }
     }
     Value::Object(obj).to_string()
 }
@@ -1168,6 +1175,41 @@ mod tests {
         let ready = store.ready_queue(1).await.unwrap();
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn create_work_order_carries_major_module_flag() {
+        let (store, orch) = setup().await;
+        store.create_active_project("p").await.unwrap();
+        let tools = orch.tools();
+        let maker = find_tool(&tools, "create_work_order");
+        maker
+            .execute(
+                &json!({"title": "the module", "major_module": true}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        let plain = maker
+            .execute(&json!({"title": "a plain order"}), &ctx())
+            .await
+            .unwrap();
+        assert!(plain.contains("#"), "{plain}");
+
+        let orders = store.list_work_orders(1).await.unwrap();
+        let major = orders
+            .iter()
+            .find(|o| o.title == "the module")
+            .expect("major-module order created");
+        assert!(
+            crosstrees_core::is_major_module(&major.resource_requirements),
+            "the flag rides in the requirements blob: {}",
+            major.resource_requirements
+        );
+        let plain_order = orders.iter().find(|o| o.title == "a plain order").unwrap();
+        assert!(!crosstrees_core::is_major_module(
+            &plain_order.resource_requirements
+        ));
     }
 
     #[tokio::test]

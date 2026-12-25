@@ -11,6 +11,8 @@ import {
   fetchBoard,
   fetchEvidence,
   fetchOrchestratorSettings,
+  isMajorModule,
+  launchDesignReview,
   reviewWorkOrder,
   runWorkOrder,
   type EvidenceRow,
@@ -311,6 +313,35 @@ export default function WorkView({
     }
   };
 
+  // Design review (ADR 0027): major-module orders are reviewed *before*
+  // implementation starts. The reviewer must be dissimilar from the design
+  // author (the coordinator model), so the reviewer model comes from the run
+  // console's settings, not the coordinator's.
+  const onDesignReview = async (id: number) => {
+    setError(null);
+    const s = loadRunSettings();
+    if (s === null || s.repoPath.trim() === "") {
+      setError(
+        "No run settings yet — open the console and configure the repository and endpoint first.",
+      );
+      return;
+    }
+    try {
+      await launchDesignReview({
+        workOrderId: id,
+        provider: s.provider,
+        baseUrl: s.baseUrl,
+        apiKey: s.apiKey.trim() === "" ? null : s.apiKey.trim(),
+        model: s.model,
+        repoPath: s.repoPath,
+        allowSameModel,
+      });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const onDispatch = async () => {
     try {
       await dispatchReady();
@@ -362,6 +393,11 @@ export default function WorkView({
                   <strong>#{o.id} {o.title}</strong>
                   <span className="card-status">{o.status}</span>
                   {o.kind === "spike" && <span className="card-spike">spike</span>}
+                  {isMajorModule(o) && (
+                    <span className="card-spike" data-testid={`major-${o.id}`}>
+                      major module
+                    </span>
+                  )}
                   {o.estimated_hours !== null && (
                     <span className="card-estimate">
                       ~{o.estimated_hours}h est · {o.estimate_confidence}
@@ -371,6 +407,12 @@ export default function WorkView({
                   {o.status === "dispatched" && (
                     <button onClick={() => void onRunOrder(o.id)}>Run</button>
                   )}
+                  {(o.status === "planned" || o.status === "approved") &&
+                    isMajorModule(o) && (
+                      <button onClick={() => void onDesignReview(o.id)}>
+                        Design review
+                      </button>
+                    )}
                   {o.status === "review" && (
                     <>
                       {/* Spikes deliver findings, not code (ADR 0008) — a code
