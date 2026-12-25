@@ -126,7 +126,9 @@ resource waits (with an audited override), and review gates.
 
 ## 9. What's next
 
-- **Changes** view — in-flight source diffs that haven't landed yet.
+- **Changes** view — in-flight source diffs that haven't landed yet, the
+  local pull-request queue, and the branch-policy report with the
+  PR/sync/merge history.
 - **Statistics** — estimates vs. actuals, burn-down, risk signals.
 - **Fleet** — run work on another machine: see
   [FLEET.md](FLEET.md) for the two-machine quickstart (pairing, dispatch,
