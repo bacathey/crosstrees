@@ -3,7 +3,7 @@
 // current step's UI, forward/back navigation lives in the footer, and the
 // right-panel checklist acts as clickable navigation (and remembers where
 // you are).
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import SetupChecklist from "./SetupChecklist";
 import type { SetupStep } from "./SetupChecklist";
 import ModelSetup from "./steps/ModelSetup";
@@ -22,12 +22,15 @@ export default function ProjectSetupWizard({
   projectName,
   onReply,
   onComplete,
+  footerExtra,
 }: {
   projectName: string;
   /** Fired after each coordinator reply during grilling (content re-check). */
   onReply?: () => void;
   /** Fired when the wizard's final step (grilling) completes. */
   onComplete?: () => void;
+  /** Optional action rendered right-justified in the footer nav row. */
+  footerExtra?: ReactNode;
 }) {
   const [currentStep, setCurrentStep] = useState<SetupStep>("coordinator-model");
   const [completedSteps, setCompletedSteps] = useState<Set<SetupStep>>(new Set());
@@ -108,6 +111,9 @@ export default function ProjectSetupWizard({
           >
             Next →
           </button>
+          {footerExtra !== undefined && (
+            <div className="wizard-footer-extra">{footerExtra}</div>
+          )}
         </footer>
       </div>
 

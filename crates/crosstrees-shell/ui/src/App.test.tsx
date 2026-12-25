@@ -218,6 +218,11 @@ describe("App", () => {
     });
     render(<App />);
     await screen.findByRole("heading", { name: /Setting up “Alpha”/ });
+    // The skip link is right-justified in the wizard footer nav row, across
+    // from the Back/Next buttons.
+    const nav = screen.getByTestId("wizard-back").closest(".wizard-navigation");
+    expect(nav).toBeTruthy();
+    expect(nav?.contains(screen.getByTestId("skip-init"))).toBe(true);
     fireEvent.click(screen.getByTestId("skip-init"));
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });

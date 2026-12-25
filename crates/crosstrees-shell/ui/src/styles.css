@@ -1101,6 +1101,14 @@ h1 {
   border-top: 1px solid #30363d;
 }
 
+/* Right-justified slot in the nav row (e.g. the skip-setup link), facing
+   the Back/Next buttons across the footer. */
+.wizard-footer-extra {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
 .wizard-nav-button {
   background: #21262d;
   border: 1px solid #30363d;

@@ -98,16 +98,16 @@ export default function ProjectView({
           projectName={projectName}
           onReply={() => void check()}
           onComplete={() => void check()}
+          footerExtra={
+            <button
+              className="link-button"
+              data-testid="skip-init"
+              onClick={() => setSkipped(true)}
+            >
+              skip setup — open the dashboard
+            </button>
+          }
         />
-        <p className="view-note">
-          <button
-            className="link-button"
-            data-testid="skip-init"
-            onClick={() => setSkipped(true)}
-          >
-            skip setup — open the dashboard
-          </button>
-        </p>
       </section>
     );
   }
