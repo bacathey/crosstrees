@@ -4,6 +4,7 @@
 // once the conversation produces content). A simple conversation with the
 // coordinator's model: describe what you want to build.
 import { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   fetchOrchestratorSettings,
   saveOrchestratorSettings,
@@ -157,16 +158,49 @@ export default function WelcomeChat({
                   <p className="view-note" style={{ fontSize: '0.85rem', margin: '0 0 0.8rem' }}>
                     Select a model file from your disk. Crosstrees will host it locally.
                   </p>
-                  <label>
-                    Model file path
-                    <input
-                      aria-label="Local model file path"
-                      data-testid="local-model-path"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="/path/to/model.gguf or model name"
-                    />
-                  </label>
+                  <div className="file-picker-row">
+                    <label style={{ flex: 1 }}>
+                      Model file
+                      <input
+                        aria-label="Local model file path"
+                        data-testid="local-model-path"
+                        value={model}
+                        onChange={(e) => setModel(e.target.value)}
+                        placeholder="Click Browse to select a model file…"
+                        readOnly
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="browse-button"
+                      data-testid="browse-model-file"
+                      onClick={async () => {
+                        try {
+                          const selected = await open({
+                            multiple: false,
+                            directory: false,
+                            filters: [
+                              {
+                                name: "Model files",
+                                extensions: ["gguf", "ggml", "bin", "safetensors", "model"],
+                              },
+                              {
+                                name: "All files",
+                                extensions: ["*"],
+                              },
+                            ],
+                          });
+                          if (selected && typeof selected === "string") {
+                            setModel(selected);
+                          }
+                        } catch (e) {
+                          console.error("File dialog error:", e);
+                        }
+                      }}
+                    >
+                      Browse…
+                    </button>
+                  </div>
                   <label>
                     Base URL (optional, defaults to localhost:11434)
                     <input

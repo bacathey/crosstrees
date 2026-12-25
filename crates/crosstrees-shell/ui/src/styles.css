@@ -853,6 +853,33 @@ h1 {
   border-color: #8b949e;
 }
 
+.file-picker-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.file-picker-row label {
+  flex: 1;
+}
+
+.browse-button {
+  background: #21262d;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.4rem 0.8rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.browse-button:hover {
+  background: #30363d;
+  border-color: #8b949e;
+}
+
 .setup-actions button[type="submit"] {
   background: #238636;
   color: #fff;
