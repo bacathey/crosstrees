@@ -34,6 +34,10 @@ describe("App", () => {
     // The active project's dashboard opens without a click.
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
     expect(screen.queryByTestId("welcome-chat")).toBeNull();
+    // The sidebar shows the project's stage (no milestones → initializing).
+    expect(screen.getByTestId("active-sprint").textContent).toContain(
+      "Project initialization",
+    );
   });
 
   it("activates and opens a project when selected", async () => {
@@ -53,7 +57,7 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });
 
-  it("creates a project from the sidebar and opens it", async () => {
+  it("creates a project from the sidebar and opens its setup chat", async () => {
     const projects: ProjectRow[] = [];
     defaultRoute({
       projects_list: async () => projects,
@@ -62,6 +66,9 @@ describe("App", () => {
         projects.push(created);
         return created;
       },
+      // A fresh project has nothing in it: no board, no plans.
+      board: async () => [],
+      plans: async () => [],
     });
     render(<App />);
     await screen.findByTestId("welcome-chat");
@@ -75,9 +82,78 @@ describe("App", () => {
         name: "Game Engine",
       }),
     );
-    // The new project appears in the sidebar and its dashboard opens.
+    // The new project appears in the sidebar; the main panel is the simple
+    // setup chat — no dashboard clutter at this stage.
     expect(await screen.findByTestId("project-select-1")).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: /Setting up “Game Engine”/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Dashboard" })).toBeNull();
+    // The sidebar conveys the project's stage honestly.
+    expect(screen.getByTestId("active-sprint").textContent).toContain(
+      "Project initialization",
+    );
+  });
+
+  it("an empty project's setup chat gives way to the dashboard once content exists", async () => {
+    // The coordinator's conversation produces a plan mid-chat; the next
+    // re-check flips the surface to the standard dashboard.
+    let hasContent = false;
+    defaultRoute({
+      projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
+      board: async () => [],
+      plans: async () =>
+        hasContent
+          ? [{ id: 5, project_id: 1, title: "Parser pipeline", status: "in_review" }]
+          : [],
+      orchestrator_chat: async () => {
+        hasContent = true;
+        return "here is the plan skeleton";
+      },
+    });
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByTestId("chat-input"), {
+      target: { value: "a game engine with ECS" },
+    });
+    fireEvent.click(screen.getByTestId("chat-send"));
+    // The reply lands and the re-check finds the new plan: dashboard.
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("skip setup reveals the standard dashboard", async () => {
+    defaultRoute({
+      projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
+      board: async () => [],
+      plans: async () => [],
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: /Setting up “Alpha”/ });
+    fireEvent.click(screen.getByTestId("skip-init"));
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("switching projects resets the workspace to the new project's dashboard", async () => {
+    defaultRoute({
+      projects_list: async () => [
+        { id: 1, name: "Alpha", is_active: false },
+        { id: 2, name: "Beta", is_active: false },
+      ],
+    });
+    render(<App />);
+    await screen.findByTestId("welcome-chat");
+    fireEvent.click(screen.getByTestId("project-select-1"));
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    // Navigate deep into Alpha's workspace…
+    fireEvent.click(screen.getByTestId("nav-fleet"));
+    expect(await screen.findByRole("heading", { name: "Fleet" })).toBeTruthy();
+    // …then switch: Beta's workspace opens clean, on its dashboard, with no
+    // trace of Alpha's navigation or state.
+    fireEvent.click(screen.getByTestId("project-select-2"));
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Fleet" })).toBeNull();
   });
 
   it("jumps to the board from a pending notification", async () => {

@@ -68,6 +68,16 @@ export default function NotificationBell({
       </button>
       {open && (
         <div className="notif-panel" data-testid="notif-panel" role="dialog" aria-label="Pending notifications">
+          <div className="notif-panel-header">
+            <strong>Notifications</strong>
+            <button
+              data-testid="notif-close"
+              aria-label="Minimize notifications"
+              onClick={() => setOpen(false)}
+            >
+              ×
+            </button>
+          </div>
           {count === 0 ? (
             <p className="notif-empty" data-testid="notif-empty">
               Nothing needs attention.

@@ -67,6 +67,19 @@ describe("NotificationBell", () => {
     expect(screen.queryByTestId("notif-panel")).toBeNull();
   });
 
+  it("the right-hand column minimizes with its close button", async () => {
+    defaultRoute({ pending_notifications: async () => NOTIFS });
+    render(<NotificationBell onOpenWorkOrder={() => {}} />);
+    await screen.findByTestId("notif-count");
+    fireEvent.click(screen.getByTestId("notif-bell"));
+    expect(await screen.findByTestId("notif-panel")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("notif-close"));
+    expect(screen.queryByTestId("notif-panel")).toBeNull();
+    // The bell reopens the column.
+    fireEvent.click(screen.getByTestId("notif-bell"));
+    expect(await screen.findByTestId("notif-panel")).toBeTruthy();
+  });
+
   it("keeps the last known feed when polling fails", async () => {
     let calls = 0;
     defaultRoute({

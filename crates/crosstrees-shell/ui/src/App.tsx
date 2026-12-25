@@ -84,7 +84,11 @@ export default function App() {
         {selected === null ? (
           <WelcomeChat />
         ) : (
+          // Keyed by project id: switching projects remounts the whole
+          // workspace, so no state of the previous project can bleed
+          // through — context switches are absolute and clean.
           <ProjectView
+            key={selected.id}
             projectName={selected.name}
             view={view}
             onNavigate={navigate}

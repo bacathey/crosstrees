@@ -34,24 +34,23 @@ export default function Sidebar({
   const [newName, setNewName] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sprint, setSprint] = useState<MilestoneProgress | null>(null);
+  const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [nodes, setNodes] = useState<FleetNodeSummary[]>([]);
 
-  // The selected project's active sprint (first not-done milestone) and its
-  // fleet participants. Re-fetched on selection change.
+  // The selected project's milestones and its fleet participants. Cleared
+  // synchronously on selection change so nothing of the previous project
+  // bleeds through while the fresh rows load.
   useEffect(() => {
-    if (selectedId === null) {
-      setSprint(null);
-      setNodes([]);
-      return;
-    }
+    setMilestones([]);
+    setNodes([]);
+    if (selectedId === null) return;
     let live = true;
     void (async () => {
       try {
-        const milestones = await fetchMilestones();
-        if (live) setSprint((milestones ?? []).find((m) => !m.done) ?? null);
+        const rows = await fetchMilestones();
+        if (live) setMilestones(rows ?? []);
       } catch {
-        if (live) setSprint(null);
+        if (live) setMilestones([]);
       }
       try {
         const nodeRows = await fetchFleetNodes();
@@ -64,6 +63,11 @@ export default function Sidebar({
       live = false;
     };
   }, [selectedId]);
+
+  // The active sprint is the first not-done milestone; a project with no
+  // milestones at all is still being initialized (the grilling hasn't
+  // produced a plan yet).
+  const sprint = milestones.find((m) => !m.done) ?? null;
 
   const onCreate = async () => {
     const name = newName.trim();
@@ -141,7 +145,11 @@ export default function Sidebar({
             {p.id === selectedId && (
               <div className="project-detail" data-testid={`project-detail-${p.id}`}>
                 <span className="sprint-row" data-testid="active-sprint">
-                  {sprint !== null ? `⚡ ${sprint.title}` : "⚡ No active sprint"}
+                  {sprint !== null
+                    ? `⚡ ${sprint.title}`
+                    : milestones.length === 0
+                      ? "⚡ Project initialization"
+                      : "⚡ No active sprint"}
                 </span>
                 <span className="fleet-row" data-testid="local-worker">
                   🖥 this machine

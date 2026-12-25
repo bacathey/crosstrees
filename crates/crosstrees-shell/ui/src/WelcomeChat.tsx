@@ -1,8 +1,10 @@
 // Welcome chat: the middle panel when no project is selected — and the
-// first-run surface. A simple conversation with the coordinator's model:
-// describe what you want to build, or load an existing project definition.
-// The model indicator shows the configured coordinator model; the settings
-// form is right here so a first-run user is never stuck.
+// first-run surface — and, when given a project name, the setup surface of
+// a freshly-created project (the grilling chat; the dashboard takes over
+// once the conversation produces content). A simple conversation with the
+// coordinator's model: describe what you want to build. The model indicator
+// shows the configured coordinator model; the settings form is right here
+// so a first-run user is never stuck.
 import { useEffect, useRef, useState } from "react";
 import {
   fetchOrchestratorSettings,
@@ -16,7 +18,15 @@ interface ChatLine {
   text: string;
 }
 
-export default function WelcomeChat() {
+export default function WelcomeChat({
+  projectName,
+  onReply,
+}: {
+  /** Set when this chat initializes a freshly-created project. */
+  projectName?: string;
+  /** Fired after each coordinator reply (the init view re-checks content). */
+  onReply?: () => void;
+} = {}) {
   const [lines, setLines] = useState<ChatLine[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -80,6 +90,7 @@ export default function WelcomeChat() {
     try {
       const answer = await sendDirective(text);
       setLines((prev) => [...prev, { role: "coordinator", text: answer }]);
+      onReply?.();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -89,10 +100,15 @@ export default function WelcomeChat() {
 
   return (
     <section className="view welcome-chat" data-testid="welcome-chat">
-      <h2>What are we building?</h2>
+      {projectName !== undefined ? (
+        <h2 data-testid="init-heading">Setting up “{projectName}”</h2>
+      ) : (
+        <h2>What are we building?</h2>
+      )}
       <p className="view-note">
-        Describe a new project and the coordinator will help you shape it — or
-        select a project on the left to pick up where it left off.
+        {projectName !== undefined
+          ? "Describe what you want to build. The coordinator will ask what it needs to shape the project into a plan — the dashboard and board appear as soon as there's something to show."
+          : "Describe a new project and the coordinator will help you shape it — or select a project on the left to pick up where it left off."}
       </p>
       {error !== null && (
         <p role="alert" className="error">

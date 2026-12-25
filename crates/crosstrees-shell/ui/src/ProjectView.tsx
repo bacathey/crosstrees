@@ -1,6 +1,15 @@
 // Project view: the workspace for one project. Navigation between its
 // aspects — dashboard, work, plan, statistics, coordinator, fleet — with the
 // coordinator as the steering surface and everything else as observability.
+//
+// A project with nothing in it yet (no plan, no work orders) gets the
+// simplified setup surface instead: a grilling chat, no dashboard clutter.
+// The moment the coordinator's conversation produces content, the standard
+// dashboard and menu take over. App keys this component by project id, so
+// switching projects remounts everything — context switches are absolute.
+import { useCallback, useEffect, useState } from "react";
+import { fetchBoard, fetchPlans } from "./api";
+import WelcomeChat from "./WelcomeChat";
 import DashboardView from "./views/DashboardView";
 import WorkView from "./views/WorkView";
 import ChangesView from "./views/ChangesView";
@@ -40,6 +49,67 @@ export default function ProjectView({
   /** Deep-link target for the work board (e.g. from a notification). */
   focusWorkOrderId?: number | null;
 }) {
+  // Initialization state: null while the first check runs, then whether the
+  // project has any content yet (a plan or a work order). A fetch failure
+  // never locks the operator out — it degrades to the standard view.
+  const [checking, setChecking] = useState(true);
+  const [empty, setEmpty] = useState(false);
+  // "Skip setup" reveals the standard surface for this session anyway.
+  const [skipped, setSkipped] = useState(false);
+
+  const check = useCallback(async () => {
+    try {
+      const [board, plans] = await Promise.all([fetchBoard(), fetchPlans()]);
+      setEmpty((board ?? []).length === 0 && (plans ?? []).length === 0);
+    } catch {
+      setEmpty(false);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void check();
+  }, [check]);
+
+  // While the project is empty, watch for the grilling to produce content —
+  // the coordinator may create a plan or work orders mid-conversation.
+  useEffect(() => {
+    if (checking || !empty || skipped) return;
+    const timer = setInterval(() => void check(), 5000);
+    return () => clearInterval(timer);
+  }, [checking, empty, skipped, check]);
+
+  if (checking) {
+    return (
+      <section className="project-view" data-project={projectName}>
+        <p className="view-note" data-testid="project-loading">
+          Loading project…
+        </p>
+      </section>
+    );
+  }
+
+  if (empty && !skipped) {
+    return (
+      <section className="project-view" data-project={projectName}>
+        <WelcomeChat
+          projectName={projectName}
+          onReply={() => void check()}
+        />
+        <p className="view-note">
+          <button
+            className="link-button"
+            data-testid="skip-init"
+            onClick={() => setSkipped(true)}
+          >
+            skip setup — open the dashboard
+          </button>
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section className="project-view">
       <nav className="view-nav" role="tablist" aria-label="Project views">

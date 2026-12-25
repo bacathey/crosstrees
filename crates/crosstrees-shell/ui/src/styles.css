@@ -173,7 +173,9 @@ h1 {
 }
 
 /* Notification surface: the operator's "needs attention" feed. The bell sits
-   in the sidebar header; the panel drops below it over the project list. */
+   in the sidebar header; the feed itself is a dynamic right-hand column
+   (fixed, full height) that the bell opens and a close button minimizes —
+   it never overlaps or gets clipped by the main panel. */
 .notif-bell-wrap {
   position: relative;
   display: inline-flex;
@@ -201,18 +203,43 @@ h1 {
 }
 
 .notif-panel {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: 20;
-  width: 17rem;
-  max-height: 20rem;
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100vh;
+  width: 20rem;
+  z-index: 50;
   overflow-y: auto;
   background: #161b22;
+  border-left: 1px solid #30363d;
+  padding: 0.75rem;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.notif-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  letter-spacing: 0.04em;
+}
+
+.notif-panel-header button {
+  background: transparent;
   border: 1px solid #30363d;
-  border-radius: 8px;
-  padding: 0.5rem;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  color: #e6edf3;
+  border-radius: 6px;
+  width: 1.6rem;
+  height: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+}
+
+.notif-panel-header button:hover {
+  background: #161b22;
 }
 
 .notif-empty {
@@ -386,6 +413,22 @@ h1 {
   color: #8b949e;
   font-size: 0.9rem;
   margin: 0 0 0.75rem;
+}
+
+/* A quiet text-style button (escape hatches, secondary affordances). */
+.link-button {
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.link-button:hover {
+  color: #e6edf3;
 }
 
 .view-nav {
