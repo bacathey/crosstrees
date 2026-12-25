@@ -192,6 +192,23 @@ export function defaultRoute(
     get_fleet_settings: async () => ({ repo: "", model: "", sensitive_rules: "" }),
     set_fleet_settings: async () => null,
     dispatch_fleet: async () => [],
+    // peer join (left-column fleet controls)
+    join_project: async () => ({
+      joined: true,
+      connected: true,
+      controller_url: "ws://10.0.0.2:8710",
+      node_name: "workshop",
+    }),
+    leave_project: async () => null,
+    peer_status: async () => ({
+      joined: false,
+      connected: false,
+      controller_url: "",
+      node_name: "",
+    }),
+    pause_project_work: async () => 2,
+    resume_project_work: async () => 1,
+    unload_models: async () => null,
     ...overrides,
   });
 }

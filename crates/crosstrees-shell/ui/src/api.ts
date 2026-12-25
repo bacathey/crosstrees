@@ -711,3 +711,53 @@ export function reviewWorkOrder(args: {
     allowSameModel: args.allowSameModel,
   });
 }
+
+// ---------------------------------------------------------- peer join
+
+/** The peer join status. */
+export interface PeerStatus {
+  joined: boolean;
+  connected: boolean;
+  controller_url: string;
+  node_name: string;
+}
+
+/** Join a remote project by spawning the headless node binary. */
+export function joinProject(args: {
+  controllerUrl: string;
+  nodeName: string;
+  pairToken?: string | null;
+  controllerNodeId?: string | null;
+}): Promise<PeerStatus> {
+  return invoke<PeerStatus>("join_project", {
+    controllerUrl: args.controllerUrl,
+    nodeName: args.nodeName,
+    pairToken: args.pairToken ?? null,
+    controllerNodeId: args.controllerNodeId ?? null,
+  });
+}
+
+/** Leave the current project by killing the spawned node. */
+export function leaveProject(): Promise<void> {
+  return invoke<void>("leave_project");
+}
+
+/** The current peer join status. */
+export function fetchPeerStatus(): Promise<PeerStatus> {
+  return invoke<PeerStatus>("peer_status");
+}
+
+/** Pause all running work orders in the active project. */
+export function pauseProjectWork(): Promise<number> {
+  return invoke<number>("pause_project_work");
+}
+
+/** Resume all paused work orders in the active project. */
+export function resumeProjectWork(): Promise<number> {
+  return invoke<number>("resume_project_work");
+}
+
+/** Unload models from the orchestrator endpoint (Ollama-style best-effort). */
+export function unloadModels(): Promise<void> {
+  return invoke<void>("unload_models");
+}
