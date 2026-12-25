@@ -70,9 +70,14 @@ export default function WelcomeChat({
   const onSave = async () => {
     setError(null);
     try {
+      // For local models, use a default localhost URL (crosstrees will host it)
+      const finalBaseUrl = setupMode === "local" 
+        ? "http://localhost:11434/v1" 
+        : baseUrl;
+      
       await saveOrchestratorSettings({
         provider,
-        baseUrl,
+        baseUrl: finalBaseUrl,
         apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
         model: model.trim(),
       });
@@ -201,15 +206,6 @@ export default function WelcomeChat({
                       Browse…
                     </button>
                   </div>
-                  <label>
-                    Base URL (optional, defaults to localhost:11434)
-                    <input
-                      aria-label="Local model base URL"
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
-                      placeholder="http://localhost:11434/v1"
-                    />
-                  </label>
                 </>
               ) : (
                 <>
