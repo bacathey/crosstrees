@@ -65,6 +65,7 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Worktree** — a dedicated git worktree per run; agents never touch the operator's working tree.
 - **Feature branch policy** — every run commits to its own feature branch in a managed worktree; protected branches accept merges only via pull request (ADR 0006).
 - **Pull request (local)** — a git-native landing record in the Crosstrees store, not a forge object (ADR 0023): a run's working branch PRs back into its work order's feature branch; a finished feature PRs into main. State machine `open → merged | closed`; merges are non-invasive (the operator's checkout is never touched) and conflicts leave the PR open.
+- **PR/sync/merge audit trail** — the high-level record of every landing action (`pr_opened`, `pr_synced`, `pr_merged`, `pr_merge_conflict`, `pr_closed`, `pr_merge_rejected`), surfaced as a standing section of the Changes view next to the branch-policy report (ADR 0025).
 - **Adversarial review** — PR review by a model dissimilar from the implementer's (different provider/family), run as its own budgeted run, to catch failure modes the authoring model is blind to (ADR 0006).
 - **Spectate view** — live observation of a worker agent's reasoning/thinking stream, tool calls, and diffs. Observation only; it carries no directive authority (ADR 0007).
 - **Run events** — the streamed record of an agent run (transcript deltas, tool calls, artifacts).
