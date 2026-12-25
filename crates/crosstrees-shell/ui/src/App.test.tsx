@@ -106,6 +106,12 @@ describe("App", () => {
         hasContent
           ? [{ id: 5, project_id: 1, title: "Parser pipeline", status: "in_review" }]
           : [],
+      get_orchestrator_settings: async () => ({
+        provider: "openai",
+        base_url: "http://localhost:11434/v1",
+        api_key: null,
+        model: "test-model",
+      }),
       orchestrator_chat: async () => {
         hasContent = true;
         return "here is the plan skeleton";
