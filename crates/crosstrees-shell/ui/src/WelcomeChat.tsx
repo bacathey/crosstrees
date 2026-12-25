@@ -110,6 +110,11 @@ export default function WelcomeChat({
           ? "Describe what you want to build. The coordinator will ask what it needs to shape the project into a plan — the dashboard and board appear as soon as there's something to show."
           : "Describe a new project and the coordinator will help you shape it — or select a project on the left to pick up where it left off."}
       </p>
+      {configured && (
+        <p className="view-note" style={{ fontSize: '0.8rem', marginTop: '0.3rem', marginBottom: '0.5rem' }}>
+          <strong>Coordinator model:</strong> {provider} · {model}. This model handles coordination, planning, and steering. Work execution can be delegated to other models (local or fleet) once the project is set up.
+        </p>
+      )}
       {error !== null && (
         <p role="alert" className="error">
           {error}
@@ -167,6 +172,9 @@ export default function WelcomeChat({
             void onSave();
           }}
         >
+          <p className="view-note" style={{ margin: '0 0 0.6rem', fontSize: '0.85rem' }}>
+            <strong>Coordinator model</strong> — used for planning, steering, and project management. Work execution models can be configured separately per worker.
+          </p>
           <label>
             Provider
             <select

@@ -344,6 +344,7 @@ h1 {
   gap: 0.1rem;
 }
 
+.project-list > li > .project-row-container > button:first-child,
 .project-list > li > button {
   width: 100%;
   text-align: left;
@@ -356,10 +357,12 @@ h1 {
   font: inherit;
 }
 
+.project-list > li > .project-row-container > button:first-child:hover,
 .project-list > li > button:hover {
   background: #161b22;
 }
 
+.project-list > li > .project-row-container > button:first-child.project-selected,
 .project-list > li > button.project-selected {
   background: #161b22;
   font-weight: 600;
@@ -398,25 +401,28 @@ h1 {
 .sidebar-actions {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
-  padding: 0.4rem 0;
+  gap: 0.25rem;
+  padding: 0.3rem 0 0.5rem;
+  border-bottom: 1px solid #21262d;
+  margin-bottom: 0.3rem;
 }
 
 .sidebar-action-button {
   background: transparent;
-  border: 1px solid #30363d;
-  color: #e6edf3;
-  border-radius: 6px;
-  padding: 0.35rem 0.6rem;
+  border: none;
+  color: #8b949e;
+  border-radius: 4px;
+  padding: 0.3rem 0.5rem;
   cursor: pointer;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   text-align: left;
+  transition: color 0.15s, background 0.15s;
 }
 
 .sidebar-action-button:hover {
   background: #161b22;
-  border-color: #8b949e;
+  color: #e6edf3;
 }
 
 /* ---------------------------------------------------------- project row ellipsis */
