@@ -1042,10 +1042,26 @@ h1 {
 .checklist-step.current {
   border-color: #58a6ff;
   background: #161b22;
+  box-shadow: inset 0 0 0 1px #58a6ff;
 }
 
 .checklist-step.current .step-icon {
   color: #58a6ff;
+}
+
+.checklist-step.current .step-title {
+  color: #58a6ff;
+}
+
+/* Completion check sits on the right edge of the card, clear of the
+   left-hand status arrow. */
+.step-check {
+  margin-left: auto;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  color: #238636;
+  font-size: 1.1rem;
+  line-height: 1;
 }
 
 /* ---------------------------------------------------------- project setup wizard */

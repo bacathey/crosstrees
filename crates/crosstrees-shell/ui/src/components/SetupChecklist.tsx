@@ -118,12 +118,17 @@ export default function SetupChecklist({
             data-testid={`checklist-${step.id}`}
           >
             <span className="step-icon">
-              {step.complete ? "✓" : currentStep === step.id ? "▶" : "○"}
+              {currentStep === step.id ? "▶" : "○"}
             </span>
             <div className="step-content">
               <strong className="step-title">{step.title}</strong>
               <span className="step-description">{step.description}</span>
             </div>
+            {step.complete && (
+              <span className="step-check" aria-label="step complete">
+                ✓
+              </span>
+            )}
           </li>
         ))}
       </ul>
