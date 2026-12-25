@@ -45,9 +45,13 @@ navigation; Back/Next move between steps:
      Studio, vLLM…) or `anthropic` for Claude.
    - **Base URL**: e.g. `http://localhost:11434/v1` for Ollama.
    - **API key**: only for providers that need one.
-   - **Model**: e.g. `qwen2.5-coder:7b` (Ollama) or a Claude model name.
-2. **Confirm the work model** — for now work runs on the coordination
-   model; other models can be delegated work later from the Fleet view.
+   - **Model**: for a local file the model is named by the file itself —
+     the filename minus its extension — and the file's path is shown
+     beneath it; for cloud providers, type the model name (e.g. a Claude
+     model name).
+2. **Confirm the work model** — by default work runs on the coordination
+   model; pick **Use a different local model** to choose another model file
+   for the actual work. The choice is saved with the project's run settings.
 3. **Set up workers** — optional. Skip and add workers later from the
    **Fleet** view (cloud models, or remote machines running crosstrees).
 4. **Grill the project** — next section.
