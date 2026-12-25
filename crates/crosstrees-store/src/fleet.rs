@@ -12,6 +12,14 @@ use sqlx::Row;
 
 use crate::{Store, StoreError};
 
+// sqlx 0.9 requires dynamic SQL strings to pass an audit point. Every
+// `AssertSqlSafe` below wraps a `format!()` whose interpolated fragments are
+// exclusively the compile-time column-list constants in this module —
+// runtime values always travel as bound parameters.
+fn audited(sql: String) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(sql)
+}
+
 /// A node registry row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeRow {
@@ -144,18 +152,22 @@ impl Store {
 
     /// A paired node by identity key.
     pub async fn node_by_identity(&self, node_id: &str) -> Result<Option<NodeRow>, StoreError> {
-        let row = sqlx::query(&format!("SELECT {NODE_COLS} FROM nodes WHERE node_id = ?"))
-            .bind(node_id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(audited(format!(
+            "SELECT {NODE_COLS} FROM nodes WHERE node_id = ?"
+        )))
+        .bind(node_id)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.as_ref().map(node_from_row))
     }
 
     /// Every registry row, oldest first (fleet view).
     pub async fn list_nodes(&self) -> Result<Vec<NodeRow>, StoreError> {
-        let rows = sqlx::query(&format!("SELECT {NODE_COLS} FROM nodes ORDER BY id"))
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(audited(format!(
+            "SELECT {NODE_COLS} FROM nodes ORDER BY id"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows.iter().map(node_from_row).collect())
     }
 
@@ -215,11 +227,11 @@ impl Store {
         node_row_id: i64,
         ttl_secs: i64,
     ) -> Result<LeaseRow, StoreError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(audited(format!(
             "INSERT INTO leases (assignment_id, lease_id, run_id, node_id, expires_at) \
              VALUES (?, ?, ?, ?, datetime('now', ?)) \
              RETURNING {LEASE_COLS}"
-        ))
+        )))
         .bind(assignment_id)
         .bind(lease_id)
         .bind(run_id)
@@ -232,9 +244,9 @@ impl Store {
 
     /// A lease by wire id.
     pub async fn lease_by_lease_id(&self, lease_id: &str) -> Result<Option<LeaseRow>, StoreError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(audited(format!(
             "SELECT {LEASE_COLS} FROM leases WHERE lease_id = ?"
-        ))
+        )))
         .bind(lease_id)
         .fetch_optional(&self.pool)
         .await?;
@@ -249,13 +261,13 @@ impl Store {
         lease_id: &str,
         ttl_secs: i64,
     ) -> Result<Option<LeaseRow>, StoreError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(audited(format!(
             "UPDATE leases \
              SET expires_at = datetime('now', ?), \
                  renewed_at = datetime('now') \
              WHERE lease_id = ? AND status = 'active' AND expires_at > datetime('now') \
              RETURNING {LEASE_COLS}"
-        ))
+        )))
         .bind(ttl_modifier(ttl_secs))
         .bind(lease_id)
         .fetch_optional(&self.pool)
@@ -277,11 +289,11 @@ impl Store {
     /// Expire every active lease past its deadline; returns the lapsed rows so
     /// the caller can reclaim their runs for re-dispatch.
     pub async fn expire_lapsed_leases(&self) -> Result<Vec<LeaseRow>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(audited(format!(
             "UPDATE leases SET status = 'expired' \
              WHERE status = 'active' AND expires_at <= datetime('now') \
              RETURNING {LEASE_COLS}"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(lease_from_row).collect())
@@ -291,10 +303,10 @@ impl Store {
     /// A lease is live only while active **and** unexpired — one that has
     /// lapsed in time but not yet been swept must not block re-dispatch.
     pub async fn active_leases_for_run(&self, run_id: i64) -> Result<Vec<LeaseRow>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(audited(format!(
             "SELECT {LEASE_COLS} FROM leases \
              WHERE run_id = ? AND status = 'active' AND expires_at > datetime('now')"
-        ))
+        )))
         .bind(run_id)
         .fetch_all(&self.pool)
         .await?;

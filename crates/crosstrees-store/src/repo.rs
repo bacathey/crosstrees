@@ -306,12 +306,15 @@ impl Store {
         project_id: i64,
         statuses: &[&str],
     ) -> Result<Vec<i64>, StoreError> {
+        // The only dynamic fragment is a run of `?` placeholders — one per
+        // status — matched by bound parameters below; no value text lands in
+        // the SQL string.
         let placeholders = statuses.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let query = format!(
             "SELECT r.id FROM runs r JOIN work_orders w ON r.work_order_id = w.id \
              WHERE w.project_id = ? AND r.status IN ({placeholders})"
         );
-        let mut q = sqlx::query_scalar::<_, i64>(&query).bind(project_id);
+        let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query)).bind(project_id);
         for status in statuses {
             q = q.bind(status);
         }
