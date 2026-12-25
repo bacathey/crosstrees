@@ -5,6 +5,7 @@
 // coordinator's model: describe what you want to build.
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import SetupChecklist from "./components/SetupChecklist";
 import {
   fetchOrchestratorSettings,
   saveOrchestratorSettings,
@@ -107,7 +108,8 @@ export default function WelcomeChat({
   };
 
   return (
-    <section className="view welcome-chat" data-testid="welcome-chat">
+    <>
+      <section className="view welcome-chat" data-testid="welcome-chat">
       {projectName !== undefined ? (
         <h2 data-testid="init-heading">Setting up “{projectName}”</h2>
       ) : (
@@ -184,6 +186,8 @@ export default function WelcomeChat({
                           const selected = await open({
                             multiple: false,
                             directory: false,
+                            // Note: Hidden files (starting with .) are controlled by the OS file manager.
+                            // On Linux/GTK, users can press Ctrl+H to toggle hidden file visibility.
                             filters: [
                               {
                                 name: "Model files",
@@ -322,6 +326,10 @@ export default function WelcomeChat({
           </form>
         </>
       )}
-    </section>
+      </section>
+      {projectName !== undefined && (
+        <SetupChecklist />
+      )}
+    </>
   );
 }
