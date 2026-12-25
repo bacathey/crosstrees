@@ -1094,6 +1094,18 @@ h1 {
   margin-bottom: 1.5rem;
 }
 
+/* Planned-integration list on the notifications step. */
+.integration-list {
+  margin: 0.75rem 0 1rem;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  color: #e6edf3;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
 .wizard-navigation {
   display: flex;
   gap: 0.75rem;

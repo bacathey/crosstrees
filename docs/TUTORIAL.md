@@ -54,7 +54,12 @@ navigation; Back/Next move between steps:
    for the actual work. The choice is saved with the project's run settings.
 3. **Set up workers** — optional. Skip and add workers later from the
    **Fleet** view (cloud models, or remote machines running crosstrees).
-4. **Grill the project** — next section.
+4. **Set up notifications** — optional. Placeholder for now: channel
+   integrations (Telegram first, then email/webhooks) will push key events
+   — milestone completions, blockers, approval requests — to you while you
+   are away, with replies from the channel steering and unblocking work.
+   Continue past it; the step stays reachable from the checklist.
+5. **Grill the project** — next section.
 
 The same settings live later under **Coordinator → Coordinator model**.
 

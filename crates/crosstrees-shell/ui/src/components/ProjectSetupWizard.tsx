@@ -9,12 +9,14 @@ import type { SetupStep } from "./SetupChecklist";
 import ModelSetup from "./steps/ModelSetup";
 import WorkModelSetup from "./steps/WorkModelSetup";
 import WorkerSetup from "./steps/WorkerSetup";
+import NotificationSetup from "./steps/NotificationSetup";
 import ProjectGrilling from "./steps/ProjectGrilling";
 
 const STEPS: { id: SetupStep; title: string }[] = [
   { id: "coordinator-model", title: "Choose coordination model" },
   { id: "work-model", title: "Confirm work model" },
   { id: "workers", title: "Set up workers" },
+  { id: "notifications", title: "Set up notifications" },
   { id: "grilling", title: "Project grilling" },
 ];
 
@@ -86,6 +88,9 @@ export default function ProjectSetupWizard({
           )}
           {currentStep === "workers" && (
             <WorkerSetup onComplete={() => markComplete("workers")} />
+          )}
+          {currentStep === "notifications" && (
+            <NotificationSetup onComplete={() => markComplete("notifications")} />
           )}
           {currentStep === "grilling" && (
             <ProjectGrilling onComplete={() => markComplete("grilling")} onReply={onReply} />

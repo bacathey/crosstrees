@@ -4,7 +4,12 @@
 import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings, fetchFleetNodes } from "../api";
 
-export type SetupStep = "coordinator-model" | "work-model" | "workers" | "grilling";
+export type SetupStep =
+  | "coordinator-model"
+  | "work-model"
+  | "workers"
+  | "notifications"
+  | "grilling";
 
 interface ChecklistStep {
   id: SetupStep;
@@ -58,6 +63,13 @@ export default function SetupChecklist({
             complete: completedSteps.has("workers") || hasWorkers,
           },
           {
+            id: "notifications",
+            title: "Set up notifications",
+            description:
+              "Optional: wire Telegram and other channels so key events reach you away from the keyboard",
+            complete: completedSteps.has("notifications"),
+          },
+          {
             id: "grilling",
             title: "Project grilling",
             description: "Describe your project and let the coordinator shape it into a plan",
@@ -83,6 +95,13 @@ export default function SetupChecklist({
             id: "workers",
             title: "Set up workers",
             description: "Add cloud models or remote machines to execute work",
+            complete: false,
+          },
+          {
+            id: "notifications",
+            title: "Set up notifications",
+            description:
+              "Optional: wire Telegram and other channels so key events reach you away from the keyboard",
             complete: false,
           },
           {

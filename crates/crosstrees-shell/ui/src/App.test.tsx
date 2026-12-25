@@ -122,10 +122,11 @@ describe("App", () => {
       await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
     ).toBeTruthy();
     // The coordinator model is already configured: confirm through the steps
-    // until the grilling chat appears.
+    // (work model, workers, notifications) until the grilling chat appears.
     fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByTestId("notification-continue"));
     fireEvent.change(await screen.findByTestId("chat-input"), {
       target: { value: "a game engine with ECS" },
     });
@@ -174,7 +175,7 @@ describe("App", () => {
     ).toBeTruthy();
     expect(screen.getByTestId("wizard-back")).toBeTruthy();
     expect((screen.getByTestId("wizard-back") as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/Step 1 of 4/)).toBeTruthy();
+    expect(screen.getByText(/Step 1 of 5/)).toBeTruthy();
     // Choose the cloud path and save a model: the wizard advances.
     fireEvent.click(screen.getByTestId("setup-cloud-model"));
     fireEvent.change(screen.getByTestId("cloud-model-name"), {
@@ -187,7 +188,7 @@ describe("App", () => {
         expect.objectContaining({ model: "gpt-4o" }),
       ),
     );
-    expect(await screen.findByText(/Step 2 of 4/)).toBeTruthy();
+    expect(await screen.findByText(/Step 2 of 5/)).toBeTruthy();
     // Confirm the work model (same as the coordinator's): the choice is
     // persisted where the run console reads it.
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
@@ -195,17 +196,22 @@ describe("App", () => {
       localStorage.getItem("crosstrees.run-settings") ?? "null",
     );
     expect(runSettings?.model).toBe("gpt-4o");
-    expect(await screen.findByText(/Step 3 of 4/)).toBeTruthy();
+    expect(await screen.findByText(/Step 3 of 5/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(await screen.findByText(/Step 4 of 4/)).toBeTruthy();
+    // The optional notifications step: a placeholder until channel
+    // integrations land, continuable as-is.
+    expect(await screen.findByText(/Step 4 of 5/)).toBeTruthy();
+    expect(screen.getByTestId("notification-setup")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("notification-continue"));
+    expect(await screen.findByText(/Step 5 of 5/)).toBeTruthy();
     // The final step is the grilling chat.
     expect(await screen.findByTestId("chat-input")).toBeTruthy();
     // Back returns to the previous step (backward navigation).
     fireEvent.click(screen.getByTestId("wizard-back"));
-    expect(await screen.findByText(/Step 3 of 4/)).toBeTruthy();
+    expect(await screen.findByText(/Step 4 of 5/)).toBeTruthy();
     // The checklist is navigation: clicking a step jumps to it.
     fireEvent.click(screen.getByTestId("checklist-coordinator-model"));
-    expect(await screen.findByText(/Step 1 of 4/)).toBeTruthy();
+    expect(await screen.findByText(/Step 1 of 5/)).toBeTruthy();
     // The completed step shows its configured model.
     expect(await screen.findByText(/gpt-4o/)).toBeTruthy();
   });
