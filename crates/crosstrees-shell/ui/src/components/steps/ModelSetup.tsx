@@ -96,7 +96,8 @@ export default function ModelSetup({
       <div className="step-complete">
         <p className="view-note">
           <strong>Coordination model.</strong> This model handles planning, steering and
-          project management. Work can be delegated to other models if desired.
+          project management tasks requiring AI. Project task work can be delegated to
+          other models to take advantage of differing model capabilities.
         </p>
         <p className="success-message">
           ✓ Coordinator model configured:{" "}
