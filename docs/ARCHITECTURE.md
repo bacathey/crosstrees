@@ -170,6 +170,8 @@ Landing is PR-only (ADR 0006): a finished run opens a pull request, and the revi
 
 The gate covers **code and tests** (ADR 0017): tests are required for features, reviewed separately for coverage, efficacy, and gaps by a dissimilar model (the orchestrator may serve as reviewer in single/two-node setups), and test gaps generate **Defects** — top-level project-management items tracked to resolution.
 
+The symmetry runs **backwards in time too** (ADR 0027): major-module work orders declare `major_module` in their requirements blob and cannot dispatch or start implementation until a `design_review` gate is decided — a design review *run* by a dissimilar model (from the orchestrator's) reviews the design before any code exists, with the same honest verdict stamping and operator-decided gate as the landing review.
+
 ## 6. Persistence
 
 SQLite single-file store per installation (via `sqlx`, with migrations), scoped per **project** — any number of projects coexist; concurrency across them is scheduler policy, not architecture (ADR 0011). **v1 default (ratified, Q5): a single active project** — exactly one project dispatches at a time; others park and switch; parallel lanes are a later policy flip:
