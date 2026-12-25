@@ -15,7 +15,8 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 
 use crosstrees_agents_native::{
-    default_tools, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec, RunWorkspace,
+    default_tools, landing, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec,
+    RunWorkspace,
 };
 use crosstrees_fleet::{node_handshake_ext, NodeIdentity, Session};
 use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider};
@@ -378,6 +379,68 @@ async fn heartbeat_loop(
     }
 }
 
+/// ADR 0024: sync with the coordinator's remote before any work starts.
+/// Returns the base ref for the run's worktree — the fetched feature branch
+/// (`origin/<feature>`, then the local `<feature>`) when the assignment names
+/// one and it exists, else `HEAD`. A repo with an `origin` that cannot be
+/// reached is an error: workers never work from a stale base. Repos without
+/// an `origin` keep the single-machine posture (sync skipped, `HEAD`).
+async fn sync_base_ref(repo: &Path, feature: Option<&str>) -> Result<String, String> {
+    if !landing::has_origin(repo)
+        .await
+        .map_err(|e| format!("origin probe: {e}"))?
+    {
+        return Ok("HEAD".to_string());
+    }
+    landing::fetch_origin(repo)
+        .await
+        .map_err(|e| format!("pre-work sync failed: {e}"))?;
+    if let Some(fb) = feature {
+        let remote = format!("origin/{fb}");
+        if landing::ref_exists(repo, &remote).await {
+            return Ok(remote);
+        }
+        if landing::ref_exists(repo, fb).await {
+            return Ok(fb.to_string());
+        }
+    }
+    Ok("HEAD".to_string())
+}
+
+/// ADR 0024: pull remote updates into the working branch, then push the
+/// synced branch back to the coordinator's remote so its working → feature
+/// PR records against received code. Best effort after the run: errors are
+/// returned for honest logging, never fail a completed run. A sync conflict
+/// leaves the branch as the agent left it — the push still happens (work is
+/// never lost) and the coordinator's PR-conflict path takes it from there.
+async fn sync_and_push_back(
+    repo: &Path,
+    worktree: &Path,
+    feature: Option<&str>,
+    run_id: i64,
+) -> Result<(), String> {
+    if !landing::has_origin(repo)
+        .await
+        .map_err(|e| format!("origin probe: {e}"))?
+    {
+        return Ok(());
+    }
+    if let Some(fb) = feature {
+        // Re-fetch: the feature branch may have moved while the run worked.
+        if let Err(e) = landing::fetch_origin(repo).await {
+            eprintln!("crosstrees-node: run {run_id} finish-time fetch failed: {e}");
+        }
+        if let Err(e) = landing::merge_origin_into_worktree(worktree, fb).await {
+            eprintln!(
+                "crosstrees-node: run {run_id} sync with {fb} failed: {e} — pushing the branch as-is"
+            );
+        }
+    }
+    landing::push_working_branch(repo, &format!("crosstrees/run-{run_id}"))
+        .await
+        .map_err(|e| format!("push-back failed: {e}"))
+}
+
 /// One assignment: worktree, lease renewal, agent run, event stream.
 async fn execute_assignment(
     session: Session,
@@ -390,9 +453,23 @@ async fn execute_assignment(
 ) -> Result<(), RpcError> {
     let run_id = assignment.run_id;
     let run_key = run_id.to_string();
+    let repo_path = Path::new(&assignment.repo);
+
+    // ADR 0024: the fleet's remote is synced before any work starts — the
+    // worktree branches from the fetched feature branch, never a stale HEAD.
+    let base_ref = match sync_base_ref(repo_path, assignment.branch.as_deref()).await {
+        Ok(base) => base,
+        Err(e) => {
+            controls.lock().await.remove(&run_id);
+            return Err(RpcError::new(
+                error_code::INTERNAL_ERROR,
+                format!("pre-work sync failed: {e}"),
+            ));
+        }
+    };
 
     let workspace =
-        match RunWorkspace::create(Path::new(&assignment.repo), workspaces_dir, &run_key).await {
+        match RunWorkspace::create_from(repo_path, workspaces_dir, &run_key, &base_ref).await {
             Ok(workspace) => workspace,
             Err(e) => {
                 // The control was registered at accept time; drop it so the map
@@ -509,6 +586,19 @@ async fn execute_assignment(
     let _ = workspace
         .commit_all(&format!("crosstrees: peer run {run_id}"))
         .await;
+
+    // ADR 0024: pull remote updates into the working branch, then push it
+    // back to the coordinator's remote. Best effort — logged, never fatal.
+    if let Err(e) = sync_and_push_back(
+        repo_path,
+        workspace.path(),
+        assignment.branch.as_deref(),
+        run_id,
+    )
+    .await
+    {
+        eprintln!("crosstrees-node: run {run_id} {e}");
+    }
 
     controls.lock().await.remove(&run_id);
     eprintln!("crosstrees-node: run {run_id} finished: {outcome:?}");
@@ -1198,5 +1288,215 @@ mod tests {
         drop(cmds);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), node).await;
+    }
+
+    // ------------------------------------------------- ADR 0024 git sync
+
+    /// Run a git command in a test.
+    async fn g(args: &[&str], cwd: Option<&Path>) {
+        let out = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd.unwrap_or(Path::new(".")))
+            .output()
+            .await
+            .expect("git spawn");
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A bare origin plus a worker clone — the ADR 0024 fleet shape in a
+    /// tempdir. The worker starts on `main` with one commit.
+    async fn worker_clone(dir: &Path) -> PathBuf {
+        let origin = dir.join("origin.git");
+        g(
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+            None,
+        )
+        .await;
+        let seed = dir.join("seed");
+        g(
+            &["clone", origin.to_str().unwrap(), seed.to_str().unwrap()],
+            None,
+        )
+        .await;
+        g(&["config", "user.email", "seed@crosstrees"], Some(&seed)).await;
+        g(&["config", "user.name", "Seed"], Some(&seed)).await;
+        tokio::fs::write(seed.join("README.md"), "# seed\n")
+            .await
+            .unwrap();
+        g(&["add", "-A"], Some(&seed)).await;
+        g(&["commit", "-m", "init"], Some(&seed)).await;
+        g(&["push", "origin", "main"], Some(&seed)).await;
+        let worker = dir.join("worker");
+        g(
+            &["clone", origin.to_str().unwrap(), worker.to_str().unwrap()],
+            None,
+        )
+        .await;
+        g(
+            &["config", "user.email", "worker@crosstrees"],
+            Some(&worker),
+        )
+        .await;
+        g(&["config", "user.name", "Worker"], Some(&worker)).await;
+        worker
+    }
+
+    #[tokio::test]
+    async fn sync_base_ref_prefers_the_fetched_feature_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = worker_clone(dir.path()).await;
+        // The coordinator's feature branch exists on the remote.
+        g(
+            &["branch", "crosstrees/feature-4", "main"],
+            Some(&dir.path().join("seed")),
+        )
+        .await;
+        g(
+            &["push", "origin", "crosstrees/feature-4"],
+            Some(&dir.path().join("seed")),
+        )
+        .await;
+
+        let base = sync_base_ref(&worker, Some("crosstrees/feature-4"))
+            .await
+            .unwrap();
+        assert_eq!(base, "origin/crosstrees/feature-4");
+    }
+
+    #[tokio::test]
+    async fn sync_base_ref_falls_back_to_head_without_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        g(&["init", "-b", "main", plain.to_str().unwrap()], None).await;
+        let base = sync_base_ref(&plain, Some("crosstrees/feature-4"))
+            .await
+            .unwrap();
+        assert_eq!(base, "HEAD");
+    }
+
+    #[tokio::test]
+    async fn sync_base_ref_fails_when_the_remote_is_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = worker_clone(dir.path()).await;
+        // The coordinator's repo "goes away": sync must fail the assignment
+        // rather than let the worker run from a stale base.
+        tokio::fs::remove_dir_all(dir.path().join("origin.git"))
+            .await
+            .unwrap();
+        let err = sync_base_ref(&worker, Some("crosstrees/feature-4"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("pre-work sync failed"), "err: {err}");
+    }
+
+    #[tokio::test]
+    async fn sync_and_push_back_pushes_a_synced_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = worker_clone(dir.path()).await;
+        let seed = dir.path().join("seed");
+        // Feature branch on the remote with one upstream commit.
+        g(&["branch", "crosstrees/feature-4", "main"], Some(&seed)).await;
+        tokio::fs::write(seed.join("upstream.txt"), "upstream\n")
+            .await
+            .unwrap();
+        g(&["add", "-A"], Some(&seed)).await;
+        g(&["commit", "-m", "upstream"], Some(&seed)).await;
+        g(
+            &["push", "origin", "main", "crosstrees/feature-4"],
+            Some(&seed),
+        )
+        .await;
+
+        // The worker does its run on the working branch.
+        g(&["checkout", "-b", "crosstrees/run-77"], Some(&worker)).await;
+        tokio::fs::write(worker.join("worker.txt"), "worker work\n")
+            .await
+            .unwrap();
+        g(&["add", "-A"], Some(&worker)).await;
+        g(&["commit", "-m", "run work"], Some(&worker)).await;
+
+        sync_and_push_back(&worker, &worker, Some("crosstrees/feature-4"), 77)
+            .await
+            .unwrap();
+
+        // The branch arrived on the coordinator's remote, carrying both the
+        // worker's commit and the synced feature-branch update.
+        let origin = dir.path().join("origin.git");
+        g(&["rev-parse", "crosstrees/run-77"], Some(&origin)).await;
+        let tip = tokio::process::Command::new("git")
+            .args(["rev-parse", "crosstrees/run-77"])
+            .current_dir(&origin)
+            .output()
+            .await
+            .unwrap();
+        let tip = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+        let upstream = tokio::process::Command::new("git")
+            .args([
+                "merge-base",
+                "--is-ancestor",
+                "crosstrees/feature-4",
+                "crosstrees/run-77",
+            ])
+            .current_dir(&origin)
+            .output()
+            .await
+            .unwrap();
+        assert!(upstream.status.success(), "feature work not carried in");
+        let _ = tip;
+    }
+
+    #[tokio::test]
+    async fn sync_and_push_back_conflict_still_pushes_the_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = worker_clone(dir.path()).await;
+        let seed = dir.path().join("seed");
+        g(&["branch", "crosstrees/feature-4", "main"], Some(&seed)).await;
+        // Both sides edit the same file differently.
+        tokio::fs::write(seed.join("shared.txt"), "upstream version\n")
+            .await
+            .unwrap();
+        g(&["add", "-A"], Some(&seed)).await;
+        g(&["commit", "-m", "upstream"], Some(&seed)).await;
+        g(
+            &["push", "origin", "main", "crosstrees/feature-4"],
+            Some(&seed),
+        )
+        .await;
+        g(&["checkout", "-b", "crosstrees/run-78"], Some(&worker)).await;
+        tokio::fs::write(worker.join("shared.txt"), "worker version\n")
+            .await
+            .unwrap();
+        g(&["add", "-A"], Some(&worker)).await;
+        g(&["commit", "-m", "run work"], Some(&worker)).await;
+
+        // The sync conflicts — but the push still happens: work is never lost.
+        sync_and_push_back(&worker, &worker, Some("crosstrees/feature-4"), 78)
+            .await
+            .unwrap();
+        let origin = dir.path().join("origin.git");
+        g(&["rev-parse", "crosstrees/run-78"], Some(&origin)).await;
+        // The worktree is clean (the conflicted merge was aborted).
+        let status = tokio::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&worker)
+            .output()
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sync_and_push_back_is_a_noop_without_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        g(&["init", "-b", "main", plain.to_str().unwrap()], None).await;
+        sync_and_push_back(&plain, &plain, Some("crosstrees/feature-1"), 1)
+            .await
+            .unwrap();
     }
 }

@@ -159,6 +159,19 @@ pub async fn ensure_branch(repo: &Path, branch: &str, base: &str) -> Result<bool
     Ok(true)
 }
 
+/// Whether a git reference exists (local branch, remote-tracking ref, tag).
+pub async fn ref_exists(repo: &Path, reference: &str) -> bool {
+    let probe = tokio::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", reference])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir(repo)
+        .output()
+        .await;
+    matches!(probe, Ok(out) if out.status.success())
+}
+
 /// Whether the repo has an `origin` remote configured — the coordinator's
 /// repo in a fleet setup (ADR 0024). Without one, sync/push steps are
 /// skipped (single-machine posture).
@@ -394,6 +407,18 @@ mod tests {
         assert!(!ensure_branch(&repo, "crosstrees/feature-7", "main")
             .await
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn ref_exists_finds_branches_and_reports_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        assert!(ref_exists(&repo, "main").await);
+        assert!(!ref_exists(&repo, "crosstrees/feature-1").await);
+        git(&["branch", "crosstrees/feature-1", "main"], Some(&repo))
+            .await
+            .unwrap();
+        assert!(ref_exists(&repo, "crosstrees/feature-1").await);
     }
 
     #[tokio::test]
