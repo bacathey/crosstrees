@@ -837,6 +837,22 @@ h1 {
   margin-top: 0.5rem;
 }
 
+.setup-actions .back-button {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.setup-actions .back-button:hover {
+  background: #21262d;
+  color: #e6edf3;
+  border-color: #8b949e;
+}
+
 .setup-actions button[type="submit"] {
   background: #238636;
   color: #fff;

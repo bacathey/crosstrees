@@ -150,16 +150,7 @@ export default function WelcomeChat({
                 void onSave();
               }}
             >
-              <div className="setup-mode-header">
-                <button
-                  type="button"
-                  className="back-button"
-                  onClick={() => setShowModelSetup(false)}
-                >
-                  ← Back
-                </button>
-                <h3>{setupMode === "local" ? "Local Model" : "Cloud Provider"}</h3>
-              </div>
+              <h3>{setupMode === "local" ? "Local Model" : "Cloud Provider"}</h3>
 
               {setupMode === "local" ? (
                 <>
@@ -229,6 +220,13 @@ export default function WelcomeChat({
               )}
 
               <div className="setup-actions">
+                <button
+                  type="button"
+                  className="back-button"
+                  onClick={() => setShowModelSetup(false)}
+                >
+                  Back
+                </button>
                 <button type="submit" data-testid="save-model-config" disabled={model.trim() === ""}>
                   Save & Continue
                 </button>
