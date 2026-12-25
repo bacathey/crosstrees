@@ -444,6 +444,16 @@ impl FleetHost {
         model: &str,
         sensitive_rules: &str,
     ) -> Result<(), String> {
+        // ADR 0026: firewall-rule changes are gated operations — the change
+        // is audited at a high level (what changed, how many rules), so the
+        // operator always has a record of when the firewall moved.
+        let rules_before = self
+            .store
+            .get_setting(SENSITIVE_RULES_KEY)
+            .await
+            .map_err(fmt)?
+            .unwrap_or_default();
+        let rules_changed = rules_before.trim() != sensitive_rules.trim();
         self.store
             .set_setting(FLEET_REPO_KEY, repo.trim())
             .await
@@ -456,6 +466,19 @@ impl FleetHost {
             .set_setting(SENSITIVE_RULES_KEY, sensitive_rules.trim())
             .await
             .map_err(fmt)?;
+        if rules_changed {
+            self.store
+                .append_audit(
+                    "operator",
+                    "fleet_rules_updated",
+                    &serde_json::json!({
+                        "rules_before": rules_before.trim(),
+                        "rules_after": sensitive_rules.trim(),
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+        }
         Ok(())
     }
 
@@ -2121,6 +2144,32 @@ mod tests {
             "the operator's extra pattern blocks the dispatch"
         );
         node.abort();
+    }
+
+    #[tokio::test]
+    async fn fleet_settings_rule_changes_are_audited() {
+        let (host, store) = test_host().await;
+        // ADR 0026: firewall-rule changes are gated operations — every move
+        // of the ruleset is audited; identical writes are not.
+        host.set_fleet_settings("/repo", "model", "rules-a")
+            .await
+            .unwrap();
+        host.set_fleet_settings("/repo", "model", "rules-a")
+            .await
+            .unwrap();
+        host.set_fleet_settings("/repo", "model", "rules-b")
+            .await
+            .unwrap();
+        let audit = store.list_audit(20).await.unwrap();
+        let updated: Vec<_> = audit
+            .iter()
+            .filter(|e| e.kind == "fleet_rules_updated")
+            .collect();
+        // Two moves: empty → rules-a (initial set), rules-a → rules-b. The
+        // identical middle write is not a move and stays un-audited.
+        assert_eq!(updated.len(), 2, "each actual move is audited");
+        assert!(updated.iter().any(|e| e.payload.contains("rules-a")));
+        assert!(updated.iter().any(|e| e.payload.contains("rules-b")));
     }
 
     #[tokio::test]

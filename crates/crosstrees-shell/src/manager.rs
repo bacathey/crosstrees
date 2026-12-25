@@ -518,6 +518,14 @@ impl RunManager {
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 let _ = store.record_agent_event(run.id, &event).await;
+                // Destructive-op guard (ADR 0026): a blocked agent command
+                // becomes a first-class operator notification.
+                if let AgentEvent::ToolResult {
+                    ok: false, output, ..
+                } = &event
+                {
+                    note_blocked_command(&store, run.id, output).await;
+                }
                 if let AgentEvent::RunFinished { outcome } = &event {
                     let (status, outcome_kind) = match outcome {
                         RunOutcome::FinalAnswer { .. } => ("finished", "final_answer"),
@@ -2178,6 +2186,39 @@ fn work_order_goal(wo: &WorkOrderDetail) -> String {
         }
     }
     goal
+}
+
+/// Destructive-op guard notification (ADR 0026): when a tool result carries
+/// the block marker, raise a `dangerous_command` blocker (which records a
+/// first-class operator notification) — once per run, best-effort.
+pub(crate) async fn note_blocked_command(store: &Store, run_id: i64, output: &str) {
+    if !output.contains(crosstrees_agents_native::safety::BLOCK_MARKER) {
+        return;
+    }
+    let Ok(Some(run_row)) = store.run(run_id).await else {
+        return;
+    };
+    let already_open = store
+        .list_open_blockers()
+        .await
+        .map(|blockers| {
+            blockers
+                .iter()
+                .any(|b| b.kind == "dangerous_command" && b.run_id == Some(run_id))
+        })
+        .unwrap_or(false);
+    if already_open {
+        return;
+    }
+    let detail = output.chars().take(300).collect::<String>();
+    let _ = store
+        .raise_blocker(
+            "dangerous_command",
+            Some(run_row.work_order_id),
+            Some(run_id),
+            &format!("An agent command was blocked by the destructive-op policy: {detail}"),
+        )
+        .await;
 }
 
 /// Open the run's landing pull request (ADR 0023): the working branch
@@ -3978,6 +4019,51 @@ mod tests {
             entry.payload.contains("pre-merge-sync"),
             "{:?}",
             entry.payload
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_command_raises_one_dangerous_command_blocker() {
+        let (store, _manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "job").await.unwrap();
+        let run = store
+            .create_run_with_meta(wo.id, "openai", "m", "implement")
+            .await
+            .unwrap();
+        let output = format!(
+            "{}: 'sudo' is a privileged operation",
+            crosstrees_agents_native::safety::BLOCK_MARKER
+        );
+        // First block raises the blocker (and its notification); repeats for
+        // the same run dedupe.
+        note_blocked_command(&store, run.id, &output).await;
+        note_blocked_command(&store, run.id, &output).await;
+        let blockers = store.list_open_blockers().await.unwrap();
+        let dc: Vec<_> = blockers
+            .iter()
+            .filter(|b| b.kind == "dangerous_command")
+            .collect();
+        assert_eq!(dc.len(), 1, "one blocker per run");
+        assert_eq!(dc[0].run_id, Some(run.id));
+        assert_eq!(dc[0].work_order_id, Some(wo.id));
+        // The blocker is a first-class notification for the operator.
+        let notes = store.pending_notifications().await.unwrap();
+        assert!(
+            notes.iter().any(|n| n.kind == "dangerous_command"),
+            "notifications: {notes:?}"
+        );
+        // Unrelated tool failures are ignored.
+        note_blocked_command(&store, run.id, "command failed: exit 1").await;
+        assert_eq!(
+            store
+                .list_open_blockers()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|b| b.kind == "dangerous_command")
+                .count(),
+            1
         );
     }
 

@@ -10,6 +10,7 @@ pub mod control;
 pub mod events;
 pub mod landing;
 pub mod orchestrator;
+pub mod safety;
 pub mod tools;
 pub mod workspace;
 
@@ -17,5 +18,6 @@ pub use agent_loop::{run_agent, AgentConfig, Budgets, RunSpec, DEFAULT_SYSTEM_PR
 pub use control::RunControl;
 pub use events::{AgentEvent, RunOutcome};
 pub use orchestrator::{Orchestrator, OrchestratorConfig};
+pub use safety::BLOCK_MARKER;
 pub use tools::{default_tools, Tool, ToolContext, ToolError};
 pub use workspace::{RunWorkspace, WorkspaceError};
