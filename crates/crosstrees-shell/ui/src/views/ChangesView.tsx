@@ -19,6 +19,10 @@ import {
 /** Work order statuses that mean "an implement run may hold live changes". */
 const IN_FLIGHT = new Set(["dispatched", "running", "review"]);
 
+/** Poll cadence (same convention as the notification bell): PRs open on
+ * their own when runs finish, so the view keeps itself current. */
+const POLL_MS = 5000;
+
 export default function ChangesView() {
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +50,8 @@ export default function ChangesView() {
 
   useEffect(() => {
     void refresh();
+    const timer = setInterval(() => void refresh(), POLL_MS);
+    return () => clearInterval(timer);
   }, [refresh]);
 
   const toggle = async (id: number) => {
