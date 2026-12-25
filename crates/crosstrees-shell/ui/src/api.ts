@@ -406,6 +406,41 @@ export function closeWorkOrder(workOrderId: number): Promise<void> {
   return invoke<void>("close_work_order", { workOrderId });
 }
 
+// -------------------------------------------------------- pull requests
+
+/** A local pull-request row (ADR 0023): git-native landing record. */
+export interface PullRequestRow {
+  id: number;
+  project_id: number;
+  work_order_id: number | null;
+  run_id: number | null;
+  source_branch: string;
+  target_branch: string;
+  title: string;
+  /** `open` | `merged` | `closed`. */
+  status: string;
+  created_at: string;
+  merged_at: string | null;
+  merge_commit: string | null;
+  notes: string;
+}
+
+/** All local PRs of the active project, newest first. */
+export function fetchPullRequests(): Promise<PullRequestRow[]> {
+  return invoke<PullRequestRow[]>("pull_requests");
+}
+
+/** Land a local PR by merging its source into its target; returns the merge
+ * commit sha. A conflict leaves the PR open and rejects with the git error. */
+export function mergePullRequest(id: number): Promise<string> {
+  return invoke<string>("merge_pull_request", { id });
+}
+
+/** Close a local PR without merging (the operator declines the landing). */
+export function closePullRequest(id: number): Promise<void> {
+  return invoke<void>("close_pull_request", { id });
+}
+
 // ---------------------------------------------------------------- fleet
 
 /** A node registry row (pairing registry == allowlist, ADR 0016). */
@@ -495,11 +530,14 @@ export function fleetUnpair(nodeId: string): Promise<boolean> {
 }
 
 /** Peer-run defaults: repo path on the peer, preferred model, and extra
- * policy-firewall sensitive-path rules (one pattern per line). */
+ * policy-firewall sensitive-path rules (one pattern per line).
+ * NB: command *returns* keep serde's snake_case keys (only command
+ * *arguments* are camelCased by Tauri), so this field is `sensitive_rules`.
+ */
 export interface FleetSettings {
   repo: string;
   model: string;
-  sensitiveRules: string;
+  sensitive_rules: string;
 }
 
 export function fetchFleetSettings(): Promise<FleetSettings> {

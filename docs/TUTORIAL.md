@@ -105,6 +105,12 @@ A card only closes with **evidence** attached (test output or a passed test
 review is required) and a decided review gate. Rejection sends the work back
 into the rework loop as a defect-driven order.
 
+Closing the order also opens its **feature → main pull request** — Crosstrees
+PRs are local and git-native (no GitHub or other forge involved). Open PRs
+wait in the **Changes** view, where you land them with **merge** (or decline
+them with **close**). Merges never touch your checkout; if the branches have
+drifted into conflict the PR simply stays open for manual reconciliation.
+
 ## 8. Blockers and notifications
 
 Work that needs you raises a **notification** — the bell in the sidebar

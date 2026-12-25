@@ -56,7 +56,7 @@ export default function FleetView() {
       setListenerUrl(url ?? "");
       setRepo(settings?.repo ?? "");
       setModel(settings?.model ?? "");
-      setSensitiveRules(settings?.sensitiveRules ?? "");
+      setSensitiveRules(settings?.sensitive_rules ?? "");
       setPairTokens(tokens ?? []);
     } catch {
       /* the fleet host may not be running; the section says so */

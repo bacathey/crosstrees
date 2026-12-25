@@ -6,6 +6,7 @@ import type {
   BlockerRow,
   DeliverySummary,
   PlanRow,
+  PullRequestRow,
   WorkOrderDetail,
 } from "./api";
 
@@ -84,6 +85,30 @@ export const DELIVERY_OK: DeliverySummary = {
   risk_signals: [],
 };
 
+export function pullRequest(
+  id: number,
+  title: string,
+  source: string,
+  target: string,
+  status: "open" | "merged" | "closed" = "open",
+): PullRequestRow {
+  return {
+    id,
+    project_id: 1,
+    work_order_id: null,
+    run_id: null,
+    source_branch: source,
+    target_branch: target,
+    title,
+    status,
+    created_at: "2026-01-01T00:00:00Z",
+    merged_at: status === "merged" ? "2026-01-02T00:00:00Z" : null,
+    merge_commit:
+      status === "merged" ? "c0ffee1234567890abcdef1234567890abcdef12" : null,
+    notes: "",
+  };
+}
+
 export function route(handlers: Record<string, (args?: any) => unknown>) {
   invokeMock.mockImplementation(async (cmd: string, args?: any) => {
     const h = handlers[cmd];
@@ -136,6 +161,10 @@ export function defaultRoute(
     review_gate_decision: async () => null,
     launch_review_run: async () => 77,
     close_work_order: async () => null,
+    // pull requests (ADR 0023)
+    pull_requests: async () => [],
+    merge_pull_request: async () => "c0ffee1234567890abcdef1234567890abcdef12",
+    close_pull_request: async () => null,
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
     // fleet
@@ -151,7 +180,7 @@ export function defaultRoute(
     }),
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
-    get_fleet_settings: async () => ({ repo: "", model: "", sensitiveRules: "" }),
+    get_fleet_settings: async () => ({ repo: "", model: "", sensitive_rules: "" }),
     set_fleet_settings: async () => null,
     dispatch_fleet: async () => [],
     ...overrides,

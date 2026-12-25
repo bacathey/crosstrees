@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { defaultRoute, invokeMock, order } from "../testHelpers";
+import { defaultRoute, invokeMock, order, pullRequest } from "../testHelpers";
 import ChangesView from "./ChangesView";
 
 beforeEach(() => {
@@ -58,5 +58,108 @@ describe("ChangesView", () => {
     expect(
       await screen.findByText(/no work in flight/i),
     ).toBeTruthy();
+  });
+
+  it("lists open pull requests with merge and close actions", async () => {
+    defaultRoute({
+      pull_requests: async () => [
+        pullRequest(
+          1,
+          "land the lexer",
+          "crosstrees/run-9",
+          "crosstrees/feature-2",
+        ),
+      ],
+    });
+    render(<ChangesView />);
+    const list = await screen.findByTestId("pr-list");
+    expect(list.textContent).toContain("land the lexer");
+    expect(screen.getByTestId("pr-1-branches").textContent).toContain(
+      "crosstrees/run-9 \u2192 crosstrees/feature-2",
+    );
+    fireEvent.click(screen.getByTestId("pr-1-merge"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("merge_pull_request", { id: 1 }),
+    );
+  });
+
+  it("surfaces a merge conflict and keeps the PR open", async () => {
+    defaultRoute({
+      pull_requests: async () => [
+        pullRequest(
+          1,
+          "land the lexer",
+          "crosstrees/run-9",
+          "crosstrees/feature-2",
+        ),
+      ],
+      merge_pull_request: async () => {
+        throw new Error(
+          "merge conflict: crosstrees/feature-2 vs crosstrees/run-9",
+        );
+      },
+    });
+    render(<ChangesView />);
+    await screen.findByTestId("pr-list");
+    fireEvent.click(screen.getByTestId("pr-1-merge"));
+    await waitFor(() =>
+      expect(screen.getByTestId("pr-error").textContent).toContain(
+        "conflict",
+      ),
+    );
+    // The PR stayed open (still listed) and was never closed.
+    expect(screen.getByTestId("pr-list").textContent).toContain(
+      "land the lexer",
+    );
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "close_pull_request"),
+    ).toBe(false);
+  });
+
+  it("closing a PR refreshes it out of the open list", async () => {
+    let closed = false;
+    defaultRoute({
+      pull_requests: async () =>
+        closed
+          ? []
+          : [
+              pullRequest(
+                1,
+                "land the lexer",
+                "crosstrees/run-9",
+                "crosstrees/feature-2",
+              ),
+            ],
+      close_pull_request: async () => {
+        closed = true;
+      },
+    });
+    render(<ChangesView />);
+    await screen.findByTestId("pr-list");
+    fireEvent.click(screen.getByTestId("pr-1-close"));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("pr-list"),
+      ).toBeNull(),
+    );
+    expect(screen.getByText(/no open pull requests/i)).toBeTruthy();
+  });
+
+  it("shows landed history under a collapsible summary", async () => {
+    defaultRoute({
+      pull_requests: async () => [
+        pullRequest(
+          1,
+          "land the lexer",
+          "crosstrees/run-9",
+          "crosstrees/feature-2",
+          "merged",
+        ),
+      ],
+    });
+    render(<ChangesView />);
+    const history = await screen.findByTestId("pr-history");
+    expect(history.textContent).toContain("land the lexer");
+    expect(history.textContent).toContain("c0ffee1");
   });
 });

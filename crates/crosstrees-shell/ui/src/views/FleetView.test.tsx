@@ -316,7 +316,7 @@ describe("FleetView", () => {
       get_fleet_settings: async () => ({
         repo: "/home/builder/game",
         model: "",
-        sensitiveRules: "secrets.yaml\nprod.env",
+        sensitive_rules: "secrets.yaml\nprod.env",
       }),
     });
     render(<FleetView />);

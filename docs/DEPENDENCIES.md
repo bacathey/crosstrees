@@ -35,7 +35,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | `reqwest` | Provider HTTP APIs | 1 | Cloud providers + local OpenAI-compatible endpoints |
 | Provider SDKs (Anthropic, OpenAI, …) | First adapters | 1 | Or hand-rolled over `reqwest`; decide at Phase 1 kickoff |
 | `mdns-sd` 0.23.1 | LAN peer discovery | 3 | Settled 2026-12-23: nodes advertise, controller browses (`crosstrees-fleet::discovery`). Security note: discovery is a pairing **hint** only — trust still rides the Ed25519 challenge-response (ADR 0016); unpaired discovered nodes cannot open sessions. Degrades to manual pairing when multicast is unavailable |
-| Git tooling | Worktree/branch management for runs | 1 | `git2` (libgit2) vs shelling out to `git`; decide at Phase 1 — shelling out is more honest for worktree semantics |
+| Git tooling | Worktree/branch management for runs; local PR merges (ADR 0023) | 1 | Decided: shell out to host `git` — more honest for worktree semantics. Local PR merges use git plumbing (`merge-tree --write-tree` + `commit-tree` + `update-ref`): no new library dependency, but requires host git ≥ 2.38 |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
 | `tauri-plugin-notification` 2 + `@tauri-apps/plugin-notification` 2 | Desktop delivery channel for the notification log (ROADMAP backlog: desktop notifications first) | 2 | Landed 2026-12-24: OS notifications for newly-raised events; baseline on startup (no flood), operator toggle, degrades silently when no notification server — the in-app bell remains the source of truth |
 | React 18.3 + TypeScript 5.9 (strict) | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed |
@@ -50,7 +50,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | Cloud provider APIs (Anthropic, OpenAI, …) | outbound HTTPS | Operator's API keys (keychain), account-labeled configs (ADR 0015) | 1 | KYC/account verification is the operator's responsibility; documented per provider |
 | Local engine endpoints (Ollama, llama.cpp server, LM Studio) | outbound HTTP (localhost/LAN) | Local, usually none | 1 | Local-first default posture (ADR 0015) |
 | Peer Crosstrees nodes | bidirectional, encrypted + mutually authenticated (ADR 0016) | Pairing-established node identities | 3 | No plaintext mode; revocable identities |
-| Git hosts (GitHub, etc.) | outbound HTTPS | Operator credentials / `gh` CLI | 1–2 | PR creation, ref watching (triggers) |
+| Git hosts (GitHub, etc.) | outbound HTTPS | Operator credentials / `gh` CLI | deferred | v1 landing is local PRs (ADR 0023, operator directive): no forge integration. Ref watching (triggers) uses local git only |
 | Provider agent APIs (cloud nodes) | outbound HTTPS | Provider-specific | 4 | Cloud-node adapter |
 
 ## 4. Security prerequisites
