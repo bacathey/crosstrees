@@ -1,24 +1,30 @@
 // Step 1: Choose the coordination model. The coordinator's model handles
 // planning, steering and project management; work can later be delegated to
-// other models (step 2).
+// other models (step 2). Local models are named by their file (filename
+// minus extension) and the file's path is kept beside the name.
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   fetchOrchestratorSettings,
   saveOrchestratorSettings,
-  type ProviderKind,
 } from "../../api";
+import ModelProviderFields, {
+  type ProviderFieldsValue,
+} from "../ModelProviderFields";
 
 export default function ModelSetup({
   onComplete,
 }: {
   onComplete: () => void;
 }) {
-  const [provider, setProvider] = useState<ProviderKind>("openai");
-  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("");
+  const [value, setValue] = useState<ProviderFieldsValue>({
+    provider: "openai",
+    baseUrl: "http://localhost:11434/v1",
+    apiKey: "",
+    model: "",
+    modelPath: "",
+  });
   const [configured, setConfigured] = useState(false);
+  const [configuredPath, setConfiguredPath] = useState<string | null>(null);
   const [showModelSetup, setShowModelSetup] = useState(false);
   const [setupMode, setSetupMode] = useState<"local" | "cloud">("local");
   const [error, setError] = useState<string | null>(null);
@@ -29,15 +35,19 @@ export default function ModelSetup({
       try {
         const s = await fetchOrchestratorSettings();
         if (cancelled || s === null) return;
-        setProvider(s.provider);
-        if (s.base_url) setBaseUrl(s.base_url);
-        setApiKey(s.api_key ?? "");
-        setModel(s.model);
+        setValue({
+          provider: s.provider,
+          baseUrl: s.base_url,
+          apiKey: s.api_key ?? "",
+          model: s.model,
+          modelPath: s.model_path ?? "",
+        });
         // A model is already configured (settings are global): show it as
         // done — the operator confirms with Continue rather than being
         // auto-advanced past the step.
         if (s.model.trim() !== "") {
           setConfigured(true);
+          setConfiguredPath(s.model_path);
         }
       } catch {
         /* first run: nothing configured yet */
@@ -48,20 +58,32 @@ export default function ModelSetup({
     };
   }, []);
 
+  const patch = (p: Partial<ProviderFieldsValue>) =>
+    setValue((prev) => ({ ...prev, ...p }));
+
   const onSave = async () => {
     setError(null);
     try {
       // Local models are hosted by crosstrees on localhost — no URL to set.
+      // The model name is the file's stem; the path travels beside it.
       const finalBaseUrl =
-        setupMode === "local" ? "http://localhost:11434/v1" : baseUrl;
-
+        setupMode === "local" ? "http://localhost:11434/v1" : value.baseUrl;
       await saveOrchestratorSettings({
-        provider,
+        provider: value.provider,
         baseUrl: finalBaseUrl,
-        apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
-        model: model.trim(),
+        apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
+        model: value.model.trim(),
+        modelPath:
+          setupMode === "local" && value.modelPath.trim() !== ""
+            ? value.modelPath.trim()
+            : null,
       });
       setConfigured(true);
+      setConfiguredPath(
+        setupMode === "local" && value.modelPath.trim() !== ""
+          ? value.modelPath.trim()
+          : null,
+      );
       setShowModelSetup(false);
       onComplete();
     } catch (e) {
@@ -77,8 +99,16 @@ export default function ModelSetup({
           project management. Work can be delegated to other models if desired.
         </p>
         <p className="success-message">
-          ✓ Coordinator model configured: <strong>{provider} · {model}</strong>
+          ✓ Coordinator model configured:{" "}
+          <strong>
+            {value.provider} · {value.model}
+          </strong>
         </p>
+        {configuredPath !== null && (
+          <p className="model-path-note" title={configuredPath}>
+            {configuredPath}
+          </p>
+        )}
         <div className="step-actions">
           <button type="button" className="primary-button" onClick={onComplete}>
             Continue →
@@ -139,99 +169,11 @@ export default function ModelSetup({
         >
           <h3>{setupMode === "local" ? "Local Model" : "Cloud Provider"}</h3>
 
-          {setupMode === "local" ? (
-            <>
-              <p className="view-note" style={{ fontSize: '0.85rem', margin: '0 0 0.8rem' }}>
-                Select a model file from your disk. Crosstrees will host it locally.
-              </p>
-              <div className="file-picker-row">
-                <label style={{ flex: 1 }}>
-                  Model file
-                  <input
-                    aria-label="Local model file path"
-                    data-testid="local-model-path"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="Click Browse to select a model file…"
-                    readOnly
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="browse-button"
-                  data-testid="browse-model-file"
-                  onClick={async () => {
-                    try {
-                      const selected = await open({
-                        multiple: false,
-                        directory: false,
-                        // Hidden files (dotfiles) are toggled with Ctrl+H in the
-                        // GTK file chooser; there is no programmatic parameter.
-                        filters: [
-                          {
-                            name: "Model files",
-                            extensions: ["gguf", "ggml", "bin", "safetensors", "model"],
-                          },
-                          {
-                            name: "All files",
-                            extensions: ["*"],
-                          },
-                        ],
-                      });
-                      if (selected && typeof selected === "string") {
-                        setModel(selected);
-                      }
-                    } catch (e) {
-                      console.error("File dialog error:", e);
-                    }
-                  }}
-                >
-                  Browse…
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <label>
-                Provider
-                <select
-                  aria-label="Cloud provider"
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value as ProviderKind)}
-                >
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                </select>
-              </label>
-              <label>
-                Base URL
-                <input
-                  aria-label="Cloud provider base URL"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                />
-              </label>
-              <label>
-                API key
-                <input
-                  aria-label="Cloud provider API key"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
-              </label>
-              <label>
-                Model
-                <input
-                  aria-label="Cloud provider model"
-                  data-testid="cloud-model-name"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="e.g. gpt-4, claude-3-opus"
-                />
-              </label>
-            </>
-          )}
+          <ModelProviderFields
+            mode={setupMode}
+            value={value}
+            onChange={patch}
+          />
 
           <div className="setup-actions">
             <button
@@ -241,7 +183,7 @@ export default function ModelSetup({
             >
               Back
             </button>
-            <button type="submit" data-testid="save-model-config" disabled={model.trim() === ""}>
+            <button type="submit" data-testid="save-model-config" disabled={value.model.trim() === ""}>
               Save & Continue
             </button>
             {error && <span role="alert" className="error">{error}</span>}

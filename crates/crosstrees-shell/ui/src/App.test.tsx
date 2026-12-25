@@ -156,6 +156,7 @@ describe("App", () => {
           base_url: args.baseUrl,
           api_key: args.apiKey,
           model: args.model,
+          model_path: args.modelPath ?? null,
         };
         return null;
       },
@@ -187,8 +188,13 @@ describe("App", () => {
       ),
     );
     expect(await screen.findByText(/Step 2 of 4/)).toBeTruthy();
-    // Confirm the work model, then the workers step.
+    // Confirm the work model (same as the coordinator's): the choice is
+    // persisted where the run console reads it.
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    const runSettings = JSON.parse(
+      localStorage.getItem("crosstrees.run-settings") ?? "null",
+    );
+    expect(runSettings?.model).toBe("gpt-4o");
     expect(await screen.findByText(/Step 3 of 4/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText(/Step 4 of 4/)).toBeTruthy();

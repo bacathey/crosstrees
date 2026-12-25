@@ -626,9 +626,16 @@ async fn set_orchestrator_settings(
     base_url: String,
     api_key: Option<String>,
     model: String,
+    model_path: Option<String>,
 ) -> Result<(), String> {
     manager
-        .set_orchestrator_settings(&provider, &base_url, api_key.as_deref(), &model)
+        .set_orchestrator_settings(
+            &provider,
+            &base_url,
+            api_key.as_deref(),
+            &model,
+            model_path.as_deref(),
+        )
         .await
 }
 

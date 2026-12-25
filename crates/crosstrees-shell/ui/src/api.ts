@@ -218,6 +218,8 @@ export interface OrchestratorSettingsRow {
   base_url: string;
   api_key: string | null;
   model: string;
+  /** Path to a local model file (the model name is the file's stem). */
+  model_path: string | null;
 }
 
 export function fetchBoard(): Promise<WorkOrderDetail[]> {
@@ -433,12 +435,15 @@ export function saveOrchestratorSettings(args: {
   baseUrl: string;
   apiKey: string | null;
   model: string;
+  /** Local model file path; null for cloud models (clears any stale path). */
+  modelPath?: string | null;
 }): Promise<void> {
   return invoke<void>("set_orchestrator_settings", {
     provider: args.provider,
     baseUrl: args.baseUrl,
     apiKey: args.apiKey,
     model: args.model,
+    modelPath: args.modelPath ?? null,
   });
 }
 

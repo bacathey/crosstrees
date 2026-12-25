@@ -1975,11 +1975,18 @@ impl RunManager {
             .await
             .map_err(fmt)?
             .filter(|k| !k.is_empty());
+        let model_path = self
+            .store
+            .get_setting(ORCH_MODEL_PATH_KEY)
+            .await
+            .map_err(fmt)?
+            .filter(|p| !p.is_empty());
         Ok(Some(OrchestratorSettings {
             provider,
             base_url,
             api_key,
             model,
+            model_path,
         }))
     }
 
@@ -1991,6 +1998,7 @@ impl RunManager {
         base_url: &str,
         api_key: Option<&str>,
         model: &str,
+        model_path: Option<&str>,
     ) -> Result<(), String> {
         let kind = ProviderKind::parse(provider)
             .ok_or_else(|| format!("unknown provider {provider:?}"))?;
@@ -2012,6 +2020,11 @@ impl RunManager {
             .map_err(fmt)?;
         self.store
             .set_setting(ORCH_MODEL_KEY, model)
+            .await
+            .map_err(fmt)?;
+        // A cloud model has no file; an absent path clears any stale one.
+        self.store
+            .set_setting(ORCH_MODEL_PATH_KEY, model_path.unwrap_or(""))
             .await
             .map_err(fmt)?;
         Ok(())
@@ -3074,6 +3087,7 @@ pub const ORCH_PROVIDER_KEY: &str = "orchestrator_provider";
 pub const ORCH_BASE_URL_KEY: &str = "orchestrator_base_url";
 pub const ORCH_API_KEY_KEY: &str = "orchestrator_api_key";
 pub const ORCH_MODEL_KEY: &str = "orchestrator_model";
+pub const ORCH_MODEL_PATH_KEY: &str = "orchestrator_model_path";
 
 /// The orchestrator connection, as the operator configured it.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3086,6 +3100,10 @@ pub struct OrchestratorSettings {
     pub api_key: Option<String>,
     /// Model identifier.
     pub model: String,
+    /// Path to a local model file, when the model is a file on disk. The
+    /// model *name* is the file's stem (filename minus extension); the path
+    /// is kept beside it for display and for future local hosting.
+    pub model_path: Option<String>,
 }
 
 /// Build the orchestrator from persisted settings; `None` when the operator
@@ -5925,7 +5943,7 @@ mod tests {
             .await
             .unwrap();
         manager
-            .set_orchestrator_settings("openai", "http://127.0.0.1:9/v1", None, "gpt-author")
+            .set_orchestrator_settings("openai", "http://127.0.0.1:9/v1", None, "gpt-author", None)
             .await
             .unwrap();
         let err = manager
@@ -6351,6 +6369,7 @@ mod tests {
                 "http://localhost:11434/v1",
                 None,
                 "qwen2.5-coder:7b",
+                None,
             )
             .await
             .unwrap();
@@ -6358,17 +6377,38 @@ mod tests {
         assert_eq!(s.model, "qwen2.5-coder:7b");
         assert_eq!(s.base_url, "http://localhost:11434/v1");
         assert_eq!(s.api_key, None);
+        assert_eq!(s.model_path, None);
+
+        // A local model file: the name is the file's stem, the path travels
+        // beside it — and a later cloud save clears the stale path.
+        manager
+            .set_orchestrator_settings(
+                "openai",
+                "http://localhost:11434/v1",
+                None,
+                "llama-3.2-1b-instruct.Q4_K_M",
+                Some("/home/op/models/llama-3.2-1b-instruct.Q4_K_M.gguf"),
+            )
+            .await
+            .unwrap();
+        let s = manager.orchestrator_settings().await.unwrap().unwrap();
+        assert_eq!(s.model, "llama-3.2-1b-instruct.Q4_K_M");
+        assert_eq!(
+            s.model_path.as_deref(),
+            Some("/home/op/models/llama-3.2-1b-instruct.Q4_K_M.gguf")
+        );
 
         manager
-            .set_orchestrator_settings("anthropic", "", Some("sk-x"), "claude-x")
+            .set_orchestrator_settings("anthropic", "", Some("sk-x"), "claude-x", None)
             .await
             .unwrap();
         let s = manager.orchestrator_settings().await.unwrap().unwrap();
         assert_eq!(s.api_key.as_deref(), Some("sk-x"));
+        assert_eq!(s.model_path, None);
 
         // Empty model is rejected.
         let err = manager
-            .set_orchestrator_settings("openai", "", None, "")
+            .set_orchestrator_settings("openai", "", None, "", None)
             .await
             .unwrap_err();
         assert!(err.contains("empty"), "{err}");
@@ -6399,7 +6439,7 @@ mod tests {
 
         let (_store, manager) = bare_manager().await;
         manager
-            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model")
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model", None)
             .await
             .unwrap();
         let answer = manager
@@ -6432,7 +6472,7 @@ mod tests {
             },
         );
         manager
-            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model")
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model", None)
             .await
             .unwrap();
 

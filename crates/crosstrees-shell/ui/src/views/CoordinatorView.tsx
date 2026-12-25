@@ -35,6 +35,9 @@ export default function CoordinatorView() {
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
+  // A local model's file path: preserved across saves from this pane (the
+  // file picker lives in project setup, not here).
+  const [modelPath, setModelPath] = useState("");
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   // Per-blocker answer drafts (clarification Q&A, ADR 0013).
   const [answers, setAnswers] = useState<Record<number, string>>({});
@@ -69,6 +72,7 @@ export default function CoordinatorView() {
           if (s.base_url) setBaseUrl(s.base_url);
           setApiKey(s.api_key ?? "");
           setModel(s.model);
+          setModelPath(s.model_path ?? "");
         }
       } catch {
         /* settings pane stays at defaults */
@@ -168,6 +172,7 @@ export default function CoordinatorView() {
         baseUrl,
         apiKey: apiKey.trim() === "" ? null : apiKey.trim(),
         model: model.trim(),
+        modelPath: modelPath.trim() === "" ? null : modelPath.trim(),
       });
       setSettingsMsg("saved");
     } catch (e) {

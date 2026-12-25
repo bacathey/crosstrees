@@ -255,6 +255,7 @@ describe("CoordinatorView", () => {
         baseUrl: "http://localhost:11434/v1",
         apiKey: null,
         model: "qwen2.5-coder:7b",
+        modelPath: null,
       }),
     );
     expect(await screen.findByText("saved")).toBeTruthy();

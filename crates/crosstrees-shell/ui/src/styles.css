@@ -1192,6 +1192,76 @@ h1 {
   font-size: 0.85rem;
 }
 
+/* The radio wrapped in its own label (when the option also embeds the
+   local model picker below it). */
+.radio-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex: 1;
+  cursor: pointer;
+}
+
+.radio-choice input[type="radio"] {
+  margin-top: 0.2rem;
+  cursor: pointer;
+}
+
+.radio-embed {
+  margin-top: 0.6rem;
+  padding-left: 1.7rem;
+  width: 100%;
+}
+
+/* Local model file selection: the model's name (file stem) shown
+   prominently with its path beside it. */
+.local-model-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.local-model-picker.selected {
+  justify-content: space-between;
+}
+
+.local-model-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.local-model-name {
+  color: #e6edf3;
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.local-model-path {
+  color: #8b949e;
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A configured local model's path, shown under its name. */
+.model-path-note {
+  color: #8b949e;
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin: 0.15rem 0 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .workers-list {
   margin: 1rem 0;
 }

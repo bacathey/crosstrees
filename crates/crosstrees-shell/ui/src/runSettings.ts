@@ -11,6 +11,8 @@ export interface RunSettings {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** Path to a local model file when the model is a file on disk. */
+  modelPath?: string;
   repoPath: string;
   /** Executor for dispatched runs; absent or "native" runs the native loop. */
   executor?: Executor;
@@ -35,6 +37,7 @@ export function loadRunSettings(): RunSettings | null {
       baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
       apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       model: parsed.model,
+      modelPath: typeof parsed.modelPath === "string" ? parsed.modelPath : undefined,
       repoPath: parsed.repoPath,
       executor: parsed.executor === "cli" ? "cli" : "native",
       cliCommand: typeof parsed.cliCommand === "string" ? parsed.cliCommand : "",

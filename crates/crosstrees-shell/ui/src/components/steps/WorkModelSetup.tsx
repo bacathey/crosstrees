@@ -1,77 +1,154 @@
-// Step 2: Confirm work model
+// Step 2: Confirm the work model — the model that executes work tasks.
+// The choice is persisted in the run settings the run console consumes, so
+// dispatched work runs on the model confirmed here. Local models are named
+// by their file (filename minus extension), shown beside its path.
 import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings } from "../../api";
+import { loadRunSettings, saveRunSettings } from "../../runSettings";
+import { modelNameFromPath } from "../../modelName";
+import LocalModelPicker from "../LocalModelPicker";
+
+const LOCAL_HOST_URL = "http://localhost:11434/v1";
 
 export default function WorkModelSetup({
   onComplete,
 }: {
   onComplete: () => void;
 }) {
-  const [coordinatorModel, setCoordinatorModel] = useState<string>("");
-  const [useSameModel, setUseSameModel] = useState(true);
+  // The coordinator's model: name + (when local) file path.
+  const [coordinator, setCoordinator] = useState<{
+    provider: string;
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    modelPath: string | null;
+  } | null>(null);
+  // "same" runs work on the coordinator's model; "local" picks a different
+  // model file on disk.
+  const [choice, setChoice] = useState<"same" | "local">("same");
+  const [localPath, setLocalPath] = useState<string>("");
 
   useEffect(() => {
     void (async () => {
       try {
         const s = await fetchOrchestratorSettings();
         if (s !== null) {
-          setCoordinatorModel(s.model);
+          setCoordinator({
+            provider: s.provider,
+            baseUrl: s.base_url,
+            apiKey: s.api_key ?? "",
+            model: s.model,
+            modelPath: s.model_path,
+          });
         }
       } catch {
-        // Ignore
+        // Ignore: the step still works; the same-model option just has no
+        // name to show until step 1 has run.
       }
     })();
   }, []);
 
   const handleContinue = () => {
-    // For now, work model = coordinator model
-    // In the future, this could be a separate configuration
+    // Persist the choice where the run console reads it, keeping the
+    // repository path and executor selection intact.
+    const prev = loadRunSettings();
+    if (choice === "local" && localPath !== "" && coordinator !== null) {
+      saveRunSettings({
+        provider: coordinator.provider === "anthropic" ? "anthropic" : "openai",
+        baseUrl: LOCAL_HOST_URL,
+        apiKey: "",
+        model: modelNameFromPath(localPath),
+        modelPath: localPath,
+        repoPath: prev?.repoPath ?? "",
+        executor: prev?.executor ?? "native",
+        cliCommand: prev?.cliCommand ?? "",
+        cliArgs: prev?.cliArgs ?? "",
+      });
+    } else if (coordinator !== null) {
+      saveRunSettings({
+        provider: coordinator.provider === "anthropic" ? "anthropic" : "openai",
+        baseUrl: coordinator.baseUrl,
+        apiKey: coordinator.apiKey,
+        model: coordinator.model,
+        modelPath: coordinator.modelPath ?? undefined,
+        repoPath: prev?.repoPath ?? "",
+        executor: prev?.executor ?? "native",
+        cliCommand: prev?.cliCommand ?? "",
+        cliArgs: prev?.cliArgs ?? "",
+      });
+    }
     onComplete();
   };
+
+  const localNeedsFile = choice === "local" && localPath === "";
 
   return (
     <div className="work-model-step">
       <p className="view-note">
-        <strong>Work execution model.</strong> Choose the model that will execute work tasks.
-        You can use the same model as the coordinator, or configure a different one later.
+        <strong>Work execution model.</strong> Choose the model that will execute work
+        tasks. You can use the same model as the coordinator, or a different local model.
       </p>
 
       <div className="work-model-options">
-        <label className="radio-option">
+        <label className="radio-option radio-choice">
           <input
             type="radio"
             name="work-model"
-            checked={useSameModel}
-            onChange={() => setUseSameModel(true)}
+            checked={choice === "same"}
+            onChange={() => setChoice("same")}
           />
           <div className="radio-content">
-            <strong>Use the same model</strong>
-            <span>{coordinatorModel || "Coordinator model"}</span>
+            <strong>Use the coordinator's model</strong>
+            <span>
+              {coordinator !== null && coordinator.model !== ""
+                ? coordinator.model
+                : "Coordinator model"}
+            </span>
+            {coordinator?.modelPath != null && (
+              <span className="local-model-path" title={coordinator.modelPath}>
+                {coordinator.modelPath}
+              </span>
+            )}
           </div>
         </label>
 
-        <label className="radio-option">
-          <input
-            type="radio"
-            name="work-model"
-            checked={!useSameModel}
-            onChange={() => setUseSameModel(false)}
-          />
-          <div className="radio-content">
-            <strong>Configure separately later</strong>
-            <span>You can set this up in the Fleet view after project creation</span>
-          </div>
-        </label>
+        <div className="radio-option">
+          <label className="radio-choice">
+            <input
+              type="radio"
+              name="work-model"
+              checked={choice === "local"}
+              onChange={() => setChoice("local")}
+            />
+            <div className="radio-content">
+              <strong>Use a different local model</strong>
+              <span>
+                Pick a model file from disk — crosstrees hosts it. Cloud work
+                endpoints are configured in the run console.
+              </span>
+            </div>
+          </label>
+          {choice === "local" && (
+            <div className="radio-embed">
+              <LocalModelPicker path={localPath} onChange={setLocalPath} />
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="step-actions">
         <button
           type="button"
           className="primary-button"
+          data-testid="work-model-continue"
           onClick={handleContinue}
+          disabled={localNeedsFile}
         >
           Continue →
         </button>
+        {localNeedsFile && (
+          <span className="view-note">Choose a model file to continue.</span>
+        )}
       </div>
     </div>
   );
