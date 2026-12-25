@@ -31,25 +31,39 @@ This starts the Vite dev server for the UI and opens the desktop window.
 For an installed build instead, run `./scripts/package.sh` and install the
 `.deb` it writes to `target/release/bundle/deb/`.
 
-## 2. Configure the coordinator model
-
-On first start there are no projects, so the middle panel is the **welcome
-chat**. Click the gear (settings toggle) next to the input:
-
-- **Provider**: `openai` for any OpenAI-compatible server (Ollama, LM
-  Studio, vLLM…) or `anthropic` for Claude.
-- **Base URL**: e.g. `http://localhost:11434/v1` for Ollama (the default).
-- **API key**: only for providers that need one.
-- **Model**: e.g. `qwen2.5-coder:7b` (Ollama) or a Claude model name.
-
-Save. The chat's model indicator now shows the configured model. The same
-settings live later under **Coordinator → Coordinator model**.
-
-## 3. Create a project
+## 2. Create a project — the setup wizard
 
 In the sidebar, open the **new project** toggle and enter a name
-(e.g. `weather-cli`). The project appears in the sidebar; select it. The
-middle panel becomes the project **Dashboard**.
+(e.g. `weather-cli`). The new project opens the **setup wizard** — a short
+guided flow, one step at a time. The checklist on the right is clickable
+navigation; Back/Next move between steps:
+
+1. **Choose the coordination model** — the model that handles planning,
+   steering and project management. Pick **Use a local model** (choose a
+   model file on disk — crosstrees hosts it) or **Use a cloud provider**:
+   - **Provider**: `openai` for any OpenAI-compatible server (Ollama, LM
+     Studio, vLLM…) or `anthropic` for Claude.
+   - **Base URL**: e.g. `http://localhost:11434/v1` for Ollama.
+   - **API key**: only for providers that need one.
+   - **Model**: e.g. `qwen2.5-coder:7b` (Ollama) or a Claude model name.
+2. **Confirm the work model** — for now work runs on the coordination
+   model; other models can be delegated work later from the Fleet view.
+3. **Set up workers** — optional. Skip and add workers later from the
+   **Fleet** view (cloud models, or remote machines running crosstrees).
+4. **Grill the project** — next section.
+
+The same settings live later under **Coordinator → Coordinator model**.
+
+## 3. Grill the project — and the dashboard
+
+The wizard's last step is a plain chat: describe the project, and the
+coordinator asks what it needs to shape it into a plan.
+
+> A small CLI that prints the weather for a city, using a public API, with tests.
+
+As soon as the conversation produces a plan or work orders, the wizard gives
+way to the standard project **Dashboard** and menu. In a hurry? The
+**skip setup — open the dashboard** link jumps ahead.
 
 ## 4. Draft a plan with the coordinator
 
@@ -126,7 +140,8 @@ resource waits (with an audited override), and review gates.
 
 ## 9. What's next
 
-- **Changes** view — in-flight source diffs that haven't landed yet, the
+- **Changes** view — in-flight source diffs that haven't landed yet (each
+  opens in a minimizable right-hand column), the
   local pull-request queue, and the branch-policy report with the
   PR/sync/merge history.
 - **Statistics** — estimates vs. actuals, burn-down, risk signals.
