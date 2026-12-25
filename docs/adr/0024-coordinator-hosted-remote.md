@@ -24,13 +24,25 @@ live on the coordinator. The operator clarified the topology:
 2. **Peers keep local clones and sync with it.** At run start a peer fetches
    from the coordinator's remote and spins its worktree from the fetched
    feature branch (`origin/crosstrees/feature-<id>`) — not from a stale local
-   HEAD. Commits happen locally on the peer, as always.
-3. **Work flows back by push.** When a peer run finishes, its working branch
-   (`crosstrees/run-<id>`) is pushed to the coordinator's remote. The
-   coordinator then records the working → feature PR against *its* repo —
-   same store, same state machine, same dedup as ADR 0023. Peers never merge
-   anything; every merge (working→feature, feature→main) happens on the
-   coordinator, operator-executed, via the same non-invasive plumbing.
+   HEAD. Sync is **mandatory, not best-effort**: a worker with `origin`
+   configured that cannot reach the remote fails the assignment rather than
+   work from a stale base. Commits happen locally on the peer, as always.
+3. **Work flows back by push — synced first.** When a peer run finishes, the
+   worker first pulls remote updates into its own working branch (fetch, then
+   merge the coordinator's feature branch into it) and only then pushes the
+   synced `crosstrees/run-<id>` to the coordinator's remote, so code never
+   travels upward stale. A sync conflict aborts cleanly on the worker; the
+   branch still pushes (work is never lost) and the coordinator's existing
+   PR-conflict path handles it (PR stays open, audited). The coordinator then
+   records the working → feature PR against *its* repo — same store, same
+   state machine, same dedup as ADR 0023. Peers never merge anything; every
+   merge (working→feature, feature→main) happens on the coordinator,
+   operator-executed, via the same non-invasive plumbing.
+   - **Pre-merge sync on the coordinator.** Before executing any PR merge,
+     the coordinator merges the PR's *target* into its *source*, so a merge
+     travelling up towards `main` always carries `main`'s latest updates with
+     it. A conflicting sync leaves the PR open (audited), like any merge
+     conflict.
 4. **Peers push only their own working branches.** A peer never pushes to
    feature branches or `main`, never to any branch checked out on the
    coordinator, and never force-pushes. The feature→main PR still opens at

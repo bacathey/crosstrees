@@ -115,9 +115,12 @@ In the Fleet section, save the **peer-run defaults**:
   node cuts its run worktree from it; the controller's path means nothing).
   Per ADR 0024 this must be a **clone of the coordinator's project repo**
   (its `origin` is the fleet's authoritative remote): before a run the node
-  fetches from the coordinator and branches from the fetched feature branch,
-  and when the run finishes it **pushes its working branch back** to the
-  coordinator, where the working → feature PR is recorded. Peers never merge.
+  fetches from the coordinator and branches from the fetched feature branch
+  (sync is mandatory — an unreachable remote fails the assignment); when the
+  run finishes it first **merges remote updates into its working branch**,
+  then **pushes it back** to the coordinator, where the working → feature PR
+  is recorded. The coordinator syncs a PR's target into its source before
+  executing the merge. Peers never merge.
 - **Peer model** — optional; empty means the node's own default.
 
 Then run work:

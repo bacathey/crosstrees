@@ -159,6 +159,99 @@ pub async fn ensure_branch(repo: &Path, branch: &str, base: &str) -> Result<bool
     Ok(true)
 }
 
+/// Whether the repo has an `origin` remote configured — the coordinator's
+/// repo in a fleet setup (ADR 0024). Without one, sync/push steps are
+/// skipped (single-machine posture).
+pub async fn has_origin(repo: &Path) -> Result<bool, WorkspaceError> {
+    let probe = tokio::process::Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir(repo)
+        .output()
+        .await?;
+    Ok(probe.status.success())
+}
+
+/// Fetch `origin` so the repo's `origin/*` refs are current. Workers sync
+/// before work starts and before pushing work back up (ADR 0024).
+pub async fn fetch_origin(repo: &Path) -> Result<(), WorkspaceError> {
+    git(&["fetch", "origin"], Some(repo)).await?;
+    Ok(())
+}
+
+/// Merge the fetched `origin/<branch>` into the branch checked out in
+/// `worktree` — a real merge, because the worker's branch is checked out
+/// there (ADR 0024: remote updates ride into the working branch *before*
+/// the work travels back up). An `Error` containing "conflict" means the
+/// sync did not apply cleanly; the merge is aborted and the worktree is
+/// left exactly as it was.
+pub async fn merge_origin_into_worktree(
+    worktree: &Path,
+    branch: &str,
+) -> Result<(), WorkspaceError> {
+    let remote_ref = format!("origin/{branch}");
+    // The remote ref must exist (fetch first); rev-parse verifies it.
+    git(&["rev-parse", "--verify", &remote_ref], Some(worktree)).await?;
+    // Already carried in: nothing to merge.
+    let up_to_date = tokio::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", &remote_ref, "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir(worktree)
+        .output()
+        .await?;
+    if up_to_date.status.success() {
+        return Ok(());
+    }
+    let merged = tokio::process::Command::new("git")
+        .args(["merge", "--no-edit", &remote_ref])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .current_dir(worktree)
+        .output()
+        .await?;
+    if !merged.status.success() {
+        // Leave no half-merged state behind: abort, report, done.
+        let _ = git(&["merge", "--abort"], Some(worktree)).await;
+        // git writes the merge summary to stdout when it is not a tty,
+        // so both streams carry the conflict info — check both.
+        let out = String::from_utf8_lossy(&merged.stdout).trim().to_string();
+        let err = String::from_utf8_lossy(&merged.stderr).trim().to_string();
+        let combined = format!("{out}\n{err}");
+        let detail = if combined.contains("CONFLICT") || combined.contains("conflict") {
+            format!("sync conflict with {remote_ref} — resolve before landing")
+        } else if !combined.trim().is_empty() {
+            combined
+        } else {
+            format!("merge of {remote_ref} failed")
+        };
+        return Err(WorkspaceError::Git(detail));
+    }
+    Ok(())
+}
+
+/// Push a run's working branch to `origin` (no force). Guard: only
+/// `crosstrees/run-*` branches may be pushed — workers never push feature
+/// branches or main to the coordinator's repo (ADR 0024).
+pub async fn push_working_branch(repo: &Path, branch: &str) -> Result<(), WorkspaceError> {
+    if !branch.starts_with("crosstrees/run-") {
+        return Err(WorkspaceError::Git(format!(
+            "refusing to push {branch} — workers push only crosstrees/run-* working branches"
+        )));
+    }
+    git(
+        &["push", "origin", &format!("refs/heads/{branch}")],
+        Some(repo),
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +401,159 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = test_repo(dir.path()).await;
         assert_eq!(current_branch(&repo).await.unwrap(), "main");
+    }
+
+    /// A bare repo acting as the coordinator's remote, plus two clones
+    /// (the "worker" and a second writer standing in for the coordinator).
+    async fn origin_setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let origin = dir.join("origin.git");
+        git(
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+            None,
+        )
+        .await
+        .unwrap();
+        let writer = dir.join("writer");
+        git(
+            &["clone", origin.to_str().unwrap(), writer.to_str().unwrap()],
+            None,
+        )
+        .await
+        .unwrap();
+        git(&["config", "user.email", "test@crosstrees"], Some(&writer))
+            .await
+            .unwrap();
+        git(&["config", "user.name", "Test"], Some(&writer))
+            .await
+            .unwrap();
+        commit_file(&writer, "README.md", "# test repo\n").await;
+        git(&["push", "origin", "main"], Some(&writer))
+            .await
+            .unwrap();
+        let worker = dir.join("worker");
+        git(
+            &["clone", origin.to_str().unwrap(), worker.to_str().unwrap()],
+            None,
+        )
+        .await
+        .unwrap();
+        git(
+            &["config", "user.email", "worker@crosstrees"],
+            Some(&worker),
+        )
+        .await
+        .unwrap();
+        git(&["config", "user.name", "Worker"], Some(&worker))
+            .await
+            .unwrap();
+        (origin, writer, worker)
+    }
+
+    #[tokio::test]
+    async fn has_origin_distinguishes_clone_from_bare_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, _writer, worker) = origin_setup(dir.path()).await;
+        assert!(has_origin(&worker).await.unwrap());
+        let plain = test_repo(dir.path()).await;
+        assert!(!has_origin(&plain).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn fetch_origin_brings_remote_updates_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, writer, worker) = origin_setup(dir.path()).await;
+        commit_file(&writer, "upstream.txt", "landed upstream\n").await;
+        git(&["push", "origin", "main"], Some(&writer))
+            .await
+            .unwrap();
+        fetch_origin(&worker).await.unwrap();
+        let head = git(&["rev-parse", "origin/main"], Some(&worker))
+            .await
+            .unwrap();
+        let tip = git(&["rev-parse", "main"], Some(&writer)).await.unwrap();
+        assert_eq!(head.trim(), tip.trim());
+    }
+
+    #[tokio::test]
+    async fn merge_origin_into_worktree_carries_remote_updates_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, writer, worker) = origin_setup(dir.path()).await;
+        // Worker branches and edits one line; upstream edits another.
+        git(&["checkout", "-b", "crosstrees/run-9"], Some(&worker))
+            .await
+            .unwrap();
+        commit_file(&worker, "worker.txt", "worker work\n").await;
+        commit_file(&writer, "upstream.txt", "upstream work\n").await;
+        git(&["push", "origin", "main"], Some(&writer))
+            .await
+            .unwrap();
+        fetch_origin(&worker).await.unwrap();
+
+        merge_origin_into_worktree(&worker, "main").await.unwrap();
+        assert!(worker.join("worker.txt").exists());
+        assert!(worker.join("upstream.txt").exists());
+        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"], Some(&worker))
+            .await
+            .unwrap();
+        assert_eq!(branch.trim(), "crosstrees/run-9");
+    }
+
+    #[tokio::test]
+    async fn merge_origin_conflict_aborts_and_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, writer, worker) = origin_setup(dir.path()).await;
+        git(&["checkout", "-b", "crosstrees/run-9"], Some(&worker))
+            .await
+            .unwrap();
+        commit_file(&worker, "shared.txt", "worker version\n").await;
+        commit_file(&writer, "shared.txt", "upstream version\n").await;
+        git(&["push", "origin", "main"], Some(&writer))
+            .await
+            .unwrap();
+        fetch_origin(&worker).await.unwrap();
+
+        let err = merge_origin_into_worktree(&worker, "main")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("conflict"));
+        // The worktree is left clean: no half-merged state, worker's
+        // content intact.
+        let status = git(&["status", "--porcelain"], Some(&worker))
+            .await
+            .unwrap();
+        assert!(status.trim().is_empty(), "worktree dirty: {status}");
+        let content = tokio::fs::read_to_string(worker.join("shared.txt"))
+            .await
+            .unwrap();
+        assert_eq!(content, "worker version\n");
+    }
+
+    #[tokio::test]
+    async fn push_working_branch_pushes_only_run_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, _writer, worker) = origin_setup(dir.path()).await;
+        // Feature branches and main are never pushed by a worker.
+        let err = push_working_branch(&worker, "crosstrees/feature-3")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("refusing to push"));
+        let err = push_working_branch(&worker, "main").await.unwrap_err();
+        assert!(err.to_string().contains("refusing to push"));
+        // The run branch pushes and lands on the coordinator's remote.
+        commit_file(&worker, "run-work.txt", "peer work\n").await;
+        git(&["checkout", "-b", "crosstrees/run-9"], Some(&worker))
+            .await
+            .unwrap();
+        commit_file(&worker, "run-work.txt", "peer work v2\n").await;
+        push_working_branch(&worker, "crosstrees/run-9")
+            .await
+            .unwrap();
+        let remote = git(&["rev-parse", "crosstrees/run-9"], Some(&origin))
+            .await
+            .unwrap();
+        let local = git(&["rev-parse", "crosstrees/run-9"], Some(&worker))
+            .await
+            .unwrap();
+        assert_eq!(remote.trim(), local.trim());
     }
 }
