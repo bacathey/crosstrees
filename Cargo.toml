@@ -21,7 +21,10 @@ repository = "https://github.com/bacathey/crosstrees"
 
 [workspace.dependencies]
 async-trait = "0.1"
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false, features = [
+    "fast",
+    "zeroize",
+] }
 futures = "0.3"
 getrandom = "0.4"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "zeroize"] }
