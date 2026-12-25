@@ -172,6 +172,14 @@ pub async fn ref_exists(repo: &Path, reference: &str) -> bool {
     matches!(probe, Ok(out) if out.status.success())
 }
 
+/// Resolve a reference to its commit oid (empty string when unresolvable).
+/// Used to notice whether a merge actually moved a branch (ADR 0025 sync
+/// tracking).
+pub async fn rev_parse(repo: &Path, reference: &str) -> Result<String, WorkspaceError> {
+    let out = git(&["rev-parse", "--verify", "--quiet", reference], Some(repo)).await?;
+    Ok(out.trim().to_string())
+}
+
 /// Whether the repo has an `origin` remote configured — the coordinator's
 /// repo in a fleet setup (ADR 0024). Without one, sync/push steps are
 /// skipped (single-machine posture).

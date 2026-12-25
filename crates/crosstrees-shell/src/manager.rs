@@ -42,6 +42,42 @@ pub fn run_branch_name(run_id: i64) -> String {
     format!("crosstrees/run-{run_id}")
 }
 
+/// The trunk branch names the branch policy recognizes (ADR 0025).
+pub const TRUNK_BRANCHES: [&str; 2] = ["main", "master"];
+
+/// Branch policy (ADR 0025): the system recognises exactly two PR shapes —
+/// a run's working branch landing into its feature branch, and a feature
+/// branch closing out into the trunk. Merges towards the trunk happen
+/// **only** through these PRs; anything else is a policy violation and is
+/// refused at merge time.
+pub fn pr_shape_is_policy_compliant(source: &str, target: &str) -> bool {
+    (source.starts_with("crosstrees/run-") && target.starts_with("crosstrees/feature-"))
+        || (source.starts_with("crosstrees/feature-") && TRUNK_BRANCHES.contains(&target))
+}
+
+/// One merge towards the trunk that the system cannot trace to a PR
+/// (ADR 0025 policy report).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PolicyViolation {
+    pub commit: String,
+    pub subject: String,
+}
+
+/// The high-level branch-policy state of the operator's repo (ADR 0025):
+/// every merge commit on the trunk's first-parent line is checked against
+/// the PR records; anything untraceable is a violation.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BranchPolicyReport {
+    /// The trunk branch inspected (`main` or `master`).
+    pub trunk: String,
+    /// How many trunk merge commits were checked.
+    pub merges_checked: usize,
+    /// Merge commits that did not arrive via a recorded PR.
+    pub violations: Vec<PolicyViolation>,
+    /// True when every checked merge is PR-traceable.
+    pub compliant: bool,
+}
+
 /// Everything needed to start one run.
 #[derive(Debug, Clone)]
 pub struct StartRunParams {
@@ -1391,6 +1427,31 @@ impl RunManager {
         if pr.status != "open" {
             return Err(format!("pull request {id} is {}", pr.status));
         }
+        // Branch policy (ADR 0025): merges happen only through the two legal
+        // PR shapes — run → feature and feature → trunk. Anything else is
+        // refused and audited, so the invariant "no merges towards the trunk
+        // without a PR" holds at every merge point in the system.
+        if !pr_shape_is_policy_compliant(&pr.source_branch, &pr.target_branch) {
+            let _ = self
+                .store
+                .append_audit(
+                    "operator",
+                    "pr_merge_rejected",
+                    &serde_json::json!({
+                        "pull_request_id": id,
+                        "source": pr.source_branch,
+                        "target": pr.target_branch,
+                        "reason": "branch policy",
+                    }),
+                )
+                .await;
+            return Err(format!(
+                "branch policy: PR #{id} ({} → {}) is not a legal landing shape — only \
+                 crosstrees/run-* → crosstrees/feature-* and crosstrees/feature-* → \
+                 main/master merges are allowed",
+                pr.source_branch, pr.target_branch
+            ));
+        }
         let repo = self
             .store
             .get_setting(REPO_PATH_KEY)
@@ -1407,6 +1468,9 @@ impl RunManager {
             "Sync {} into {} before PR #{id}",
             pr.target_branch, pr.source_branch
         );
+        let source_before = landing::rev_parse(Path::new(&repo), &pr.source_branch)
+            .await
+            .unwrap_or_default();
         if let Err(e) = landing::merge_branches(
             Path::new(&repo),
             &pr.target_branch,
@@ -1433,6 +1497,27 @@ impl RunManager {
                 "pre-merge sync failed — {e}. Reconcile {} into {} manually, then retry the merge.",
                 pr.target_branch, pr.source_branch
             ));
+        }
+        // Sync tracking (ADR 0025): when the pre-merge sync actually moved
+        // the source branch, the ride-in merge is part of the PR's high-level
+        // trail — audited so the operator can see it on request.
+        let source_after = landing::rev_parse(Path::new(&repo), &pr.source_branch)
+            .await
+            .unwrap_or_default();
+        if !source_after.is_empty() && source_after != source_before {
+            let _ = self
+                .store
+                .append_audit(
+                    "operator",
+                    "pr_synced",
+                    &serde_json::json!({
+                        "pull_request_id": id,
+                        "source": pr.source_branch,
+                        "target": pr.target_branch,
+                        "commit": source_after,
+                    }),
+                )
+                .await;
         }
         match landing::merge_branches(
             Path::new(&repo),
@@ -1479,6 +1564,95 @@ impl RunManager {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// The high-level branch-policy state of the operator's repo (ADR
+    /// 0025): every merge commit on the trunk's first-parent line must be
+    /// traceable to a recorded PR (its merge commit) or carry the system's
+    /// `Merge PR #` subject. A raw `git merge` in a terminal cannot be
+    /// stopped, but it is surfaced here — enforcement plus detection.
+    pub async fn branch_policy_report(&self) -> Result<BranchPolicyReport, String> {
+        let repo = self
+            .store
+            .get_setting(REPO_PATH_KEY)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no repo path recorded — start a run first".to_string())?;
+        let repo = Path::new(&repo);
+        // The trunk is `main` when it exists, else `master`.
+        let mut trunk = None;
+        for name in TRUNK_BRANCHES {
+            if landing::ref_exists(repo, name).await {
+                trunk = Some(name.to_string());
+                break;
+            }
+        }
+        let Some(trunk) = trunk else {
+            return Err(format!(
+                "no trunk branch ({}) in {}",
+                TRUNK_BRANCHES.join("/"),
+                repo.display()
+            ));
+        };
+        // Merge commits on the trunk's first-parent line: PR merges and
+        // sync-merge no-ops aside, anything here that is not PR-traceable
+        // reached the trunk outside the policy.
+        let out = tokio::process::Command::new("git")
+            .args([
+                "log",
+                "--first-parent",
+                "--merges",
+                "-n",
+                "500",
+                "--format=%H\t%s",
+                &trunk,
+            ])
+            .stdin(std::process::Stdio::null())
+            .current_dir(repo)
+            .output()
+            .await
+            .map_err(fmt)?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // Recorded PR merge commits for the active project.
+        let recorded: std::collections::HashSet<String> =
+            match self.store.active_project().await.map_err(fmt)? {
+                Some(project) => self
+                    .store
+                    .pull_requests(project.id)
+                    .await
+                    .map_err(fmt)?
+                    .into_iter()
+                    .filter_map(|p| p.merge_commit)
+                    .collect(),
+                None => std::collections::HashSet::new(),
+            };
+        let mut violations = Vec::new();
+        let mut merges_checked = 0usize;
+        for line in stdout.lines() {
+            let Some((commit, subject)) = line.split_once('\t') else {
+                continue;
+            };
+            merges_checked += 1;
+            let traceable = recorded.contains(commit)
+                || subject.starts_with("Merge PR #")
+                // The system's pre-merge sync commits name their PR.
+                || subject.contains("before PR #");
+            if !traceable {
+                violations.push(PolicyViolation {
+                    commit: commit.to_string(),
+                    subject: subject.to_string(),
+                });
+            }
+        }
+        Ok(BranchPolicyReport {
+            trunk,
+            merges_checked,
+            compliant: violations.is_empty(),
+            violations,
+        })
     }
 
     /// Close a pull request without merging (the operator declines the
@@ -3646,12 +3820,12 @@ mod tests {
             .unwrap();
         git_in(&repo, &["add", "-A"]).await;
         git_in(&repo, &["commit", "-m", "base"]).await;
-        git_in(&repo, &["branch", "feat"]).await;
+        git_in(&repo, &["branch", "crosstrees/feature-7"]).await;
         tokio::fs::write(repo.join("shared.txt"), "theirs\n")
             .await
             .unwrap();
         git_in(&repo, &["commit", "-am", "theirs"]).await;
-        git_in(&repo, &["checkout", "feat"]).await;
+        git_in(&repo, &["checkout", "crosstrees/feature-7"]).await;
         tokio::fs::write(repo.join("shared.txt"), "ours\n")
             .await
             .unwrap();
@@ -3659,7 +3833,14 @@ mod tests {
         git_in(&repo, &["checkout", "main"]).await;
 
         let pr = store
-            .create_pull_request(project.id, None, None, "feat", "main", "clash")
+            .create_pull_request(
+                project.id,
+                None,
+                None,
+                "crosstrees/feature-7",
+                "main",
+                "clash",
+            )
             .await
             .unwrap();
         let before = git_in(&repo, &["rev-parse", "main"]).await;
@@ -3687,7 +3868,7 @@ mod tests {
         // The PR source carries one commit; afterwards the target moves on
         // with a different commit. ADR 0024: merging the PR first rides the
         // target's update into the source branch, then lands source → target.
-        git_in(&repo, &["checkout", "-b", "work"]).await;
+        git_in(&repo, &["checkout", "-b", "crosstrees/feature-42"]).await;
         tokio::fs::write(repo.join("work.txt"), "work\n")
             .await
             .unwrap();
@@ -3701,7 +3882,14 @@ mod tests {
         git_in(&repo, &["commit", "-m", "main moves on"]).await;
 
         let pr = store
-            .create_pull_request(project.id, None, None, "work", "main", "ride the sync")
+            .create_pull_request(
+                project.id,
+                None,
+                None,
+                "crosstrees/feature-42",
+                "main",
+                "ride the sync",
+            )
             .await
             .unwrap();
         let merge = manager.merge_pull_request(pr.id).await.unwrap();
@@ -3709,9 +3897,9 @@ mod tests {
 
         // The sync merge is visible in the source branch's history, and the
         // target now carries both sides' files.
-        let log = git_in(&repo, &["log", "--format=%s", "work"]).await;
+        let log = git_in(&repo, &["log", "--format=%s", "crosstrees/feature-42"]).await;
         assert!(
-            log.contains("Sync main into work"),
+            log.contains("Sync main into crosstrees/feature-42"),
             "the pre-merge sync commit should be in the source history: {log}"
         );
         let main_log = git_in(&repo, &["log", "--format=%s", "main"]).await;
@@ -3729,6 +3917,11 @@ mod tests {
         assert_eq!(row.status, "merged");
         let audit = store.list_audit(20).await.unwrap();
         assert!(audit.iter().any(|e| e.kind == "pr_merged"));
+        // ADR 0025: the sync that actually moved the source is tracked.
+        assert!(
+            audit.iter().any(|e| e.kind == "pr_synced"),
+            "the pre-merge sync should be audited: {audit:?}"
+        );
     }
 
     #[tokio::test]
@@ -3749,7 +3942,7 @@ mod tests {
             .unwrap();
         git_in(&repo, &["add", "-A"]).await;
         git_in(&repo, &["commit", "-am", "base"]).await;
-        git_in(&repo, &["checkout", "-b", "feat"]).await;
+        git_in(&repo, &["checkout", "-b", "crosstrees/feature-7"]).await;
         tokio::fs::write(repo.join("shared.txt"), "ours\n")
             .await
             .unwrap();
@@ -3761,7 +3954,14 @@ mod tests {
         git_in(&repo, &["commit", "-am", "theirs"]).await;
 
         let pr = store
-            .create_pull_request(project.id, None, None, "feat", "main", "clash at sync")
+            .create_pull_request(
+                project.id,
+                None,
+                None,
+                "crosstrees/feature-7",
+                "main",
+                "clash at sync",
+            )
             .await
             .unwrap();
         let err = manager.merge_pull_request(pr.id).await.unwrap_err();
@@ -3779,6 +3979,149 @@ mod tests {
             "{:?}",
             entry.payload
         );
+    }
+
+    #[test]
+    fn branch_policy_shapes() {
+        // The two legal shapes.
+        assert!(pr_shape_is_policy_compliant(
+            "crosstrees/run-9",
+            "crosstrees/feature-1"
+        ));
+        assert!(pr_shape_is_policy_compliant("crosstrees/feature-1", "main"));
+        assert!(pr_shape_is_policy_compliant(
+            "crosstrees/feature-1",
+            "master"
+        ));
+        // Everything else is a policy violation.
+        assert!(!pr_shape_is_policy_compliant("scratch", "main"));
+        assert!(!pr_shape_is_policy_compliant(
+            "main",
+            "crosstrees/feature-1"
+        ));
+        assert!(!pr_shape_is_policy_compliant("crosstrees/run-9", "main"));
+        assert!(!pr_shape_is_policy_compliant(
+            "crosstrees/feature-1",
+            "crosstrees/feature-2"
+        ));
+        assert!(!pr_shape_is_policy_compliant(
+            "crosstrees/run-9",
+            "crosstrees/run-8"
+        ));
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_refuses_illegal_branch_shapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+
+        // A shape the branch policy does not recognise (ADR 0025): the merge
+        // is refused, the trunk does not move, the PR stays open.
+        git_in(&repo, &["checkout", "-b", "scratch"]).await;
+        tokio::fs::write(repo.join("scratch.txt"), "x\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "scratch"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+        let pr = store
+            .create_pull_request(project.id, None, None, "scratch", "main", "off-policy")
+            .await
+            .unwrap();
+        let before = git_in(&repo, &["rev-parse", "main"]).await;
+        let err = manager.merge_pull_request(pr.id).await.unwrap_err();
+        assert!(err.contains("branch policy"), "{err}");
+        let after = git_in(&repo, &["rev-parse", "main"]).await;
+        assert_eq!(before, after, "the trunk must not move on a refused merge");
+        let row = store.pull_request(pr.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "open");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(
+            audit.iter().any(|e| e.kind == "pr_merge_rejected"),
+            "the refusal is audited"
+        );
+    }
+
+    #[tokio::test]
+    async fn branch_policy_report_flags_merges_outside_prs() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let (store, manager) = bare_manager().await;
+        store
+            .set_setting(REPO_PATH_KEY, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+
+        // A clean repo: no merges on the trunk yet — compliant.
+        let report = manager.branch_policy_report().await.unwrap();
+        assert_eq!(report.trunk, "main");
+        assert!(report.compliant, "{report:?}");
+
+        // A raw merge into the trunk (the operator typing `git merge` in a
+        // terminal): untraceable to any PR — a violation.
+        git_in(&repo, &["checkout", "-b", "scratch"]).await;
+        tokio::fs::write(repo.join("scratch.txt"), "x\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "scratch"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+        git_in(
+            &repo,
+            &[
+                "merge",
+                "--no-ff",
+                "scratch",
+                "-m",
+                "Merge branch 'scratch'",
+            ],
+        )
+        .await;
+        let report = manager.branch_policy_report().await.unwrap();
+        assert!(!report.compliant, "{report:?}");
+        assert_eq!(report.merges_checked, 1);
+        assert_eq!(report.violations.len(), 1);
+        assert!(report.violations[0]
+            .subject
+            .contains("Merge branch 'scratch'"));
+
+        // The same content, landed through a legal PR: traceable, compliant.
+        let pr = store
+            .create_pull_request(
+                project.id,
+                None,
+                None,
+                "crosstrees/feature-42",
+                "main",
+                "policy landing",
+            )
+            .await
+            .unwrap();
+        // feature-42 does not exist yet — create it from main, add a commit.
+        git_in(&repo, &["checkout", "-b", "crosstrees/feature-42"]).await;
+        tokio::fs::write(repo.join("policy.txt"), "p\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", "-A"]).await;
+        git_in(&repo, &["commit", "-m", "policy work"]).await;
+        git_in(&repo, &["checkout", "main"]).await;
+        manager.merge_pull_request(pr.id).await.unwrap();
+        let report = manager.branch_policy_report().await.unwrap();
+        assert_eq!(report.merges_checked, 2);
+        assert_eq!(
+            report.violations.len(),
+            1,
+            "only the raw merge remains a violation: {:?}",
+            report.violations
+        );
+        assert!(!report.compliant);
     }
 
     #[tokio::test]

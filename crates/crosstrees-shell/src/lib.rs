@@ -569,6 +569,15 @@ async fn close_pull_request(manager: State<'_, RunManager>, id: i64) -> Result<(
     manager.close_pull_request(id).await
 }
 
+/// The high-level branch-policy state of the repo (ADR 0025): PR/sync/merge
+/// tracking and any merge towards the trunk that did not arrive via a PR.
+#[tauri::command]
+async fn branch_policy_report(
+    manager: State<'_, RunManager>,
+) -> Result<manager::BranchPolicyReport, String> {
+    manager.branch_policy_report().await
+}
+
 /// One orchestrator chat turn; returns the final answer.
 #[tauri::command]
 async fn orchestrator_chat(
@@ -721,6 +730,7 @@ pub fn run() {
             pull_requests,
             merge_pull_request,
             close_pull_request,
+            branch_policy_report,
             fleet_nodes,
             fleet_listener_url,
             fleet_issue_pair_token,
