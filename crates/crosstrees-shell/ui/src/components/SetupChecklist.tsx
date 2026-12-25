@@ -31,8 +31,8 @@ export default function SetupChecklist({
         const orchestrator = await fetchOrchestratorSettings();
         const hasCoordinatorModel = orchestrator !== null && orchestrator.model.trim() !== "";
 
-        // Check work model (for now, we'll check if it's different from coordinator)
-        const hasWorkModel = hasCoordinatorModel;
+        // Work model has no persisted setting yet: the step is complete only
+        // once the operator confirms it in the wizard (no misleading proxy).
 
         // Check fleet workers
         const fleetNodes = await fetchFleetNodes();
@@ -49,7 +49,7 @@ export default function SetupChecklist({
             id: "work-model",
             title: "Confirm work model",
             description: "Choose the model for executing work tasks (can be the same as coordinator)",
-            complete: completedSteps.has("work-model") || hasWorkModel,
+            complete: completedSteps.has("work-model"),
           },
           {
             id: "workers",
