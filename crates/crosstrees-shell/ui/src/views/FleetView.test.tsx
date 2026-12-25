@@ -1,16 +1,24 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { defaultRoute, invokeMock } from "../testHelpers";
 import FleetView from "./FleetView";
+
+// The destructive-op gates (ADR 0026) ask window.confirm first; tests
+// accept by default and individual cases flip the answer.
+let confirmMock: MockInstance<(message?: string) => boolean>;
 
 beforeEach(() => {
   invokeMock.mockReset();
   localStorage.clear();
   defaultRoute();
+  confirmMock = vi.spyOn(window, "confirm").mockReturnValue(true);
 });
-afterEach(cleanup);
+afterEach(() => {
+  confirmMock.mockRestore();
+  cleanup();
+});
 
 describe("FleetView", () => {
   it("shows the fleet view with listener url and paired nodes", async () => {
@@ -332,6 +340,8 @@ describe("FleetView", () => {
         sensitiveRules: "secrets.yaml\nprod.env",
       }),
     );
+    // Rules unchanged from what was loaded: no confirmation needed.
+    expect(confirmMock).not.toHaveBeenCalled();
   });
 
   it("unpairs a node from the fleet list", async () => {
@@ -362,5 +372,74 @@ describe("FleetView", () => {
       expect(invokeMock).toHaveBeenCalledWith("fleet_unpair", { nodeId }),
     );
     expect(screen.getByTestId("fleet-msg").textContent).toBe("unpaired");
+    // ADR 0026: the confirmation names the node being dropped.
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0]).toContain("workshop-laptop");
+  });
+
+  it("a declined unpair confirmation leaves the node paired", async () => {
+    confirmMock.mockReturnValue(false);
+    const nodeId = "ab".repeat(32);
+    defaultRoute({
+      fleet_nodes: async () => [
+        {
+          node: {
+            id: 3,
+            kind: "peer",
+            label: "workshop-laptop",
+            endpoint: null,
+            status: "paired",
+            node_id: nodeId,
+            capabilities: "{}",
+            last_heartbeat_at: null,
+            created_at: "2026-12-22 09:00:00",
+          },
+          connected: false,
+          active_runs: 0,
+        },
+      ],
+    });
+    render(<FleetView />);
+    await screen.findByTestId("fleet-unpair-3");
+    fireEvent.click(screen.getByTestId("fleet-unpair-3"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "fleet_unpair"),
+    ).toBe(false);
+    // The node is still listed.
+    expect(screen.getByTestId("fleet-node-3")).toBeTruthy();
+  });
+
+  it("a declined firewall-rule change is not saved", async () => {
+    confirmMock.mockReturnValue(false);
+    render(<FleetView />);
+    await screen.findByTestId("fleet");
+    fireEvent.change(screen.getByTestId("fleet-sensitive-rules"), {
+      target: { value: "secrets.yaml" },
+    });
+    fireEvent.click(screen.getByTestId("fleet-settings-save"));
+    await waitFor(() =>
+      expect(confirmMock.mock.calls[0][0]).toContain("firewall rules"),
+    );
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "set_fleet_settings"),
+    ).toBe(false);
+  });
+
+  it("an approved firewall-rule change is saved", async () => {
+    render(<FleetView />);
+    await screen.findByTestId("fleet");
+    fireEvent.change(screen.getByTestId("fleet-sensitive-rules"), {
+      target: { value: "secrets.yaml" },
+    });
+    fireEvent.click(screen.getByTestId("fleet-settings-save"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_fleet_settings", {
+        repo: "",
+        model: "",
+        sensitiveRules: "secrets.yaml",
+      }),
+    );
   });
 });

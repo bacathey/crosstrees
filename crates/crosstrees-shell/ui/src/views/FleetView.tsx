@@ -37,6 +37,9 @@ export default function FleetView() {
   // Policy firewall: operator-supplied extra sensitive-path patterns (one
   // per line). Extends the built-in defaults; never subtracts.
   const [sensitiveRules, setSensitiveRules] = useState("");
+  // The rules as last loaded/saved: a save whose rules differ from this is
+  // a firewall-rule change and asks for confirmation (ADR 0026).
+  const [loadedRules, setLoadedRules] = useState("");
   const [dispatchCount, setDispatchCount] = useState("");
 
   // The fleet view is a thin skin over FleetHost: nodes, live state, and
@@ -57,6 +60,7 @@ export default function FleetView() {
       setRepo(settings?.repo ?? "");
       setModel(settings?.model ?? "");
       setSensitiveRules(settings?.sensitive_rules ?? "");
+      setLoadedRules(settings?.sensitive_rules ?? "");
       setPairTokens(tokens ?? []);
     } catch {
       /* the fleet host may not be running; the section says so */
@@ -92,12 +96,23 @@ export default function FleetView() {
   const onSaveSettings = async () => {
     setMsg(null);
     setError(null);
+    // ADR 0026: firewall-rule changes are gated behind an explicit
+    // confirmation; repo/model-only edits save without one.
+    if (
+      sensitiveRules.trim() !== loadedRules.trim() &&
+      !window.confirm(
+        "Change the fleet firewall rules? The new sensitive-path rules apply to every fleet run.",
+      )
+    ) {
+      return;
+    }
     try {
       await saveFleetSettings({
         repo: repo.trim(),
         model: model.trim(),
         sensitiveRules: sensitiveRules.trim(),
       });
+      setLoadedRules(sensitiveRules.trim());
       setMsg("saved");
     } catch (e) {
       setError(String(e));
@@ -152,7 +167,16 @@ export default function FleetView() {
     }
   };
 
-  const onUnpairNode = async (id: string) => {
+  // ADR 0026: unpairing is an explicit operator decision — it drops the
+  // node from the allowlist, so it asks first.
+  const onUnpairNode = async (id: string, label: string) => {
+    if (
+      !window.confirm(
+        `Unpair ${label}? The node loses access to this fleet and can no longer receive dispatched work.`,
+      )
+    ) {
+      return;
+    }
     setMsg(null);
     setError(null);
     try {
@@ -292,7 +316,13 @@ export default function FleetView() {
                   )}{" "}
                   {n.node.node_id !== null && (
                     <button
-                      onClick={() => void onUnpairNode(n.node.node_id as string)}
+                      data-testid={`fleet-unpair-${n.node.id}`}
+                      onClick={() =>
+                        void onUnpairNode(
+                          n.node.node_id as string,
+                          n.node.label,
+                        )
+                      }
                     >
                       Unpair
                     </button>
