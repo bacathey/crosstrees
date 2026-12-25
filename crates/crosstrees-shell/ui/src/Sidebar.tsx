@@ -8,8 +8,15 @@ import {
   createProject,
   fetchFleetNodes,
   fetchMilestones,
+  fetchPeerStatus,
+  joinProject,
+  leaveProject,
+  pauseProjectWork,
+  resumeProjectWork,
+  unloadModels,
   type FleetNodeSummary,
   type MilestoneProgress,
+  type PeerStatus,
   type ProjectRow,
 } from "./api";
 import NotificationBell from "./NotificationBell";
@@ -33,16 +40,26 @@ export default function Sidebar({
 }) {
   const [newName, setNewName] = useState("");
   const [showNew, setShowNew] = useState(false);
+  const [showConnect, setShowConnect] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [nodes, setNodes] = useState<FleetNodeSummary[]>([]);
+  const [peerStatus, setPeerStatus] = useState<PeerStatus | null>(null);
+  const [ellipsisOpen, setEllipsisOpen] = useState<number | null>(null);
 
-  // The selected project's milestones and its fleet participants. Cleared
-  // synchronously on selection change so nothing of the previous project
-  // bleeds through while the fresh rows load.
+  // Connect modal state.
+  const [connectUrl, setConnectUrl] = useState("");
+  const [connectName, setConnectName] = useState("");
+  const [connectToken, setConnectToken] = useState("");
+  const [connectNodeId, setConnectNodeId] = useState("");
+
+  // The selected project's milestones, its fleet participants, and the peer
+  // join status. Cleared synchronously on selection change so nothing of the
+  // previous project bleeds through while the fresh rows load.
   useEffect(() => {
     setMilestones([]);
     setNodes([]);
+    setPeerStatus(null);
     if (selectedId === null) return;
     let live = true;
     void (async () => {
@@ -58,10 +75,30 @@ export default function Sidebar({
       } catch {
         if (live) setNodes([]);
       }
+      try {
+        const status = await fetchPeerStatus();
+        if (live) setPeerStatus(status);
+      } catch {
+        if (live) setPeerStatus(null);
+      }
     })();
     return () => {
       live = false;
     };
+  }, [selectedId]);
+
+  // Poll the peer status every 5 seconds to keep the icon fresh.
+  useEffect(() => {
+    if (selectedId === null) return;
+    const interval = setInterval(async () => {
+      try {
+        const status = await fetchPeerStatus();
+        setPeerStatus(status);
+      } catch {
+        // Ignore polling errors; the status will refresh on the next tick.
+      }
+    }, 5000);
+    return () => clearInterval(interval);
   }, [selectedId]);
 
   // The active sprint is the first not-done milestone; a project with no
@@ -79,6 +116,70 @@ export default function Sidebar({
       setShowNew(false);
       await onProjectsChanged();
       onSelect(project.id);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onConnect = async () => {
+    setError(null);
+    try {
+      await joinProject({
+        controllerUrl: connectUrl.trim(),
+        nodeName: connectName.trim() || "local-node",
+        pairToken: connectToken.trim() || null,
+        controllerNodeId: connectNodeId.trim() || null,
+      });
+      setShowConnect(false);
+      setConnectUrl("");
+      setConnectName("");
+      setConnectToken("");
+      setConnectNodeId("");
+      // Refresh the peer status.
+      const status = await fetchPeerStatus();
+      setPeerStatus(status);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onDisconnect = async () => {
+    setError(null);
+    try {
+      await leaveProject();
+      setPeerStatus({
+        joined: false,
+        connected: false,
+        controller_url: "",
+        node_name: "",
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onPauseWork = async () => {
+    setError(null);
+    try {
+      await pauseProjectWork();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onResumeWork = async () => {
+    setError(null);
+    try {
+      await resumeProjectWork();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onUnloadModels = async () => {
+    setError(null);
+    try {
+      await unloadModels();
     } catch (e) {
       setError(String(e));
     }
@@ -132,16 +233,84 @@ export default function Sidebar({
           </button>
         </form>
       )}
+      <div className="sidebar-actions" data-testid="sidebar-actions">
+        <button
+          data-testid="start-new-project"
+          onClick={() => setShowNew(true)}
+          className="sidebar-action-button"
+        >
+          Start a new project
+        </button>
+        <button
+          data-testid="connect-to-project"
+          onClick={() => setShowConnect(true)}
+          className="sidebar-action-button"
+        >
+          Connect to a project
+        </button>
+      </div>
       <ul className="project-list" data-testid="project-list">
         {projects.map((p) => (
           <li key={p.id} data-testid={`project-${p.id}`}>
-            <button
-              className={p.id === selectedId ? "project-selected" : undefined}
-              data-testid={`project-select-${p.id}`}
-              onClick={() => void onPick(p.id)}
-            >
-              {p.name}
-            </button>
+            <div className="project-row-container">
+              <button
+                className={p.id === selectedId ? "project-selected" : undefined}
+                data-testid={`project-select-${p.id}`}
+                onClick={() => void onPick(p.id)}
+              >
+                {p.name}
+              </button>
+              {p.id === selectedId && (
+                <button
+                  className="project-ellipsis"
+                  data-testid={`project-ellipsis-${p.id}`}
+                  onClick={() => setEllipsisOpen(ellipsisOpen === p.id ? null : p.id)}
+                  aria-label="Project actions"
+                >
+                  ⋯
+                </button>
+              )}
+            </div>
+            {ellipsisOpen === p.id && p.id === selectedId && (
+              <div className="ellipsis-menu" data-testid={`ellipsis-menu-${p.id}`}>
+                <button
+                  data-testid="pause-work"
+                  onClick={() => {
+                    void onPauseWork();
+                    setEllipsisOpen(null);
+                  }}
+                >
+                  Pause work
+                </button>
+                <button
+                  data-testid="resume-work"
+                  onClick={() => {
+                    void onResumeWork();
+                    setEllipsisOpen(null);
+                  }}
+                >
+                  Resume work
+                </button>
+                <button
+                  data-testid="disconnect-project"
+                  onClick={() => {
+                    void onDisconnect();
+                    setEllipsisOpen(null);
+                  }}
+                >
+                  Disconnect from project
+                </button>
+                <button
+                  data-testid="unload-models"
+                  onClick={() => {
+                    void onUnloadModels();
+                    setEllipsisOpen(null);
+                  }}
+                >
+                  Unload models
+                </button>
+              </div>
+            )}
             {p.id === selectedId && (
               <div className="project-detail" data-testid={`project-detail-${p.id}`}>
                 <span className="sprint-row" data-testid="active-sprint">
@@ -151,8 +320,16 @@ export default function Sidebar({
                       ? "⚡ Project initialization"
                       : "⚡ No active sprint"}
                 </span>
-                <span className="fleet-row" data-testid="local-worker">
-                  🖥 this machine
+                <span
+                  className="fleet-row"
+                  data-testid="local-worker"
+                  title={peerStatus?.joined ? "Joined to remote project" : "Local host"}
+                >
+                  {peerStatus?.joined
+                    ? peerStatus.connected
+                      ? "🟡 this machine (joined)"
+                      : "🔴 this machine (disconnected)"
+                    : "🟢 this machine"}
                 </span>
                 {nodes.map((n) => (
                   <span
@@ -176,6 +353,69 @@ export default function Sidebar({
           </li>
         ))}
       </ul>
+      {showConnect && (
+        <div className="modal-overlay" data-testid="connect-modal-overlay">
+          <div className="modal" data-testid="connect-modal">
+            <h3>Connect to a remote project</h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void onConnect();
+              }}
+            >
+              <label>
+                Controller URL (ws:// or wss://)
+                <input
+                  data-testid="connect-url"
+                  value={connectUrl}
+                  onChange={(e) => setConnectUrl(e.target.value)}
+                  placeholder="ws://10.0.0.2:8710"
+                  required
+                />
+              </label>
+              <label>
+                Node name
+                <input
+                  data-testid="connect-name"
+                  value={connectName}
+                  onChange={(e) => setConnectName(e.target.value)}
+                  placeholder="local-node"
+                />
+              </label>
+              <label>
+                Pair token (optional)
+                <input
+                  data-testid="connect-token"
+                  value={connectToken}
+                  onChange={(e) => setConnectToken(e.target.value)}
+                  placeholder="abcd1234ef567890"
+                />
+              </label>
+              <label>
+                Controller node id (required for wss://)
+                <input
+                  data-testid="connect-node-id"
+                  value={connectNodeId}
+                  onChange={(e) => setConnectNodeId(e.target.value)}
+                  placeholder="hex node id"
+                />
+              </label>
+              <div className="modal-actions">
+                <button type="submit" data-testid="connect-submit">
+                  Connect
+                </button>
+                <button
+                  type="button"
+                  data-testid="connect-cancel"
+                  onClick={() => setShowConnect(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

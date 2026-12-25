@@ -484,8 +484,14 @@ mod tests {
     async fn project_run_ids_filters_by_status() {
         let store = Store::open_in_memory().await.unwrap();
         let project = store.create_active_project("p").await.unwrap();
-        let wo1 = store.create_work_order(project.id, "order 1").await.unwrap();
-        let wo2 = store.create_work_order(project.id, "order 2").await.unwrap();
+        let wo1 = store
+            .create_work_order(project.id, "order 1")
+            .await
+            .unwrap();
+        let wo2 = store
+            .create_work_order(project.id, "order 2")
+            .await
+            .unwrap();
 
         // Create runs in different states.
         let run1 = store.create_run(wo1.id).await.unwrap();
@@ -495,11 +501,17 @@ mod tests {
         store.set_run_status(run2.id, "paused").await.unwrap();
 
         // Query for running runs.
-        let running = store.project_run_ids(project.id, &["running"]).await.unwrap();
+        let running = store
+            .project_run_ids(project.id, &["running"])
+            .await
+            .unwrap();
         assert_eq!(running, vec![run1.id]);
 
         // Query for paused runs.
-        let paused = store.project_run_ids(project.id, &["paused"]).await.unwrap();
+        let paused = store
+            .project_run_ids(project.id, &["paused"])
+            .await
+            .unwrap();
         assert_eq!(paused, vec![run2.id]);
 
         // Query for multiple statuses.
@@ -512,7 +524,10 @@ mod tests {
         assert!(both.contains(&run2.id));
 
         // Query for a status with no matches.
-        let finished = store.project_run_ids(project.id, &["finished"]).await.unwrap();
+        let finished = store
+            .project_run_ids(project.id, &["finished"])
+            .await
+            .unwrap();
         assert_eq!(finished, Vec::<i64>::new());
     }
 

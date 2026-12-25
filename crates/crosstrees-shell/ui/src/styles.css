@@ -394,6 +394,175 @@ h1 {
   border-color: #8b949e;
 }
 
+/* ---------------------------------------------------------- sidebar actions */
+.sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.4rem 0;
+}
+
+.sidebar-action-button {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.sidebar-action-button:hover {
+  background: #161b22;
+  border-color: #8b949e;
+}
+
+/* ---------------------------------------------------------- project row ellipsis */
+.project-row-container {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  position: relative;
+}
+
+.project-row-container > button:first-child {
+  flex: 1;
+}
+
+.project-ellipsis {
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  cursor: pointer;
+  font: inherit;
+  font-size: 1.1rem;
+  padding: 0.2rem 0.4rem;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.project-row-container:hover .project-ellipsis {
+  opacity: 1;
+}
+
+.project-ellipsis:hover {
+  color: #e6edf3;
+}
+
+.ellipsis-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 10;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  min-width: 180px;
+}
+
+.ellipsis-menu button {
+  background: transparent;
+  border: none;
+  color: #e6edf3;
+  text-align: left;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.ellipsis-menu button:hover {
+  background: #21262d;
+}
+
+/* ---------------------------------------------------------- connect modal */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 1.2rem;
+  max-width: 420px;
+  width: 90%;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+
+.modal h3 {
+  margin: 0 0 0.8rem;
+  font-size: 1.1rem;
+}
+
+.modal form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.modal label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: #8b949e;
+}
+
+.modal input {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.modal-actions button {
+  flex: 1;
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.modal-actions button[type="button"] {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #8b949e;
+}
+
+.modal-actions button:hover {
+  opacity: 0.9;
+}
+
 /* ---------------------------------------------------------- project views */
 .view {
   max-width: 960px;
