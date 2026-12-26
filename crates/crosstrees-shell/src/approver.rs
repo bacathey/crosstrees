@@ -104,11 +104,36 @@ impl CommandApprover for StoreApprover {
 pub struct ModelReviewApprover {
     provider: Arc<dyn ModelProvider>,
     model: String,
+    /// Optional (store, run_id, project_id): when present, every verdict is
+    /// best-effort recorded as a decided approval row and an audit entry, so
+    /// the operator can see what the coordinator decided (ADR 0028: every
+    /// decision audited). Recording never changes the verdict.
+    audit: Option<(Store, i64, i64)>,
 }
 
 impl ModelReviewApprover {
     pub fn new(provider: Arc<dyn ModelProvider>, model: String) -> Arc<Self> {
-        Arc::new(ModelReviewApprover { provider, model })
+        Arc::new(ModelReviewApprover {
+            provider,
+            model,
+            audit: None,
+        })
+    }
+
+    /// [`new`](Self::new) with the approval-ledger/audit trail wired for
+    /// this reviewer's verdicts.
+    pub fn audited(
+        provider: Arc<dyn ModelProvider>,
+        model: String,
+        store: Store,
+        run_id: i64,
+        project_id: i64,
+    ) -> Arc<Self> {
+        Arc::new(ModelReviewApprover {
+            provider,
+            model,
+            audit: Some((store, run_id, project_id)),
+        })
     }
 }
 
@@ -150,11 +175,34 @@ impl CommandApprover for ModelReviewApprover {
             }
         }
         let upper = reply.to_uppercase();
-        if upper.contains("APPROVE") && !upper.contains("DENY") {
-            true
-        } else {
-            // DENY, ambiguity, or an empty/garbled reply: fail closed.
-            false
+        let verdict = upper.contains("APPROVE") && !upper.contains("DENY");
+        if let Some((store, run_id, project_id)) = &self.audit {
+            // Best-effort ledger entry: the row records the request, the
+            // verdict decides it, and the audit entry names the reviewer.
+            if let Ok(id) = store
+                .record_command_approval(*run_id, *project_id, argv, &cwd.to_string_lossy())
+                .await
+            {
+                let _ = store.resolve_command_approval(id, verdict).await;
+                let _ = store
+                    .append_audit(
+                        "coordinator_model",
+                        if verdict {
+                            "command_approved"
+                        } else {
+                            "command_denied"
+                        },
+                        &serde_json::json!({
+                            "approval_id": id,
+                            "run_id": run_id,
+                            "argv": argv,
+                            "reviewer": "agent_review",
+                        }),
+                    )
+                    .await;
+            }
         }
+        // DENY, ambiguity, or an empty/garbled reply: fail closed.
+        verdict
     }
 }

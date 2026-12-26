@@ -582,7 +582,13 @@ impl RunManager {
                 match orchestrator_model_provider(&self.store).await {
                     Some((provider, model)) => ExecutionPolicy::gated(
                         ExecutionLevel::AgentReview,
-                        ModelReviewApprover::new(provider, model),
+                        ModelReviewApprover::audited(
+                            provider,
+                            model,
+                            self.store.clone(),
+                            run_id,
+                            project.id,
+                        ),
                     ),
                     // No coordinator configured to review: fall back to the
                     // operator channel rather than running ungated.

@@ -1465,9 +1465,15 @@ async fn adjudicate_command_approval(
         ExecutionLevel::AllowAll => return true,
         ExecutionLevel::AgentReview => {
             if let Some((provider, model)) = orchestrator {
-                return ModelReviewApprover::new(provider, model)
-                    .approve(&req.argv, std::path::Path::new(&req.cwd))
-                    .await;
+                return ModelReviewApprover::audited(
+                    provider,
+                    model,
+                    store.clone(),
+                    req.run_id,
+                    project_id,
+                )
+                .approve(&req.argv, std::path::Path::new(&req.cwd))
+                .await;
             }
             // No coordinator configured to review: fall through to the operator.
         }
@@ -2864,6 +2870,17 @@ mod tests {
             store.pending_command_approvals().await.unwrap().is_empty(),
             "the model verdict bypasses the operator"
         );
+
+        // The verdict still lands on the ledger, audited under the
+        // coordinator model's name (ADR 0028: every decision audited).
+        let audit = store.list_audit(50).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "command_approved")
+            .expect("the model's APPROVE is audited");
+        assert_eq!(entry.actor, "coordinator_model");
+        let decided = store.command_approvals_for_run(run_id).await.unwrap();
+        assert_eq!(decided.len(), 1, "the verdict is recorded as a decided row");
     }
 
     #[tokio::test]

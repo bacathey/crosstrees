@@ -108,6 +108,22 @@ impl Store {
         Ok(())
     }
 
+    /// Every approval row for one run (newest first), whatever its status —
+    /// the run's approval ledger, operator and coordinator verdicts alike.
+    pub async fn command_approvals_for_run(
+        &self,
+        run_id: i64,
+    ) -> Result<Vec<CommandApproval>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, run_id, project_id, argv, cwd, status, requested_at, decided_at
+             FROM command_approvals WHERE run_id = ? ORDER BY id DESC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(approval_from_row).collect()
+    }
+
     /// One approval row by id.
     pub async fn approval(&self, id: i64) -> Result<Option<CommandApproval>, StoreError> {
         let row = sqlx::query(
@@ -168,6 +184,39 @@ mod tests {
         assert_eq!(decided.status, "approved");
         assert!(decided.decided_at.is_some());
         assert!(store.pending_command_approvals().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn approvals_for_run_list_the_whole_ledger_newest_first() {
+        let store = Store::open_in_memory().await.unwrap();
+        let (project_id, run_id) = fixture(&store).await;
+        let first = store
+            .record_command_approval(run_id, project_id, &["ls".into()], "/ws")
+            .await
+            .unwrap();
+        let second = store
+            .record_command_approval(run_id, project_id, &["pwd".into()], "/ws")
+            .await
+            .unwrap();
+        store.resolve_command_approval(first, true).await.unwrap();
+        store.expire_command_approval(second).await.unwrap();
+
+        let ledger = store.command_approvals_for_run(run_id).await.unwrap();
+        assert_eq!(ledger.len(), 2, "decided rows stay on the ledger");
+        assert_eq!(ledger[0].id, second);
+        assert_eq!(ledger[0].status, "expired");
+        assert_eq!(ledger[1].id, first);
+        assert_eq!(ledger[1].status, "approved");
+
+        // Another run's approvals never bleed in.
+        let other = store.create_run(1).await;
+        if let Ok(other) = other {
+            assert!(store
+                .command_approvals_for_run(other.id)
+                .await
+                .unwrap()
+                .is_empty());
+        }
     }
 
     #[tokio::test]
