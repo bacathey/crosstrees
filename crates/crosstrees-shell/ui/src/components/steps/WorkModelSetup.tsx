@@ -3,7 +3,11 @@
 // dispatched work runs on the model confirmed here. Local models are named
 // by their file (filename minus extension), shown beside its path.
 import { useEffect, useState } from "react";
-import { fetchOrchestratorSettings, getLocalEngine } from "../../api";
+import {
+  fetchOrchestratorSettings,
+  getLocalEngine,
+  type EngineKindKey,
+} from "../../api";
 import { loadRunSettings, saveRunSettings } from "../../runSettings";
 import { modelNameFromPath } from "../../modelName";
 import LocalModelPicker from "../LocalModelPicker";
@@ -32,6 +36,7 @@ export default function WorkModelSetup({
   const [localPath, setLocalPath] = useState<string>("");
   // The local engine that hosts different-model work (ADR 0029).
   const [enginePort, setEnginePort] = useState<number | null>(8931);
+  const [engineKind, setEngineKind] = useState<EngineKindKey>("llama_cpp");
 
   useEffect(() => {
     void (async () => {
@@ -52,6 +57,7 @@ export default function WorkModelSetup({
       }
       try {
         const engine = await getLocalEngine();
+        setEngineKind(engine.kind);
         if (engine.port !== null) setEnginePort(engine.port);
       } catch {
         // Ignore: the crosstrees-owned default port stands.
@@ -91,6 +97,10 @@ export default function WorkModelSetup({
     onComplete();
   };
 
+  // A custom engine serves models by name on an operator-supplied URL, and
+  // this step has no field for that URL — so a different local model needs a
+  // first-class engine (ADR 0029).
+  const localBlocked = engineKind === "custom";
   const localNeedsFile = choice === "local" && localPath === "";
 
   return (
@@ -129,13 +139,15 @@ export default function WorkModelSetup({
               type="radio"
               name="work-model"
               checked={choice === "local"}
+              disabled={localBlocked}
               onChange={() => setChoice("local")}
             />
             <div className="radio-content">
               <strong>Use a different local model</strong>
               <span>
-                Pick a model file from disk — crosstrees hosts it. Cloud work
-                endpoints are configured in the run console.
+                {localBlocked
+                  ? "Custom engines serve models by name — configure the work endpoint in the run console instead."
+                  : "Pick a model file from disk — crosstrees hosts it. Cloud work endpoints are configured in the run console."}
               </span>
             </div>
           </label>
@@ -153,7 +165,7 @@ export default function WorkModelSetup({
           className="primary-button"
           data-testid="work-model-continue"
           onClick={handleContinue}
-          disabled={localNeedsFile}
+          disabled={localNeedsFile || (choice === "local" && localBlocked)}
         >
           Continue →
         </button>

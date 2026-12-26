@@ -143,6 +143,18 @@ export default function ModelSetup({
 
   const onSave = async () => {
     setError(null);
+    // A custom engine has no default URL: saving without one would store an
+    // unusable endpoint. The Test button already refuses; Save must too.
+    if (
+      setupMode === "local" &&
+      engineKind === "custom" &&
+      value.baseUrl.trim() === ""
+    ) {
+      setError(
+        "Enter the custom engine's endpoint URL, or pick a first-class engine.",
+      );
+      return;
+    }
     try {
       // Local models are served by the chosen engine (ADR 0029); the model
       // name is the file's stem and the path travels beside it.

@@ -89,6 +89,18 @@ export default function WelcomeChat() {
 
   const onSave = async () => {
     setError(null);
+    // A custom engine has no default URL: refuse to save an unusable
+    // endpoint (mirrors ModelSetup's save guard, ADR 0029).
+    if (
+      setupMode === "local" &&
+      engineKind === "custom" &&
+      value.baseUrl.trim() === ""
+    ) {
+      setError(
+        "Enter the custom engine's endpoint URL, or pick a first-class engine.",
+      );
+      return;
+    }
     try {
       // Local models are served by the chosen engine (ADR 0029). The model
       // name is the file's stem; the path travels beside it.

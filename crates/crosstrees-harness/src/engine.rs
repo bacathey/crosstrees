@@ -237,8 +237,12 @@ pub async fn status_for(kind: EngineKind, port: Option<u16>) -> EngineStatus {
         Some(p) => probe_models(p).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    let running =
-        port.is_some() && !models.is_empty() || port.is_some() && probe_health(port).await;
+    // An engine counts as running when its port answers: either it served
+    // models, or a model-less health probe still succeeds.
+    let running = match port {
+        Some(p) => !models.is_empty() || probe_health(Some(p)).await,
+        None => false,
+    };
     EngineStatus {
         kind,
         label: kind.label().to_string(),

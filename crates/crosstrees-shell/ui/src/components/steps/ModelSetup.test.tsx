@@ -182,4 +182,61 @@ describe("ModelSetup", () => {
     expect(verdict.textContent).toContain("✗");
     expect(verdict.textContent).toContain("connection refused");
   });
+
+  it("Save refuses a custom engine with no endpoint URL (ADR 0029)", async () => {
+    // A model is already configured but its base URL is empty (a custom
+    // engine has no default): re-opening the form and saving must not
+    // persist an unusable endpoint.
+    defaultRoute({
+      get_orchestrator_settings: async () => ({
+        provider: "openai" as const,
+        base_url: "",
+        api_key: null,
+        model: "qwen3-coder",
+        model_path: "/models/qwen3-coder.gguf",
+      }),
+    });
+    render(<ModelSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("change-model"));
+    fireEvent.click(await screen.findByLabelText("Engine Custom endpoint"));
+    // The endpoint URL field appears and starts empty.
+    const urlField = await screen.findByTestId("custom-endpoint-url");
+    expect((urlField as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByTestId("save-model-config"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("custom engine");
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "set_orchestrator_settings",
+      expect.anything(),
+    );
+  });
+
+  it("Save accepts a custom engine once its endpoint URL is present", async () => {
+    // The saved settings already carry a custom endpoint URL, so re-saving
+    // through the form persists that endpoint's own URL (ADR 0029).
+    defaultRoute({
+      get_orchestrator_settings: async () => ({
+        provider: "openai" as const,
+        base_url: "http://127.0.0.1:8000/v1",
+        api_key: null,
+        model: "qwen3-coder",
+        model_path: "/models/qwen3-coder.gguf",
+      }),
+    });
+    render(<ModelSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("change-model"));
+    fireEvent.click(await screen.findByLabelText("Engine Custom endpoint"));
+    // The endpoint URL field is prefilled from the saved settings.
+    const urlField = await screen.findByTestId("custom-endpoint-url");
+    expect((urlField as HTMLInputElement).value).toBe(
+      "http://127.0.0.1:8000/v1",
+    );
+    fireEvent.click(screen.getByTestId("save-model-config"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_orchestrator_settings",
+        expect.objectContaining({ baseUrl: "http://127.0.0.1:8000/v1" }),
+      ),
+    );
+  });
 });
