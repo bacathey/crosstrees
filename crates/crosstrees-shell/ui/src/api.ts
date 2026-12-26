@@ -100,6 +100,35 @@ export function probeModelEndpoint(args: {
   });
 }
 
+// ---------------------------------------------------------- Hugging Face
+
+/** A model repository found on the Hugging Face Hub. */
+export interface HfModel {
+  /** Repository id, e.g. `bartowski/Llama-3.2-1B-Instruct-GGUF`. */
+  id: string;
+  downloads: number;
+  likes: number;
+  description: string | null;
+}
+
+/** One hostable model file in a Hub repository. */
+export interface HfModelFile {
+  /** Path within the repository. */
+  path: string;
+  /** Size in bytes. */
+  size: number;
+}
+
+/** Search the Hugging Face Hub (most-downloaded first). */
+export function hfSearchModels(query: string): Promise<HfModel[]> {
+  return invoke<HfModel[]>("hf_search_models", { query });
+}
+
+/** The GGUF/GGML files in a Hub repository, smallest first. */
+export function hfModelFiles(repoId: string): Promise<HfModelFile[]> {
+  return invoke<HfModelFile[]>("hf_model_files", { repoId });
+}
+
 export function pauseRun(runId: number): Promise<void> {
   return invoke<void>("pause_run", { runId });
 }

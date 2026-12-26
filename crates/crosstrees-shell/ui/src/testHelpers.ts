@@ -204,6 +204,9 @@ export function defaultRoute(
       model_found: true,
       models: [],
     }),
+    // Hugging Face Hub discovery (local model picker)
+    hf_search_models: async () => [],
+    hf_model_files: async () => [],
     // peer join (left-column fleet controls)
     join_project: async () => ({
       joined: true,

@@ -49,6 +49,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** â
 |---|---|---|---|---|
 | Cloud provider APIs (Anthropic, OpenAI, â€¦) | outbound HTTPS | Operator's API keys (keychain), account-labeled configs (ADR 0015) | 1 | KYC/account verification is the operator's responsibility; documented per provider |
 | Local engine endpoints (Ollama, llama.cpp server, LM Studio) | outbound HTTP (localhost/LAN) | Local, usually none | 1 | Local-first default posture (ADR 0015) |
+| Hugging Face Hub API (`huggingface.co/api`) | outbound HTTPS | None (public search/metadata) | 1 | Model discovery in the local model picker; backend-routed (`hf_search_models`/`hf_model_files`), no webview calls, no auth for public repos |
 | Peer Crosstrees nodes | bidirectional, encrypted + mutually authenticated (ADR 0016) | Pairing-established node identities | 3 | No plaintext mode; revocable identities |
 | Git hosts (GitHub, etc.) | outbound HTTPS | Operator credentials / `gh` CLI | deferred | v1 landing is local PRs (ADR 0023, operator directive): no forge integration. Ref watching (triggers) uses local git only |
 | Provider agent APIs (cloud nodes) | outbound HTTPS | Provider-specific | 4 | Cloud-node adapter |

@@ -110,7 +110,7 @@ impl HfClient {
                 body,
             });
         }
-        serde_json::from_str(&body).map_err(|e| HarnessError::Parse(e))
+        serde_json::from_str(&body).map_err(HarnessError::Parse)
     }
 
     /// The hostable model files (GGUF/GGML) in a repository, smallest first
@@ -133,7 +133,7 @@ impl HfClient {
             });
         }
         let entries: Vec<serde_json::Value> =
-            serde_json::from_str(&body).map_err(|e| HarnessError::Parse(e))?;
+            serde_json::from_str(&body).map_err(HarnessError::Parse)?;
         let mut files: Vec<HfModelFile> = entries
             .iter()
             .filter_map(|e| {
