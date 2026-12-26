@@ -1,6 +1,6 @@
 // Setup checklist: a right-panel guide for project initialization.
-// Shows the four key steps and their completion status.
-// Now supports navigation and highlights the current step.
+// Shows every setup step and its completion status, supports navigation,
+// and highlights the current step.
 import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings, fetchFleetNodes } from "../api";
 
