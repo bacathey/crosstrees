@@ -17,7 +17,8 @@ import {
 import { loadRunSettings, saveRunSettings, type Executor } from "./runSettings";
 import DiffDrawer from "./components/DiffDrawer";
 
-const OLLAMA_URL = "http://localhost:11434/v1";
+// The local engine's default endpoint (ADR 0029): crosstrees-hosted llama.cpp.
+const LOCAL_ENGINE_URL = "http://127.0.0.1:8931/v1";
 const ANTHROPIC_URL = "https://api.anthropic.com";
 const OLLAMA_DEFAULT_MODEL = "default";
 const ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-4-5";
@@ -139,7 +140,7 @@ export default function RunConsole() {
   const [provider, setProvider] = useState<ProviderKind>(
     () => loadRunSettings()?.provider ?? "openai",
   );
-  const [baseUrl, setBaseUrl] = useState(() => loadRunSettings()?.baseUrl || OLLAMA_URL);
+  const [baseUrl, setBaseUrl] = useState(() => loadRunSettings()?.baseUrl || LOCAL_ENGINE_URL);
   const [model, setModel] = useState(() => loadRunSettings()?.model || "default");
   const [apiKey, setApiKey] = useState(() => loadRunSettings()?.apiKey ?? "");
   const [repoPath, setRepoPath] = useState(() => loadRunSettings()?.repoPath ?? "");
@@ -201,8 +202,8 @@ export default function RunConsole() {
     // Point the endpoint at the provider's home unless the operator
     // already typed somewhere else.
     setBaseUrl((prev) => {
-      if (next === "anthropic" && prev === OLLAMA_URL) return ANTHROPIC_URL;
-      if (next === "openai" && prev === ANTHROPIC_URL) return OLLAMA_URL;
+      if (next === "anthropic" && prev === LOCAL_ENGINE_URL) return ANTHROPIC_URL;
+      if (next === "openai" && prev === ANTHROPIC_URL) return LOCAL_ENGINE_URL;
       return prev;
     });
     // Model ids are provider-specific: "default" means something different

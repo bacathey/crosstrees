@@ -6,9 +6,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   fetchOrchestratorSettings,
+  getLocalEngine,
   saveOrchestratorSettings,
   sendDirective,
+  setLocalEngine,
+  type EngineKindKey,
 } from "./api";
+import EngineSelector from "./components/EngineSelector";
 import ModelProviderFields, {
   type ProviderFieldsValue,
 } from "./components/ModelProviderFields";
@@ -26,7 +30,7 @@ export default function WelcomeChat() {
   // The coordinator's model (the indicator + the chat's brain).
   const [value, setValue] = useState<ProviderFieldsValue>({
     provider: "openai",
-    baseUrl: "http://localhost:11434/v1",
+    baseUrl: "",
     apiKey: "",
     model: "",
     modelPath: "",
@@ -35,6 +39,9 @@ export default function WelcomeChat() {
   const [configuredPath, setConfiguredPath] = useState<string | null>(null);
   const [showModelSetup, setShowModelSetup] = useState(false);
   const [setupMode, setSetupMode] = useState<"local" | "cloud">("local");
+  // The local engine that hosts local models (ADR 0029).
+  const [engineKind, setEngineKind] = useState<EngineKindKey | null>(null);
+  const [enginePort, setEnginePort] = useState<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,6 +62,13 @@ export default function WelcomeChat() {
       } catch {
         /* first run: nothing configured yet */
       }
+      try {
+        const choice = await getLocalEngine();
+        setEngineKind(choice.kind);
+        setEnginePort(choice.port);
+      } catch {
+        /* defaults stand */
+      }
     })();
   }, []);
 
@@ -65,13 +79,25 @@ export default function WelcomeChat() {
   const patch = (p: Partial<ProviderFieldsValue>) =>
     setValue((prev) => ({ ...prev, ...p }));
 
+  const onEngineSelect = (kind: EngineKindKey, port: number | null) => {
+    setEngineKind(kind);
+    setEnginePort(port);
+    void setLocalEngine({ kind, port }).catch(() => {
+      /* selection is re-recorded on save */
+    });
+  };
+
   const onSave = async () => {
     setError(null);
     try {
-      // Local models are hosted by crosstrees on localhost — no URL to set.
-      // The model name is the file's stem; the path travels beside it.
+      // Local models are served by the chosen engine (ADR 0029). The model
+      // name is the file's stem; the path travels beside it.
       const finalBaseUrl =
-        setupMode === "local" ? "http://localhost:11434/v1" : value.baseUrl;
+        setupMode === "local"
+          ? engineKind === "custom"
+            ? value.baseUrl.trim()
+            : `http://127.0.0.1:${enginePort ?? 8931}/v1`
+          : value.baseUrl;
       const modelPath =
         setupMode === "local" && value.modelPath.trim() !== ""
           ? value.modelPath.trim()
@@ -157,6 +183,33 @@ export default function WelcomeChat() {
               }}
             >
               <h3>{setupMode === "local" ? "Local Model" : "Cloud Provider"}</h3>
+
+              {setupMode === "local" && (
+                <>
+                  <p
+                    className="view-note"
+                    style={{ fontSize: "0.85rem", margin: "0 0 0.5rem" }}
+                  >
+                    The engine that serves local models:
+                  </p>
+                  <EngineSelector
+                    selected={engineKind}
+                    modelPath={value.modelPath}
+                    onSelect={onEngineSelect}
+                  />
+                  {engineKind === "custom" && (
+                    <label>
+                      Endpoint URL
+                      <input
+                        aria-label="Local endpoint URL"
+                        value={value.baseUrl}
+                        onChange={(e) => patch({ baseUrl: e.target.value })}
+                        placeholder="http://127.0.0.1:8000/v1"
+                      />
+                    </label>
+                  )}
+                </>
+              )}
 
               <ModelProviderFields
                 mode={setupMode}

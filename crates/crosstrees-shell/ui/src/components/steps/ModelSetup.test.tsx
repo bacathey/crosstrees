@@ -67,9 +67,11 @@ describe("ModelSetup", () => {
     const verdict = await screen.findByTestId("coordinator-probe");
     expect(verdict.textContent).toContain("OpenAI-compatible interface detected");
     expect(verdict.textContent).toContain("model available");
+    // Local models resolve their base URL from the engine choice (ADR
+    // 0029): the default is crosstrees-hosted llama.cpp on the owned port.
     expect(invokeMock).toHaveBeenCalledWith(
       "probe_model_endpoint",
-      expect.objectContaining({ baseUrl: "http://localhost:11434/v1" }),
+      expect.objectContaining({ baseUrl: "http://127.0.0.1:8931/v1" }),
     );
   });
 
@@ -98,6 +100,62 @@ describe("ModelSetup", () => {
       expect(
         (screen.getByLabelText(/^Cloud provider$/i) as HTMLSelectElement).value,
       ).toBe("anthropic"),
+    );
+  });
+
+  it("local mode offers the engine selector and records the choice (ADR 0029)", async () => {
+    defaultRoute({
+      local_engines_status: async () => [
+        {
+          kind: "ollama",
+          label: "Ollama",
+          installed_version: "0.14.5",
+          running: true,
+          managed: false,
+          port: 11434,
+          base_url: "http://127.0.0.1:11434/v1",
+          models: [{ id: "qwen3", display_name: null }],
+        },
+        {
+          kind: "llama_cpp",
+          label: "llama.cpp",
+          installed_version: null,
+          running: false,
+          managed: false,
+          port: 8931,
+          base_url: "http://127.0.0.1:8931/v1",
+          models: [],
+        },
+        {
+          kind: "lm_studio",
+          label: "LM Studio",
+          installed_version: null,
+          running: false,
+          managed: false,
+          port: 1234,
+          base_url: "http://127.0.0.1:1234/v1",
+          models: [],
+        },
+      ],
+    });
+    render(<ModelSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("setup-local-model"));
+    const selector = await screen.findByTestId("engine-selector");
+    expect(selector.textContent).toContain("Ollama");
+    expect(selector.textContent).toContain("0.14.5");
+    expect(screen.getByTestId("engine-status-ollama").textContent).toContain("running");
+    expect(screen.getByTestId("engine-status-llama_cpp").textContent).toContain(
+      "not installed",
+    );
+    // An engine crosstrees did not start shows no Stop button.
+    expect(screen.queryByTestId("engine-stop-ollama")).toBeNull();
+    // Selecting Ollama records the engine choice.
+    fireEvent.click(screen.getByLabelText("Engine Ollama"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_local_engine",
+        expect.objectContaining({ kind: "ollama", port: 11434 }),
+      ),
     );
   });
 

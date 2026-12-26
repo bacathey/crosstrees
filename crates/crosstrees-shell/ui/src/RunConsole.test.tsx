@@ -238,7 +238,7 @@ describe("RunConsole", () => {
     const call = invokeMock.mock.calls.find(([c]) => c === "provider_health");
     const args = call?.[1] as { provider: string; baseUrl: string };
     expect(args.provider).toBe("openai");
-    expect(args.baseUrl).toBe("http://localhost:11434/v1");
+    expect(args.baseUrl).toBe("http://127.0.0.1:8931/v1");
   });
 
   it("defaults to the OpenAI-compatible provider", async () => {

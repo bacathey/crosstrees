@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjects, type ProjectRow } from "./api";
 import ProjectView, { type ProjectViewName } from "./ProjectView";
+import SettingsOverlay from "./components/SettingsOverlay";
 import Sidebar from "./Sidebar";
 import WelcomeChat from "./WelcomeChat";
 
@@ -13,6 +14,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<ProjectViewName>("dashboard");
   const [error, setError] = useState<string | null>(null);
+  // The settings overlay (engines, ADR 0029) floats above everything.
+  const [showSettings, setShowSettings] = useState(false);
   // Deep-link: a notification opens the board focused on its work order;
   // navigating away clears the focus.
   const [focusWorkOrder, setFocusWorkOrder] = useState<number | null>(null);
@@ -74,7 +77,9 @@ export default function App() {
         onSelect={onSelect}
         onAddWorker={onAddWorker}
         onOpenWorkOrder={onOpenWorkOrder}
+        onOpenSettings={() => setShowSettings(true)}
       />
+      {showSettings && <SettingsOverlay onClose={() => setShowSettings(false)} />}
       <div className="main-panel">
         {error !== null && (
           <p role="alert" className="error">

@@ -1,41 +1,63 @@
 // Step 1: Choose the coordination model. The coordinator's model handles
 // planning, steering and project management; work can later be delegated to
-// other models (step 2). Local models are named by their file (filename
-// minus extension) and the file's path is kept beside the name. The
-// configured model presents as a clean card; a Test button probes the
-// endpoint and auto-detects the harness interface (OpenAI-compatible or
-// Anthropic), adjusting the provider selection when they disagree.
+// other models (step 2). Local models are served by a local engine (ADR
+// 0029): the operator picks the engine (Ollama / llama.cpp / LM Studio /
+// custom endpoint), crosstrees can start the ones it knows, and the model
+// is named by its file (filename minus extension). A Test button probes the
+// endpoint, auto-detects the harness interface, and reports which engine
+// serves the model.
 import { useEffect, useState } from "react";
 import {
+  detectEngineForModel,
   fetchOrchestratorSettings,
+  getLocalEngine,
   probeModelEndpoint,
   saveOrchestratorSettings,
+  setLocalEngine,
+  type EngineKindKey,
   type EndpointProbe,
 } from "../../api";
+import EngineSelector from "../EngineSelector";
 import ModelProviderFields, {
   type ProviderFieldsValue,
 } from "../ModelProviderFields";
 
-const LOCAL_HOST_URL = "http://localhost:11434/v1";
+/** Human name for an engine key (probe verdicts). */
+const ENGINE_LABELS: Record<string, string> = {
+  ollama: "Ollama",
+  llama_cpp: "llama.cpp",
+  lm_studio: "LM Studio",
+  custom: "the custom endpoint",
+};
+
+/** The base URL a local engine serves on. */
+function engineBaseUrl(kind: EngineKindKey, port: number | null): string {
+  if (kind === "custom") return "";
+  return `http://127.0.0.1:${port ?? 8931}/v1`;
+}
 
 /** One-line verdict of a probe, phrased for the operator. */
-function probeSummary(probe: EndpointProbe, requestedModel: string): string {
+function probeSummary(probe: EndpointProbe, requestedModel: string, engineKey: string | null): string {
   if (!probe.healthy) return `✗ ${probe.detail}`;
   const iface =
     probe.interface === "anthropic"
       ? "✓ Anthropic interface detected"
       : "✓ OpenAI-compatible interface detected";
+  const servedBy =
+    engineKey !== null && ENGINE_LABELS[engineKey] !== undefined
+      ? ` · served by ${ENGINE_LABELS[engineKey]}`
+      : "";
   const model = requestedModel.trim();
-  if (model === "") return iface;
-  if (probe.model_found === true) return `${iface} · model available`;
+  if (model === "") return iface + servedBy;
+  if (probe.model_found === true) return `${iface} · model available${servedBy}`;
   if (probe.model_found === false) {
     const offered = probe.models
       .map((m) => m.id)
       .slice(0, 5)
       .join(", ");
-    return `${iface} · model “${model}” not offered${offered !== "" ? ` (endpoint lists: ${offered})` : ""}`;
+    return `${iface} · model “${model}” not offered${offered !== "" ? ` (endpoint lists: ${offered})` : ""}${servedBy}`;
   }
-  return iface;
+  return iface + servedBy;
 }
 
 export default function ModelSetup({
@@ -45,7 +67,7 @@ export default function ModelSetup({
 }) {
   const [value, setValue] = useState<ProviderFieldsValue>({
     provider: "openai",
-    baseUrl: "http://localhost:11434/v1",
+    baseUrl: "",
     apiKey: "",
     model: "",
     modelPath: "",
@@ -54,6 +76,10 @@ export default function ModelSetup({
   const [showModelSetup, setShowModelSetup] = useState(false);
   const [setupMode, setSetupMode] = useState<"local" | "cloud">("local");
   const [error, setError] = useState<string | null>(null);
+  // The local engine choice (ADR 0029): which engine hosts local models,
+  // and the port it serves on.
+  const [engineKind, setEngineKind] = useState<EngineKindKey | null>(null);
+  const [enginePort, setEnginePort] = useState<number | null>(null);
   // Probe verdicts: `summary` for display, plus the detected interface so
   // the provider selection can be auto-adjusted.
   const [cardProbe, setCardProbe] = useState<string | null>(null);
@@ -81,6 +107,15 @@ export default function ModelSetup({
       } catch {
         /* first run: nothing configured yet */
       }
+      try {
+        const choice = await getLocalEngine();
+        if (!cancelled) {
+          setEngineKind(choice.kind);
+          setEnginePort(choice.port);
+        }
+      } catch {
+        /* defaults stand */
+      }
     })();
     return () => {
       cancelled = true;
@@ -92,12 +127,26 @@ export default function ModelSetup({
 
   const isLocal = value.modelPath.trim() !== "";
 
+  /** The base URL the current local configuration resolves to. */
+  const localUrl = (): string => {
+    if (engineKind === "custom") return value.baseUrl.trim();
+    return engineBaseUrl(engineKind ?? "llama_cpp", enginePort);
+  };
+
+  const onEngineSelect = (kind: EngineKindKey, port: number | null) => {
+    setEngineKind(kind);
+    setEnginePort(port);
+    void setLocalEngine({ kind, port }).catch(() => {
+      /* selection is re-recorded on save */
+    });
+  };
+
   const onSave = async () => {
     setError(null);
     try {
-      // Local models are hosted by crosstrees on localhost — no URL to set.
-      // The model name is the file's stem; the path travels beside it.
-      const finalBaseUrl = isLocal ? LOCAL_HOST_URL : value.baseUrl;
+      // Local models are served by the chosen engine (ADR 0029); the model
+      // name is the file's stem and the path travels beside it.
+      const finalBaseUrl = isLocal ? localUrl() : value.baseUrl;
       await saveOrchestratorSettings({
         provider: value.provider,
         baseUrl: finalBaseUrl,
@@ -115,20 +164,26 @@ export default function ModelSetup({
 
   // Test the endpoint behind the current form values. The probe
   // auto-determines the harness interface; when it disagrees with the
-  // provider selection, the selection is adjusted to match.
+  // provider selection, the selection is adjusted to match. A successful
+  // probe also reports which engine serves the model.
   const onTest = async (): Promise<string | null> => {
     setError(null);
     try {
-      const baseUrl = isLocal ? LOCAL_HOST_URL : value.baseUrl.trim();
+      const baseUrl = isLocal ? localUrl() : value.baseUrl.trim();
+      const model = value.model.trim();
       const probe = await probeModelEndpoint({
         baseUrl,
         apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
-        model: value.model.trim(),
+        model,
       });
       const detected: "openai" | "anthropic" =
         probe.interface === "anthropic" ? "anthropic" : "openai";
       patch({ provider: detected });
-      return probeSummary(probe, value.model);
+      const engineKey =
+        probe.healthy && model !== ""
+          ? await detectEngineForModel({ model }).catch(() => null)
+          : null;
+      return probeSummary(probe, model, engineKey);
     } catch (e) {
       setError(String(e));
       return null;
@@ -140,13 +195,16 @@ export default function ModelSetup({
     setError(null);
     setCardProbe(null);
     try {
-      const baseUrl = isLocal ? LOCAL_HOST_URL : value.baseUrl;
+      const baseUrl = isLocal ? localUrl() : value.baseUrl;
       const probe = await probeModelEndpoint({
         baseUrl,
         apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
         model: value.model,
       });
-      setCardProbe(probeSummary(probe, value.model));
+      const engineKey = probe.healthy
+        ? await detectEngineForModel({ model: value.model }).catch(() => null)
+        : null;
+      setCardProbe(probeSummary(probe, value.model, engineKey));
     } catch (e) {
       setError(String(e));
     }
@@ -277,6 +335,31 @@ export default function ModelSetup({
             {isLocal || setupMode === "local" ? "Local Model" : "Cloud Provider"}
           </h3>
 
+          {setupMode === "local" && (
+            <>
+              <p className="view-note" style={{ fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
+                The engine that serves local models:
+              </p>
+              <EngineSelector
+                selected={engineKind}
+                modelPath={value.modelPath}
+                onSelect={onEngineSelect}
+              />
+              {engineKind === "custom" && (
+                <label>
+                  Endpoint URL
+                  <input
+                    aria-label="Local endpoint URL"
+                    data-testid="custom-endpoint-url"
+                    value={value.baseUrl}
+                    onChange={(e) => patch({ baseUrl: e.target.value })}
+                    placeholder="http://127.0.0.1:8000/v1"
+                  />
+                </label>
+              )}
+            </>
+          )}
+
           <ModelProviderFields
             mode={setupMode}
             value={value}
@@ -309,8 +392,11 @@ export default function ModelSetup({
               type="button"
               data-testid="test-model-endpoint"
               disabled={
-                setupMode === "cloud" &&
-                (value.baseUrl.trim() === "" || value.model.trim() === "")
+                (setupMode === "cloud" &&
+                  (value.baseUrl.trim() === "" || value.model.trim() === "")) ||
+                (setupMode === "local" &&
+                  engineKind === "custom" &&
+                  (value.baseUrl.trim() === "" || value.model.trim() === ""))
               }
               onClick={() => {
                 void onTest().then(setFormProbe);

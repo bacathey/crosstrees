@@ -904,3 +904,91 @@ export function resumeProjectWork(): Promise<number> {
 export function unloadModels(): Promise<void> {
   return invoke<void>("unload_models");
 }
+
+// ------------------------------------------------------- local engines
+
+/** A stable engine key (ADR 0029). */
+export type EngineKindKey = "ollama" | "llama_cpp" | "lm_studio" | "custom";
+
+/** One engine's presence and state on this machine. */
+export interface EngineStatus {
+  kind: EngineKindKey;
+  label: string;
+  /** Version when its binary is installed; null otherwise. */
+  installed_version: string | null;
+  running: boolean;
+  /** True when crosstrees started it (and can stop it). */
+  managed: boolean;
+  port: number | null;
+  /** OpenAI-compatible base URL, when running. */
+  base_url: string | null;
+  models: ModelInfo[];
+}
+
+/** One engine's update posture (advisory; crosstrees never installs). */
+export interface EngineUpdate {
+  kind: EngineKindKey;
+  label: string;
+  installed: string | null;
+  latest: string | null;
+  /** Null = unknown (feed silent or versions unparseable). */
+  update_available: boolean | null;
+  detail: string;
+}
+
+/** The operator's local-engine choice. */
+export interface LocalEngineChoice {
+  kind: EngineKindKey;
+  port: number | null;
+}
+
+/** Every first-class engine's status on this machine. */
+export function localEnginesStatus(): Promise<EngineStatus[]> {
+  return invoke<EngineStatus[]>("local_engines_status");
+}
+
+/** Start (or adopt) a local engine. */
+export function startLocalEngine(args: {
+  kind: EngineKindKey;
+  modelPath?: string | null;
+  port?: number | null;
+}): Promise<EngineStatus> {
+  return invoke<EngineStatus>("start_local_engine", {
+    kind: args.kind,
+    modelPath: args.modelPath ?? null,
+    port: args.port ?? null,
+  });
+}
+
+/** Stop an engine crosstrees started. */
+export function stopLocalEngine(args: { kind: EngineKindKey }): Promise<void> {
+  return invoke<void>("stop_local_engine", { kind: args.kind });
+}
+
+/** Advisory update checks against upstream release feeds. */
+export function checkEngineUpdates(): Promise<EngineUpdate[]> {
+  return invoke<EngineUpdate[]>("check_engine_updates");
+}
+
+/** Which running engine (if any) serves this model name. */
+export function detectEngineForModel(args: {
+  model: string;
+}): Promise<string | null> {
+  return invoke<string | null>("detect_engine_for_model", { model: args.model });
+}
+
+/** The operator's local-engine choice. */
+export function getLocalEngine(): Promise<LocalEngineChoice> {
+  return invoke<LocalEngineChoice>("get_local_engine");
+}
+
+/** Record the operator's local-engine choice. */
+export function setLocalEngine(args: {
+  kind: EngineKindKey;
+  port?: number | null;
+}): Promise<void> {
+  return invoke<void>("set_local_engine", {
+    kind: args.kind,
+    port: args.port ?? null,
+  });
+}

@@ -252,7 +252,7 @@ describe("CoordinatorView", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("set_orchestrator_settings", {
         provider: "openai",
-        baseUrl: "http://localhost:11434/v1",
+        baseUrl: "http://127.0.0.1:8931/v1",
         apiKey: null,
         model: "qwen2.5-coder:7b",
         modelPath: null,

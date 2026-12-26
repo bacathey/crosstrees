@@ -28,6 +28,7 @@ export default function Sidebar({
   onSelect,
   onAddWorker,
   onOpenWorkOrder,
+  onOpenSettings,
 }: {
   projects: ProjectRow[];
   selectedId: number | null;
@@ -37,6 +38,8 @@ export default function Sidebar({
   onAddWorker: () => void;
   /** Jump to the board when a notification links to a work order. */
   onOpenWorkOrder: (workOrderId: number) => void;
+  /** Open the settings overlay (engines, ADR 0029). */
+  onOpenSettings: () => void;
 }) {
   const [newName, setNewName] = useState("");
   const [showNew, setShowNew] = useState(false);
@@ -206,6 +209,14 @@ export default function Sidebar({
           aria-label="New project"
         >
           +
+        </button>
+        <button
+          data-testid="open-settings"
+          onClick={onOpenSettings}
+          aria-label="Settings"
+          title="Settings"
+        >
+          ⚙
         </button>
       </div>
       {error !== null && (

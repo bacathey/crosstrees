@@ -53,7 +53,8 @@ export default function CoordinatorView() {
   const [error, setError] = useState<string | null>(null);
   // Orchestrator (coordinator) connection: the model that steers the project.
   const [provider, setProvider] = useState<ProviderKind>("openai");
-  const [baseUrl, setBaseUrl] = useState("http://localhost:11434/v1");
+  // Prefill only; the saved settings (engine-derived, ADR 0029) win on load.
+  const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:8931/v1");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   // A local model's file path: preserved across saves from this pane (the

@@ -151,6 +151,23 @@ export function defaultRoute(
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
     resolve_blocker: async () => null,
+    // local engines (ADR 0029)
+    local_engines_status: async () => [],
+    start_local_engine: async (args: any) => ({
+      kind: args.kind,
+      label: args.kind,
+      installed_version: null,
+      running: true,
+      managed: true,
+      port: args.port ?? 8931,
+      base_url: `http://127.0.0.1:${args.port ?? 8931}/v1`,
+      models: [],
+    }),
+    stop_local_engine: async () => null,
+    check_engine_updates: async () => [],
+    detect_engine_for_model: async () => null,
+    get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
+    set_local_engine: async () => null,
     // project sandbox + execution levels (ADR 0028)
     execution_level: async () => "ask",
     set_execution_level: async () => null,

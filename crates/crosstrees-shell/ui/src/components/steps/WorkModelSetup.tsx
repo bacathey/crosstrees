@@ -3,12 +3,15 @@
 // dispatched work runs on the model confirmed here. Local models are named
 // by their file (filename minus extension), shown beside its path.
 import { useEffect, useState } from "react";
-import { fetchOrchestratorSettings } from "../../api";
+import { fetchOrchestratorSettings, getLocalEngine } from "../../api";
 import { loadRunSettings, saveRunSettings } from "../../runSettings";
 import { modelNameFromPath } from "../../modelName";
 import LocalModelPicker from "../LocalModelPicker";
 
-const LOCAL_HOST_URL = "http://localhost:11434/v1";
+/** The base URL a local engine serves on (ADR 0029). */
+function engineBaseUrl(port: number | null): string {
+  return `http://127.0.0.1:${port ?? 8931}/v1`;
+}
 
 export default function WorkModelSetup({
   onComplete,
@@ -27,6 +30,8 @@ export default function WorkModelSetup({
   // model file on disk.
   const [choice, setChoice] = useState<"same" | "local">("same");
   const [localPath, setLocalPath] = useState<string>("");
+  // The local engine that hosts different-model work (ADR 0029).
+  const [enginePort, setEnginePort] = useState<number | null>(8931);
 
   useEffect(() => {
     void (async () => {
@@ -45,6 +50,12 @@ export default function WorkModelSetup({
         // Ignore: the step still works; the same-model option just has no
         // name to show until step 1 has run.
       }
+      try {
+        const engine = await getLocalEngine();
+        if (engine.port !== null) setEnginePort(engine.port);
+      } catch {
+        // Ignore: the crosstrees-owned default port stands.
+      }
     })();
   }, []);
 
@@ -55,7 +66,7 @@ export default function WorkModelSetup({
     if (choice === "local" && localPath !== "" && coordinator !== null) {
       saveRunSettings({
         provider: coordinator.provider === "anthropic" ? "anthropic" : "openai",
-        baseUrl: LOCAL_HOST_URL,
+        baseUrl: engineBaseUrl(enginePort),
         apiKey: "",
         model: modelNameFromPath(localPath),
         modelPath: localPath,
