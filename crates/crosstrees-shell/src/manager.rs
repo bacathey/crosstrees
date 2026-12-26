@@ -2318,6 +2318,52 @@ impl RunManager {
         Ok(())
     }
 
+    /// The operator's local-engine choice (ADR 0029); the default until
+    /// configured.
+    pub async fn local_engine_choice(&self) -> Result<LocalEngineChoice, String> {
+        let kind = self
+            .store
+            .get_setting(LOCAL_ENGINE_KEY)
+            .await
+            .map_err(fmt)?
+            .and_then(|s| crosstrees_harness::EngineKind::parse(&s));
+        let kind = match kind {
+            Some(k) => k,
+            None => return Ok(LocalEngineChoice::default()),
+        };
+        let port = self
+            .store
+            .get_setting(LOCAL_ENGINE_PORT_KEY)
+            .await
+            .map_err(fmt)?
+            .and_then(|s| s.parse::<u16>().ok())
+            .or_else(|| kind.default_port());
+        Ok(LocalEngineChoice { kind, port })
+    }
+
+    /// Record the operator's local-engine choice.
+    pub async fn set_local_engine_choice(
+        &self,
+        kind: &str,
+        port: Option<u16>,
+    ) -> Result<(), String> {
+        let parsed = crosstrees_harness::EngineKind::parse(kind)
+            .ok_or_else(|| format!("unknown engine {kind:?}"))?;
+        self.store
+            .set_setting(LOCAL_ENGINE_KEY, parsed.key())
+            .await
+            .map_err(fmt)?;
+        let port = port.or_else(|| parsed.default_port());
+        self.store
+            .set_setting(
+                LOCAL_ENGINE_PORT_KEY,
+                &port.map(|p| p.to_string()).unwrap_or_default(),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// One orchestrator chat turn: run the directive through the agent loop
     /// and return its final answer. The directive's side effects live on the
     /// control plane (plans, work orders, blockers, defects) — refresh the
@@ -3377,6 +3423,31 @@ pub const ORCH_BASE_URL_KEY: &str = "orchestrator_base_url";
 pub const ORCH_API_KEY_KEY: &str = "orchestrator_api_key";
 pub const ORCH_MODEL_KEY: &str = "orchestrator_model";
 pub const ORCH_MODEL_PATH_KEY: &str = "orchestrator_model_path";
+
+/// Settings keys for the operator's chosen local engine (ADR 0029).
+pub const LOCAL_ENGINE_KEY: &str = "local_engine";
+pub const LOCAL_ENGINE_PORT_KEY: &str = "local_engine_port";
+
+/// The operator's local-engine choice: which engine hosts local models, and
+/// on which port (ADR 0029). Defaults to crosstrees-hosted llama.cpp on the
+/// crosstrees-owned port — llama.cpp serves GGUF files directly, while
+/// Ollama models are name-managed.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LocalEngineChoice {
+    /// Which engine hosts local models.
+    pub kind: crosstrees_harness::EngineKind,
+    /// The engine's port, when it has one (custom endpoints do not).
+    pub port: Option<u16>,
+}
+
+impl Default for LocalEngineChoice {
+    fn default() -> Self {
+        Self {
+            kind: crosstrees_harness::EngineKind::LlamaCpp,
+            port: Some(crosstrees_harness::LLAMA_CPP_DEFAULT_PORT),
+        }
+    }
+}
 
 /// The orchestrator connection, as the operator configured it.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -6868,6 +6939,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("empty"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn local_engine_choice_round_trip_and_defaults() {
+        use crosstrees_harness::EngineKind;
+        let (_store, manager) = bare_manager().await;
+        // Unconfigured: crosstrees-hosted llama.cpp on the owned port.
+        let choice = manager.local_engine_choice().await.unwrap();
+        assert_eq!(choice.kind, EngineKind::LlamaCpp);
+        assert_eq!(
+            choice.port,
+            Some(crosstrees_harness::LLAMA_CPP_DEFAULT_PORT)
+        );
+
+        manager
+            .set_local_engine_choice("ollama", None)
+            .await
+            .unwrap();
+        let choice = manager.local_engine_choice().await.unwrap();
+        assert_eq!(choice.kind, EngineKind::Ollama);
+        assert_eq!(choice.port, Some(11434));
+
+        // A custom endpoint carries no port; an explicit port survives.
+        manager
+            .set_local_engine_choice("custom", None)
+            .await
+            .unwrap();
+        let choice = manager.local_engine_choice().await.unwrap();
+        assert_eq!(choice.kind, EngineKind::Custom);
+        assert_eq!(choice.port, None);
+
+        manager
+            .set_local_engine_choice("llama_cpp", Some(9001))
+            .await
+            .unwrap();
+        let choice = manager.local_engine_choice().await.unwrap();
+        assert_eq!(choice.kind, EngineKind::LlamaCpp);
+        assert_eq!(choice.port, Some(9001));
+
+        let err = manager
+            .set_local_engine_choice("vllm", None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown engine"), "{err}");
     }
 
     #[tokio::test]

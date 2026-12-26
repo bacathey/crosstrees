@@ -943,6 +943,104 @@ async fn cloud_worker_remove(manager: State<'_, RunManager>, id: i64) -> Result<
     Ok(removed)
 }
 
+// ------------------------------------------------ local engines (ADR 0029)
+
+/// Every first-class engine's presence and state on this machine: installed
+/// version, running state, port, base URL, and the models it serves.
+#[tauri::command]
+async fn local_engines_status(
+    engines: State<'_, Arc<crosstrees_harness::EngineManager>>,
+) -> Result<Vec<crosstrees_harness::EngineStatus>, String> {
+    let mut statuses = crosstrees_harness::all_engine_status().await;
+    for status in &mut statuses {
+        status.managed = engines.is_managed(status.kind).await;
+    }
+    Ok(statuses)
+}
+
+/// Start (or adopt) a local engine. Records the choice as the operator's
+/// local-engine selection so later steps know where local models are served.
+#[tauri::command]
+async fn start_local_engine(
+    engines: State<'_, Arc<crosstrees_harness::EngineManager>>,
+    manager: State<'_, RunManager>,
+    kind: String,
+    model_path: Option<String>,
+    port: Option<u16>,
+) -> Result<crosstrees_harness::EngineStatus, String> {
+    let kind = crosstrees_harness::EngineKind::parse(&kind)
+        .ok_or_else(|| format!("unknown engine {kind:?}"))?;
+    let status = engines
+        .start(
+            kind,
+            crosstrees_harness::StartEngineOptions {
+                model_path: model_path
+                    .filter(|p| !p.trim().is_empty())
+                    .map(std::path::PathBuf::from),
+                port,
+            },
+        )
+        .await?;
+    manager
+        .set_local_engine_choice(kind.key(), status.port)
+        .await?;
+    Ok(status)
+}
+
+/// Stop an engine crosstrees started. Engines the operator started
+/// themselves are left alone.
+#[tauri::command]
+async fn stop_local_engine(
+    engines: State<'_, Arc<crosstrees_harness::EngineManager>>,
+    kind: String,
+) -> Result<(), String> {
+    let kind = crosstrees_harness::EngineKind::parse(&kind)
+        .ok_or_else(|| format!("unknown engine {kind:?}"))?;
+    engines.stop(kind).await
+}
+
+/// Advisory update checks against upstream release feeds (ADR 0029). Never
+/// installs anything; feeds that do not answer report "unknown".
+#[tauri::command]
+async fn check_engine_updates() -> Result<Vec<crosstrees_harness::EngineUpdate>, String> {
+    let statuses = crosstrees_harness::all_engine_status().await;
+    let installed: std::collections::HashMap<crosstrees_harness::EngineKind, Option<String>> =
+        statuses
+            .iter()
+            .map(|s| (s.kind, s.installed_version.clone()))
+            .collect();
+    Ok(crosstrees_harness::UpdateFeed::new()
+        .check_all(&installed)
+        .await)
+}
+
+/// Smart model→engine mapping: which running engine (if any) serves this
+/// model name. Returns the engine's stable key.
+#[tauri::command]
+async fn detect_engine_for_model(model: String) -> Option<String> {
+    crosstrees_harness::detect_engine_for_model(&model)
+        .await
+        .map(|kind| kind.key().to_string())
+}
+
+/// The operator's local-engine choice (ADR 0029).
+#[tauri::command]
+async fn get_local_engine(
+    manager: State<'_, RunManager>,
+) -> Result<manager::LocalEngineChoice, String> {
+    manager.local_engine_choice().await
+}
+
+/// Record the operator's local-engine choice.
+#[tauri::command]
+async fn set_local_engine(
+    manager: State<'_, RunManager>,
+    kind: String,
+    port: Option<u16>,
+) -> Result<(), String> {
+    manager.set_local_engine_choice(&kind, port).await
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -1024,7 +1122,14 @@ pub fn run() {
             dispatch_fleet,
             cloud_workers,
             cloud_worker_add,
-            cloud_worker_remove
+            cloud_worker_remove,
+            local_engines_status,
+            start_local_engine,
+            stop_local_engine,
+            check_engine_updates,
+            detect_engine_for_model,
+            get_local_engine,
+            set_local_engine
         ])
         .setup(|app| {
             let config = manager::default_config();
@@ -1037,6 +1142,9 @@ pub fn run() {
             let store = tauri::async_runtime::block_on(crosstrees_store::Store::open(&store_path))
                 .map_err(|e| format!("store: {e}"))?;
             let manager = RunManager::new(store, config);
+            // Local engine lifecycle (ADR 0029): engines crosstrees started
+            // are supervised here and stopped when the app exits.
+            app.manage(Arc::new(crosstrees_harness::EngineManager::new()));
             // The resident trigger bus (timers + git-ref watch): fires
             // dispatch passes per the operator's trigger settings; it runs on
             // its own store handle so it outlives any single request.
@@ -1098,6 +1206,22 @@ pub fn run() {
                 Err(error) => eprintln!("crosstrees: fleet host not started: {error}"),
             }
             Ok(())
+        })
+        .on_window_event(|app, event| {
+            // Engines crosstrees started die with the app (ADR 0029). The
+            // shutdown is best-effort with a hard time cap so a wedged
+            // engine can never hold the exit hostage.
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(engines) = app.try_state::<Arc<crosstrees_harness::EngineManager>>() {
+                    tauri::async_runtime::block_on(async {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            engines.shutdown_all(),
+                        )
+                        .await;
+                    });
+                }
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running Crosstrees shell");
