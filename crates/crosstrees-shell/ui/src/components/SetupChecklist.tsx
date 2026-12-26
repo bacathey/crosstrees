@@ -58,7 +58,7 @@ export default function SetupChecklist({
           },
           {
             id: "workers",
-            title: "Set up workers",
+            title: "Setup additional workers",
             description: "Add cloud models or remote machines to execute work",
             complete: completedSteps.has("workers") || hasWorkers,
           },
@@ -93,7 +93,7 @@ export default function SetupChecklist({
           },
           {
             id: "workers",
-            title: "Set up workers",
+            title: "Setup additional workers",
             description: "Add cloud models or remote machines to execute work",
             complete: false,
           },

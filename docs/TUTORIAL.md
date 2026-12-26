@@ -52,7 +52,7 @@ navigation; Back/Next move between steps:
 2. **Confirm the work model** — by default work runs on the coordination
    model; pick **Use a different local model** to choose another model file
    for the actual work. The choice is saved with the project's run settings.
-3. **Set up workers** — optional. This machine is always the local
+3. **Setup additional workers** — optional. This machine is always the local
    worker; from here you can also register **cloud models** (a provider
    endpoint with an optional health check) and pair **remote Crosstrees
    nodes** (one-click for machines discovered on the LAN, a one-time

@@ -15,7 +15,7 @@ import ProjectGrilling from "./steps/ProjectGrilling";
 const STEPS: { id: SetupStep; title: string }[] = [
   { id: "coordinator-model", title: "Choose coordination model" },
   { id: "work-model", title: "Confirm work model" },
-  { id: "workers", title: "Set up workers" },
+  { id: "workers", title: "Setup additional workers" },
   { id: "notifications", title: "Set up notifications" },
   { id: "grilling", title: "Project grilling" },
 ];

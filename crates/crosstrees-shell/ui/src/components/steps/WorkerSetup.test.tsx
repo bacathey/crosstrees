@@ -34,6 +34,59 @@ describe("WorkerSetup", () => {
     fireEvent.click(screen.getByTestId("worker-setup-continue"));
   });
 
+  it("lists every worker kind in the roster with its model and type", async () => {
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen3-coder",
+        repoPath: "/repo",
+      }),
+    );
+    defaultRoute({
+      cloud_workers: async () => [cloudWorker()],
+      fleet_nodes: async () => [
+        {
+          node: {
+            id: 3,
+            kind: "peer",
+            label: "workshop",
+            endpoint: "ws://10.0.0.9:8710",
+            status: "online",
+            node_id: "c".repeat(64),
+            capabilities: JSON.stringify({
+              models: ["qwen3"],
+              capabilities: [],
+              strengths: [],
+              locality: "lan",
+            }),
+            last_heartbeat_at: null,
+            created_at: "2026-12-25 00:00:00",
+          },
+          connected: true,
+          active_runs: 0,
+          short_code: "789-012",
+        },
+      ],
+    });
+    render(<WorkerSetup onComplete={() => {}} />);
+    await screen.findByTestId("worker-roster");
+    const local = screen.getByTestId("worker-local");
+    expect(local.textContent).toContain("This machine");
+    expect(local.textContent).toContain("local");
+    expect(local.textContent).toContain("qwen3-coder");
+    const cloudRow = screen.getByTestId("worker-cloud-1");
+    expect(cloudRow.textContent).toContain("gpt-4o cloud");
+    expect(cloudRow.textContent).toContain("cloud");
+    expect(cloudRow.textContent).toContain("gpt-4o");
+    const peerRow = screen.getByTestId("worker-peer-3");
+    expect(peerRow.textContent).toContain("workshop");
+    expect(peerRow.textContent).toContain("Crosstrees node");
+    expect(peerRow.textContent).toContain("qwen3");
+  });
+
   it("registers a cloud model with label, endpoint, key and model", async () => {
     let workers: ReturnType<typeof cloudWorker>[] = [];
     defaultRoute({

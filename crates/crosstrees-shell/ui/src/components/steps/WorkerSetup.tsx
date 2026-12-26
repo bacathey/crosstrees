@@ -1,10 +1,13 @@
-// Step 3: Set up workers — the place to add the machines and endpoints that
-// execute project work. Three kinds live here: this machine (always a
-// worker), cloud model endpoints (registered in the cloud worker registry),
-// and remote Crosstrees nodes (paired via LAN discovery, a one-time pairing
-// token, or manual identity entry). Everything here is optional — Continue
-// proceeds with whatever is configured.
+// Step 3: Setup additional workers — the place to add the machines and
+// endpoints that execute project work beyond this machine (always the local
+// worker). Three kinds of worker show up in the roster: this machine
+// (local), cloud model endpoints (the cloud worker registry), and remote
+// Crosstrees nodes (paired via LAN discovery, a one-time pairing token, or
+// manual identity entry). Everything here is optional — Continue proceeds
+// with whatever is configured.
 import { useCallback, useEffect, useState } from "react";
+import { loadRunSettings } from "../../runSettings";
+import { parseCapabilities } from "../../views/nodeCaps";
 import {
   addCloudWorker,
   fetchCloudWorkers,
@@ -45,6 +48,10 @@ export default function WorkerSetup({
   const [cloudApiKey, setCloudApiKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
   const [health, setHealth] = useState<string | null>(null);
+
+  // The local worker's model: whatever the work-model step confirmed (the
+  // run settings the run console reads). Synchronous localStorage read.
+  const workModel = loadRunSettings()?.model ?? null;
 
   // Remote-node manual pairing form state (hidden until "Manual pairing").
   const [showPairForm, setShowPairForm] = useState(false);
@@ -180,14 +187,12 @@ export default function WorkerSetup({
     }
   };
 
-  const totalWorkers = cloudWorkers.length + peers.length;
-
   return (
     <div className="worker-setup-step">
       <p className="view-note">
-        <strong>Set up workers.</strong> Work executes on this machine and any
-        workers you add. Everything here is optional — Continue proceeds either
-        way.
+        <strong>Setup additional workers.</strong> Work executes on this
+        machine and any workers you add here. Everything is optional —
+        Continue proceeds either way.
       </p>
 
       {loading ? (
@@ -205,10 +210,57 @@ export default function WorkerSetup({
             </p>
           )}
 
-          <section className="worker-section">
-            <h3>This machine</h3>
+          <section className="worker-section" data-testid="current-workers">
+            <h3>Current workers</h3>
+            <ul className="worker-list" data-testid="worker-roster">
+              <li className="worker-item" data-testid="worker-local">
+                <span className="worker-status">🟢</span>{" "}
+                <span className="worker-name">This machine</span>{" "}
+                <span className="badge">local</span>{" "}
+                <span className="view-note">
+                  {workModel !== null && workModel.trim() !== ""
+                    ? workModel
+                    : "work model not chosen yet"}
+                </span>
+              </li>
+              {cloudWorkers.map((w) => (
+                <li
+                  key={`cloud-${w.id}`}
+                  className="worker-item"
+                  data-testid={`worker-cloud-${w.id}`}
+                >
+                  <span className="worker-status">☁️</span>{" "}
+                  <span className="worker-name">{w.label}</span>{" "}
+                  <span className="badge">cloud</span>{" "}
+                  <span className="view-note">
+                    {w.provider} · {w.model}
+                  </span>
+                </li>
+              ))}
+              {peers.map((n) => {
+                const caps = parseCapabilities(n.node.capabilities);
+                const model =
+                  caps !== null && caps.models.length > 0
+                    ? caps.models.join(", ")
+                    : "node default";
+                return (
+                  <li
+                    key={`peer-${n.node.id}`}
+                    className="worker-item"
+                    data-testid={`worker-peer-${n.node.id}`}
+                  >
+                    <span className="worker-status">
+                      {n.connected ? "🟢" : "⚪"}
+                    </span>{" "}
+                    <span className="worker-name">{n.node.label}</span>{" "}
+                    <span className="badge">Crosstrees node</span>{" "}
+                    <span className="view-note">{model}</span>
+                  </li>
+                );
+              })}
+            </ul>
             <p className="view-note">
-              🟢 This machine is always the local worker — one worker per
+              This machine is always the local worker — one worker per
               machine, no pairing needed.
             </p>
           </section>
@@ -502,12 +554,6 @@ export default function WorkerSetup({
             )}
           </section>
 
-          {totalWorkers > 0 && (
-            <p className="success-message" data-testid="worker-summary">
-              ✓ {totalWorkers} remote worker{totalWorkers !== 1 ? "s" : ""}{" "}
-              configured (plus this machine)
-            </p>
-          )}
         </>
       )}
 
