@@ -81,6 +81,12 @@ request/response. The controller adjudicates per the project's level —
 waits on the operator — and answers the verdict. A missing level (older
 controller), an unattributable run, or any transport failure refuses.
 
+Every verdict lands on the ledger (landed 2026-12-26): the coordinator
+model's `agent_review` verdicts are recorded as decided
+`command_approvals` rows and audited under the actor
+`coordinator_model`, so operator and model decisions are equally
+auditable — `command_approvals_for_run` is the run's ledger.
+
 ## Consequences
 
 - Positive: projects are filesystem-isolated by construction; the operator
