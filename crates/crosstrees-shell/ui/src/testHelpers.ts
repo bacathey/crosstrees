@@ -192,6 +192,11 @@ export function defaultRoute(
     get_fleet_settings: async () => ({ repo: "", model: "", sensitive_rules: "" }),
     set_fleet_settings: async () => null,
     dispatch_fleet: async () => [],
+    // cloud workers (worker setup page)
+    cloud_workers: async () => [],
+    cloud_worker_add: async () => 1,
+    cloud_worker_remove: async () => true,
+    provider_health: async () => ({ Healthy: { detail: "endpoint reachable" } }),
     // peer join (left-column fleet controls)
     join_project: async () => ({
       joined: true,

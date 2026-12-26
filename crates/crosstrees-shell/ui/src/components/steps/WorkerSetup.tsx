@@ -1,80 +1,522 @@
-// Step 3: Set up workers
-import { useEffect, useState } from "react";
-import { fetchFleetNodes, type FleetNodeSummary } from "../../api";
+// Step 3: Set up workers — the place to add the machines and endpoints that
+// execute project work. Three kinds live here: this machine (always a
+// worker), cloud model endpoints (registered in the cloud worker registry),
+// and remote Crosstrees nodes (paired via LAN discovery, a one-time pairing
+// token, or manual identity entry). Everything here is optional — Continue
+// proceeds with whatever is configured.
+import { useCallback, useEffect, useState } from "react";
+import {
+  addCloudWorker,
+  fetchCloudWorkers,
+  fetchFleetDiscovered,
+  fetchFleetListenerUrl,
+  fetchFleetNodes,
+  fetchFleetPairTokens,
+  fleetPair,
+  issueFleetPairToken,
+  providerHealth,
+  removeCloudWorker,
+  type CloudWorkerRow,
+  type DiscoveredNode,
+  type FleetNodeSummary,
+  type PairTokenInfo,
+  type ProviderKind,
+} from "../../api";
 
 export default function WorkerSetup({
   onComplete,
 }: {
   onComplete: () => void;
 }) {
-  const [nodes, setNodes] = useState<FleetNodeSummary[]>([]);
+  const [peers, setPeers] = useState<FleetNodeSummary[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredNode[]>([]);
+  const [tokens, setTokens] = useState<PairTokenInfo[]>([]);
+  const [listenerUrl, setListenerUrl] = useState("");
+  const [cloudWorkers, setCloudWorkers] = useState<CloudWorkerRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Cloud worker add-form state (hidden until "Add cloud model").
+  const [showCloudForm, setShowCloudForm] = useState(false);
+  const [cloudLabel, setCloudLabel] = useState("");
+  const [cloudProvider, setCloudProvider] = useState<ProviderKind>("openai");
+  const [cloudBaseUrl, setCloudBaseUrl] = useState("");
+  const [cloudApiKey, setCloudApiKey] = useState("");
+  const [cloudModel, setCloudModel] = useState("");
+  const [health, setHealth] = useState<string | null>(null);
+
+  // Remote-node manual pairing form state (hidden until "Manual pairing").
+  const [showPairForm, setShowPairForm] = useState(false);
+  const [pairLabel, setPairLabel] = useState("");
+  const [pairNodeId, setPairNodeId] = useState("");
+  const [pairEndpoint, setPairEndpoint] = useState("");
+
+  const refresh = useCallback(async () => {
+    // The fleet host may not be running; each source degrades on its own so
+    // one hiccup never blanks the whole page.
+    const [p, d, t, u, c] = await Promise.all([
+      fetchFleetNodes().catch(() => [] as FleetNodeSummary[]),
+      fetchFleetDiscovered().catch(() => [] as DiscoveredNode[]),
+      fetchFleetPairTokens().catch(() => [] as PairTokenInfo[]),
+      fetchFleetListenerUrl().catch(() => ""),
+      fetchCloudWorkers().catch(() => [] as CloudWorkerRow[]),
+    ]);
+    setPeers(p ?? []);
+    setDiscovered(d ?? []);
+    setTokens(t ?? []);
+    setListenerUrl(u ?? "");
+    setCloudWorkers(c ?? []);
+  }, []);
 
   useEffect(() => {
     void (async () => {
-      try {
-        const fleetNodes = await fetchFleetNodes();
-        setNodes(fleetNodes ?? []);
-      } catch {
-        setNodes([]);
-      } finally {
-        setLoading(false);
-      }
+      await refresh();
+      setLoading(false);
     })();
-  }, []);
+  }, [refresh]);
 
-  const handleContinue = () => {
-    onComplete();
+  const onAddCloud = async () => {
+    setMsg(null);
+    setError(null);
+    try {
+      await addCloudWorker({
+        label: cloudLabel.trim() === "" ? cloudModel.trim() : cloudLabel.trim(),
+        provider: cloudProvider,
+        baseUrl: cloudBaseUrl.trim(),
+        apiKey: cloudApiKey.trim() === "" ? null : cloudApiKey.trim(),
+        model: cloudModel.trim(),
+      });
+      setCloudLabel("");
+      setCloudBaseUrl("");
+      setCloudApiKey("");
+      setCloudModel("");
+      setHealth(null);
+      setShowCloudForm(false);
+      setMsg("cloud model added");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
-  const hasWorkers = nodes.length > 0;
+  const onCheckCloud = async () => {
+    setMsg(null);
+    setError(null);
+    setHealth(null);
+    try {
+      const result = await providerHealth({
+        provider: cloudProvider,
+        baseUrl: cloudBaseUrl.trim(),
+        apiKey: cloudApiKey.trim() === "" ? null : cloudApiKey.trim(),
+      });
+      setHealth(
+        "Healthy" in result ? result.Healthy.detail : `unhealthy: ${result.Unhealthy.reason}`,
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onRemoveCloud = async (w: CloudWorkerRow) => {
+    if (!window.confirm(`Remove cloud worker “${w.label}”? It can no longer execute work.`)) {
+      return;
+    }
+    setMsg(null);
+    setError(null);
+    try {
+      await removeCloudWorker(w.id);
+      setMsg("cloud model removed");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onPairNode = async () => {
+    setMsg(null);
+    setError(null);
+    try {
+      await fleetPair({
+        label: pairLabel.trim(),
+        nodeId: pairNodeId.trim(),
+        endpoint: pairEndpoint.trim(),
+      });
+      setPairLabel("");
+      setPairNodeId("");
+      setPairEndpoint("");
+      setShowPairForm(false);
+      setMsg("node paired");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // One-click pairing of an mDNS-discovered candidate: the fingerprint in
+  // the list is the one being paired. Endpoint stays empty — the node dials
+  // this controller.
+  const onPairDiscovered = async (d: DiscoveredNode) => {
+    setMsg(null);
+    setError(null);
+    try {
+      await fleetPair({ label: d.label, nodeId: d.node_id, endpoint: "" });
+      setMsg(`paired ${d.label}`);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onIssuePairToken = async () => {
+    setMsg(null);
+    setError(null);
+    try {
+      const info = await issueFleetPairToken();
+      setTokens((prev) => [...prev, info]);
+      setMsg(`pairing token issued (valid ${info.expires_in_secs}s)`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const totalWorkers = cloudWorkers.length + peers.length;
 
   return (
     <div className="worker-setup-step">
       <p className="view-note">
-        <strong>Set up workers.</strong> Add cloud models or remote machines to execute work.
-        You can skip this step and add workers later from the Fleet view.
+        <strong>Set up workers.</strong> Work executes on this machine and any
+        workers you add. Everything here is optional — Continue proceeds either
+        way.
       </p>
 
       {loading ? (
-        <p className="view-note">Loading fleet status…</p>
-      ) : hasWorkers ? (
-        <div className="workers-list">
-          <p className="success-message">
-            ✓ {nodes.length} worker{nodes.length !== 1 ? "s" : ""} configured
-          </p>
-          <ul className="worker-list">
-            {nodes.map((node) => (
-              <li key={node.node.id} className="worker-item">
-                <span className="worker-status">
-                  {node.connected ? "🟢" : "⚪"}
-                </span>
-                <span className="worker-name">{node.node.label}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <p className="view-note">Loading worker status…</p>
       ) : (
-        <div className="no-workers">
-          <p className="view-note">
-            No workers configured yet. You can:
-          </p>
-          <ul className="worker-options">
-            <li>Add a cloud model (OpenAI, Anthropic) as a worker</li>
-            <li>Connect a remote machine running crosstrees-node</li>
-            <li>Use the local machine as the only worker</li>
-          </ul>
-          <p className="view-note">
-            Click "Continue" to proceed, or set up workers now in the Fleet view.
-          </p>
-        </div>
+        <>
+          {msg !== null && (
+            <p role="status" className="success-message" data-testid="worker-setup-msg">
+              ✓ {msg}
+            </p>
+          )}
+          {error !== null && (
+            <p role="alert" className="error" data-testid="worker-setup-error">
+              {error}
+            </p>
+          )}
+
+          <section className="worker-section">
+            <h3>This machine</h3>
+            <p className="view-note">
+              🟢 This machine is always the local worker — one worker per
+              machine, no pairing needed.
+            </p>
+          </section>
+
+          <section className="worker-section" data-testid="cloud-workers-section">
+            <h3>Cloud models</h3>
+            <p className="view-note">
+              Register a cloud provider endpoint to execute work. The API key is
+              stored locally on this machine.
+            </p>
+            {cloudWorkers.length === 0 ? (
+              <p className="view-note">No cloud models registered.</p>
+            ) : (
+              <ul className="worker-list" data-testid="cloud-worker-list">
+                {cloudWorkers.map((w) => (
+                  <li key={w.id} className="worker-item" data-testid={`cloud-worker-${w.id}`}>
+                    <span className="worker-name">
+                      <strong>{w.label}</strong>{" "}
+                      <span className="badge">{w.provider}</span> {w.model}
+                    </span>
+                    <span className="view-note" title={w.base_url}>
+                      {w.base_url}
+                    </span>{" "}
+                    <button
+                      type="button"
+                      data-testid={`cloud-worker-remove-${w.id}`}
+                      onClick={() => void onRemoveCloud(w)}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!showCloudForm ? (
+              <button
+                type="button"
+                data-testid="add-cloud-model"
+                onClick={() => setShowCloudForm(true)}
+              >
+                Add cloud model
+              </button>
+            ) : (
+              <form
+                className="model-setup-form"
+                data-testid="cloud-worker-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void onAddCloud();
+                }}
+              >
+                <label>
+                  Label
+                  <input
+                    aria-label="Cloud worker label"
+                    data-testid="cloud-label"
+                    value={cloudLabel}
+                    onChange={(e) => setCloudLabel(e.target.value)}
+                    placeholder="e.g. production OpenAI (defaults to the model name)"
+                  />
+                </label>{" "}
+                <label>
+                  Provider
+                  <select
+                    aria-label="Cloud provider"
+                    data-testid="cloud-provider"
+                    value={cloudProvider}
+                    onChange={(e) =>
+                      setCloudProvider(e.target.value as ProviderKind)
+                    }
+                  >
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                  </select>
+                </label>{" "}
+                <label>
+                  Base URL
+                  <input
+                    aria-label="Cloud base URL"
+                    data-testid="cloud-base-url"
+                    value={cloudBaseUrl}
+                    onChange={(e) => setCloudBaseUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1"
+                  />
+                </label>{" "}
+                <label>
+                  API key
+                  <input
+                    aria-label="Cloud API key"
+                    type="password"
+                    data-testid="cloud-api-key"
+                    value={cloudApiKey}
+                    onChange={(e) => setCloudApiKey(e.target.value)}
+                  />
+                </label>{" "}
+                <label>
+                  Model
+                  <input
+                    aria-label="Cloud model"
+                    data-testid="cloud-model"
+                    value={cloudModel}
+                    onChange={(e) => setCloudModel(e.target.value)}
+                    placeholder="e.g. gpt-4o, claude-sonnet"
+                  />
+                </label>
+                {health !== null && (
+                  <p className="view-note" data-testid="cloud-health">
+                    {health}
+                  </p>
+                )}
+                <div className="setup-actions">
+                  <button
+                    type="button"
+                    data-testid="cloud-check"
+                    disabled={cloudBaseUrl.trim() === ""}
+                    onClick={() => void onCheckCloud()}
+                  >
+                    Check connection
+                  </button>{" "}
+                  <button
+                    type="submit"
+                    data-testid="cloud-add-submit"
+                    disabled={
+                      cloudBaseUrl.trim() === "" || cloudModel.trim() === ""
+                    }
+                  >
+                    Add cloud model
+                  </button>{" "}
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => setShowCloudForm(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+
+          <section className="worker-section" data-testid="remote-nodes-section">
+            <h3>Remote Crosstrees nodes</h3>
+            <p className="view-note">
+              Pair another machine running crosstrees to execute work remotely.
+              One worker per machine — a machine can never join its own fleet.
+            </p>
+
+            <div data-testid="remote-paired">
+              {peers.length === 0 ? (
+                <p className="view-note">No remote nodes paired yet.</p>
+              ) : (
+                <ul className="worker-list" data-testid="peer-list">
+                  {peers.map((n) => (
+                    <li key={n.node.id} className="worker-item">
+                      <span className="worker-status">
+                        {n.connected ? "🟢" : "⚪"}
+                      </span>{" "}
+                      <span className="worker-name">{n.node.label}</span>{" "}
+                      {n.short_code !== null && (
+                        <span>code {n.short_code}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {discovered.length > 0 && (
+              <div data-testid="remote-discovered">
+                <h4>Discovered on the LAN</h4>
+                <ul data-testid="discovered-list">
+                  {discovered.map((d) => {
+                    const paired = peers.some(
+                      (n) => n.node.node_id === d.node_id,
+                    );
+                    return (
+                      <li key={d.node_id}>
+                        <strong>{d.label}</strong>{" "}
+                        <span data-testid={`discovered-code-${d.node_id}`}>
+                          code {d.short_code}
+                        </span>{" "}
+                        {paired ? (
+                          <span className="badge">paired</span>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`pair-discovered-${d.node_id}`}
+                            onClick={() => void onPairDiscovered(d)}
+                          >
+                            Pair
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            <div>
+              <button
+                type="button"
+                data-testid="issue-pair-token"
+                onClick={() => void onIssuePairToken()}
+              >
+                Issue pairing token
+              </button>{" "}
+              <span className="view-note">
+                For machines off the LAN — paste the token into crosstrees-node
+                on that machine; it dials in and pairs automatically.
+              </span>
+              {tokens.length > 0 && (
+                <ul data-testid="pair-token-list">
+                  {tokens.map((t) => (
+                    <li key={t.token}>
+                      <code data-testid={`pair-token-value-${t.token}`}>
+                        {t.token}
+                      </code>{" "}
+                      <span>({t.expires_in_secs}s left)</span>{" "}
+                      <code>
+                        crosstrees-node --controller{" "}
+                        {t.controller_url || listenerUrl || "ws://HOST:PORT"}{" "}
+                        --name PEER --base-url URL --pair-token {t.token}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {!showPairForm ? (
+              <button
+                type="button"
+                className="link-button"
+                data-testid="show-manual-pair"
+                onClick={() => setShowPairForm(true)}
+              >
+                Manual pairing
+              </button>
+            ) : (
+              <form
+                className="pair-form"
+                data-testid="manual-pair-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void onPairNode();
+                }}
+              >
+                <label>
+                  Label
+                  <input
+                    aria-label="Node label"
+                    data-testid="pair-label"
+                    value={pairLabel}
+                    onChange={(e) => setPairLabel(e.target.value)}
+                    placeholder="e.g. workshop-laptop"
+                  />
+                </label>{" "}
+                <label>
+                  Node ID
+                  <input
+                    aria-label="Node id"
+                    data-testid="pair-node-id"
+                    value={pairNodeId}
+                    onChange={(e) => setPairNodeId(e.target.value)}
+                    placeholder="64-hex identity from the node"
+                  />
+                </label>{" "}
+                <label>
+                  Endpoint
+                  <input
+                    aria-label="Node endpoint"
+                    data-testid="pair-endpoint"
+                    value={pairEndpoint}
+                    onChange={(e) => setPairEndpoint(e.target.value)}
+                    placeholder="ws://host:port"
+                  />
+                </label>{" "}
+                <button
+                  type="submit"
+                  data-testid="pair-submit"
+                  disabled={
+                    pairLabel.trim() === "" ||
+                    pairNodeId.trim() === "" ||
+                    pairEndpoint.trim() === ""
+                  }
+                >
+                  Pair node
+                </button>
+              </form>
+            )}
+          </section>
+
+          {totalWorkers > 0 && (
+            <p className="success-message" data-testid="worker-summary">
+              ✓ {totalWorkers} remote worker{totalWorkers !== 1 ? "s" : ""}{" "}
+              configured (plus this machine)
+            </p>
+          )}
+        </>
       )}
 
       <div className="step-actions">
         <button
           type="button"
           className="primary-button"
-          onClick={handleContinue}
+          data-testid="worker-setup-continue"
+          onClick={onComplete}
         >
           Continue →
         </button>

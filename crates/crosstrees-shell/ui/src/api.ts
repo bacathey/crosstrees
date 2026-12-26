@@ -657,6 +657,48 @@ export function dispatchToFleet(count: number | null): Promise<FleetDispatchReco
   return invoke<FleetDispatchRecord[]>("dispatch_fleet", { limit: count });
 }
 
+// ------------------------------------------------------- cloud workers
+
+/** A registered cloud worker: a provider endpoint authorized to execute
+ * project work (worker setup page). */
+export interface CloudWorkerRow {
+  id: number;
+  label: string;
+  provider: ProviderKind;
+  base_url: string;
+  api_key: string | null;
+  model: string;
+  created_at: string;
+}
+
+/** Every registered cloud worker, oldest first. */
+export function fetchCloudWorkers(): Promise<CloudWorkerRow[]> {
+  return invoke<CloudWorkerRow[]>("cloud_workers");
+}
+
+/** Register (or refresh) a cloud worker endpoint; idempotent per
+ * (provider, baseUrl, model). */
+export function addCloudWorker(args: {
+  label: string;
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+}): Promise<number> {
+  return invoke<number>("cloud_worker_add", {
+    label: args.label,
+    provider: args.provider,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+  });
+}
+
+/** Remove a cloud worker registration. */
+export function removeCloudWorker(id: number): Promise<boolean> {
+  return invoke<boolean>("cloud_worker_remove", { id });
+}
+
 export function dispatchReady(): Promise<unknown[]> {
   return invoke<unknown[]>("dispatch_ready");
 }
