@@ -1398,6 +1398,60 @@ h1 {
   height: 100%;
 }
 
+.workplan-step {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  height: 100%;
+}
+
+/* Work-plan summary: the latest plan, its phases and order stats. */
+.workplan-plan-card {
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  background: #161b22;
+}
+
+.workplan-plan-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0 0 0.5rem;
+}
+
+.workplan-plan-title button {
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.35rem 0.9rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.workplan-plan-title button:disabled {
+  background: #30363d;
+  cursor: not-allowed;
+}
+
+.workplan-step ul[data-testid="workplan-phases"] {
+  margin: 0 0 0.5rem;
+  padding-left: 1.25rem;
+  color: #8b949e;
+  font-size: 0.9rem;
+}
+
+.workplan-complete-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1rem;
+}
+
 .setup-actions button[type="submit"] {
   background: #238636;
   color: #fff;
