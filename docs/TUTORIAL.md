@@ -52,8 +52,12 @@ navigation; Back/Next move between steps:
 2. **Confirm the work model** — by default work runs on the coordination
    model; pick **Use a different local model** to choose another model file
    for the actual work. The choice is saved with the project's run settings.
-3. **Set up workers** — optional. Skip and add workers later from the
-   **Fleet** view (cloud models, or remote machines running crosstrees).
+3. **Set up workers** — optional. This machine is always the local
+   worker; from here you can also register **cloud models** (a provider
+   endpoint with an optional health check) and pair **remote Crosstrees
+   nodes** (one-click for machines discovered on the LAN, a one-time
+   pairing token for machines off-LAN, or manual identity entry).
+   Everything stays reachable later from the **Fleet** view.
 4. **Set up notifications** — optional. Placeholder for now: channel
    integrations (Telegram first, then email/webhooks) will push key events
    — milestone completions, blockers, approval requests — to you while you
