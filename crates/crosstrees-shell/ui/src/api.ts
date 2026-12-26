@@ -74,6 +74,32 @@ export function providerModels(args: {
   });
 }
 
+/** The result of probing a model endpoint with automatic interface
+ * detection: which harness dialect answered, health, and whether the
+ * requested model is served. */
+export interface EndpointProbe {
+  /** Detected harness interface (`openai-compat` or `anthropic`). */
+  interface: string;
+  healthy: boolean;
+  detail: string;
+  /** Whether the requested model is offered; null when unknown. */
+  model_found: boolean | null;
+  models: ModelInfo[];
+}
+
+/** Probe an endpoint, auto-determining the harness interface. */
+export function probeModelEndpoint(args: {
+  baseUrl: string;
+  apiKey?: string | null;
+  model: string;
+}): Promise<EndpointProbe> {
+  return invoke<EndpointProbe>("probe_model_endpoint", {
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey ?? null,
+    model: args.model,
+  });
+}
+
 export function pauseRun(runId: number): Promise<void> {
   return invoke<void>("pause_run", { runId });
 }

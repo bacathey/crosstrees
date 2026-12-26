@@ -791,6 +791,21 @@ async fn dispatch_fleet(
     host.dispatch_ready_orders(limit.map(|n| n as usize)).await
 }
 
+/// Probe a model endpoint with automatic interface detection: reports the
+/// harness dialect found (OpenAI-compatible / Anthropic), health, and
+/// whether the named model is available.
+#[tauri::command]
+async fn probe_model_endpoint(
+    manager: State<'_, RunManager>,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+) -> Result<manager::EndpointProbe, String> {
+    manager
+        .probe_model_endpoint(&base_url, api_key.as_deref(), &model)
+        .await
+}
+
 // -------------------------------------------------------- cloud workers
 
 /// Cloud workers registered for this installation (worker setup page):
@@ -875,6 +890,7 @@ pub fn run() {
             launch_review_run,
             provider_health,
             provider_models,
+            probe_model_endpoint,
             pause_run,
             resume_run,
             cancel_run,

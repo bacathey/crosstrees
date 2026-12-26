@@ -197,6 +197,13 @@ export function defaultRoute(
     cloud_worker_add: async () => 1,
     cloud_worker_remove: async () => true,
     provider_health: async () => ({ Healthy: { detail: "endpoint reachable" } }),
+    probe_model_endpoint: async () => ({
+      interface: "openai-compat",
+      healthy: true,
+      detail: "2 models",
+      model_found: true,
+      models: [],
+    }),
     // peer join (left-column fleet controls)
     join_project: async () => ({
       joined: true,

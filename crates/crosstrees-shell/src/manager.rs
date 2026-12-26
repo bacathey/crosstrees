@@ -81,6 +81,25 @@ pub struct BranchPolicyReport {
     pub compliant: bool,
 }
 
+/// The result of probing a model endpoint with automatic interface
+/// detection: which harness dialect answered, whether the endpoint is
+/// healthy, and whether the requested model is one it can serve.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EndpointProbe {
+    /// The harness interface detected on this endpoint (`openai` or
+    /// `anthropic`).
+    pub interface: String,
+    /// Whether the endpoint answered as that interface expects.
+    pub healthy: bool,
+    /// Human-readable detail (or the unhealthiness reason).
+    pub detail: String,
+    /// Whether the requested model is offered by the endpoint; `None` when
+    /// the model was unspecified or the endpoint would not list models.
+    pub model_found: Option<bool>,
+    /// Models the endpoint offers (empty when listing was unavailable).
+    pub models: Vec<crosstrees_harness::ModelInfo>,
+}
+
 /// Everything needed to start one run.
 #[derive(Debug, Clone)]
 pub struct StartRunParams {
@@ -806,6 +825,69 @@ impl RunManager {
     ) -> Result<Vec<crosstrees_harness::ModelInfo>, String> {
         let p = build_provider(provider, base_url, api_key, "probe");
         p.list_models().await.map_err(|e| e.to_string())
+    }
+
+    /// Probe a model endpoint, auto-determining the harness interface: the
+    /// dialects are tried in the order the URL suggests (an `anthropic`-looking
+    /// URL tries the Messages API first; everything else tries the
+    /// OpenAI-compatible dialect first) and the first healthy one wins. When
+    /// `model` is given and the endpoint lists models, the probe also
+    /// reports whether that model is available.
+    pub async fn probe_model_endpoint(
+        &self,
+        base_url: &str,
+        api_key: Option<&str>,
+        model: &str,
+    ) -> Result<EndpointProbe, String> {
+        let base_url = base_url.trim();
+        if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
+            return Err("base URL must start with http:// or https://".into());
+        }
+        let first = if base_url.to_ascii_lowercase().contains("anthropic") {
+            ProviderKind::Anthropic
+        } else {
+            ProviderKind::OpenAi
+        };
+        let second = match first {
+            ProviderKind::OpenAi => ProviderKind::Anthropic,
+            ProviderKind::Anthropic => ProviderKind::OpenAi,
+        };
+        let mut last_reason = String::new();
+        for kind in [first, second] {
+            let p = build_provider(kind, base_url, api_key, "probe");
+            match p.health().await {
+                crosstrees_harness::Health::Healthy { detail } => {
+                    let models = p.list_models().await.unwrap_or_default();
+                    let model = model.trim();
+                    let model_found = if model.is_empty() || models.is_empty() {
+                        None
+                    } else {
+                        Some(models.iter().any(|m| m.id == model))
+                    };
+                    return Ok(EndpointProbe {
+                        interface: kind.key().to_string(),
+                        healthy: true,
+                        detail,
+                        model_found,
+                        models,
+                    });
+                }
+                crosstrees_harness::Health::Unhealthy { reason } => {
+                    last_reason = reason;
+                }
+            }
+        }
+        Ok(EndpointProbe {
+            interface: first.key().to_string(),
+            healthy: false,
+            detail: if last_reason.is_empty() {
+                "endpoint did not answer as any known interface".into()
+            } else {
+                format!("endpoint unhealthy: {last_reason}")
+            },
+            model_found: None,
+            models: Vec::new(),
+        })
     }
 
     /// The operator's dispatch policy (settings key `dispatch_policy`);
@@ -3737,6 +3819,98 @@ mod tests {
             matches!(unhealthy, crosstrees_harness::Health::Unhealthy { .. }),
             "{unhealthy:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn probe_detects_the_openai_interface_and_model_availability() {
+        let server = MockServer::start().await;
+        // An OpenAI-compatible listing; the Anthropic dialect gets a 404.
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "qwen3-coder"}, {"id": "llama3"}]
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let probe = manager
+            .probe_model_endpoint(&server.uri(), None, "qwen3-coder")
+            .await
+            .expect("probe");
+        assert!(probe.healthy);
+        assert_eq!(probe.interface, "openai-compat");
+        assert_eq!(probe.model_found, Some(true));
+        assert_eq!(probe.models.len(), 2);
+
+        let missing = manager
+            .probe_model_endpoint(&server.uri(), None, "gpt-5")
+            .await
+            .expect("probe");
+        assert_eq!(missing.model_found, Some(false));
+    }
+
+    #[tokio::test]
+    async fn probe_falls_back_to_the_anthropic_interface() {
+        let server = MockServer::start().await;
+        // The OpenAI-style probe path is refused; the Anthropic dialect works.
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "claude-sonnet"}]
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        let probe = manager
+            .probe_model_endpoint(&server.uri(), Some("sk-test"), "claude-sonnet")
+            .await
+            .expect("probe");
+        assert!(probe.healthy);
+        assert_eq!(probe.interface, "anthropic");
+        assert_eq!(probe.model_found, Some(true));
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_a_url_that_is_not_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store,
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let err = manager
+            .probe_model_endpoint("not-a-url", None, "m")
+            .await
+            .unwrap_err();
+        assert!(err.contains("http"));
     }
 
     #[tokio::test]
