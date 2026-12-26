@@ -8,6 +8,7 @@
 pub mod anthropic;
 pub mod budgets;
 pub mod error;
+pub mod hf;
 pub mod openai;
 pub mod provider;
 pub mod supervise;
@@ -17,6 +18,7 @@ pub mod types;
 pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
 pub use budgets::{ProviderBudget, RunBudget};
 pub use error::HarnessError;
+pub use hf::{HfClient, HfModel, HfModelFile};
 pub use openai::{OpenAiConfig, OpenAiProvider};
 pub use provider::ModelProvider;
 pub use supervise::{

@@ -806,6 +806,29 @@ async fn probe_model_endpoint(
         .await
 }
 
+// ------------------------------------------------- Hugging Face discovery
+
+/// Search the Hugging Face Hub for open-weight models (local model picker).
+#[tauri::command]
+async fn hf_search_models(query: String) -> Result<Vec<crosstrees_harness::HfModel>, String> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    crosstrees_harness::HfClient::new()
+        .search(query.trim(), 20)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The hostable (GGUF/GGML) files of a Hub model repository, smallest first.
+#[tauri::command]
+async fn hf_model_files(repo_id: String) -> Result<Vec<crosstrees_harness::HfModelFile>, String> {
+    crosstrees_harness::HfClient::new()
+        .files(repo_id.trim())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // -------------------------------------------------------- cloud workers
 
 /// Cloud workers registered for this installation (worker setup page):
@@ -891,6 +914,8 @@ pub fn run() {
             provider_health,
             provider_models,
             probe_model_endpoint,
+            hf_search_models,
+            hf_model_files,
             pause_run,
             resume_run,
             cancel_run,
