@@ -12,7 +12,7 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 |---|---|---|---|
 | Rust (stable) | 1.100.1 | All | Pinned in `rust-toolchain.toml` |
 | Cargo workspace | — | All | Crates per ARCHITECTURE §2 |
-| Node.js + pnpm | Node 18.19.1 (host) · pnpm 9.15.9 | Phase 0 | React frontend chosen (ADR 0019); pnpm installed at user level (`~/.npm-global`) |
+| Node.js + pnpm | Node 22.24.0 (host, user-local at `~/.local/node-v22.24.0-linux-x64`) · pnpm 9.15.9 | Phase 0 | React frontend chosen (ADR 0019); pnpm installed at user level (`~/.npm-global`); Node upgraded from 18.19.1 on 2026-12-25 to unlock Vite 8 (`>=22.12`) |
 | Tauri CLI v2 | 2.13.1 | Phase 0 | `@tauri-apps/cli` devDependency in `crates/crosstrees-shell` (no global install) |
 | CI (host TBD) | — | Deferred | Operator directive 2026-12-21: no GitHub Actions for skeleton; Linux-only local build gate (`scripts/verify.sh`); revisit when CI is introduced |
 | Test runner | `cargo test --workspace` + `vitest` (skeleton) | Phase 0+ | Decision at skeleton: plain cargo test for Phase 0; introduce `cargo nextest` + coverage (`cargo-llvm-cov`) with Phase 1 test fleshing-out. Coverage is a derived metric, not the gate (ADR 0017) |
@@ -38,9 +38,9 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | Git tooling | Worktree/branch management for runs; local PR merges (ADR 0023) | 1 | Decided: shell out to host `git` — more honest for worktree semantics. Local PR merges use git plumbing (`merge-tree --write-tree` + `commit-tree` + `update-ref`): no new library dependency, but requires host git ≥ 2.38 |
 | OS keychain access | API-key storage (ADR 0015) | 1 | `keyring` crate (candidate) |
 | `tauri-plugin-notification` 2 + `@tauri-apps/plugin-notification` 2 | Desktop delivery channel for the notification log (ROADMAP backlog: desktop notifications first) | 2 | Landed 2026-12-24: OS notifications for newly-raised events; baseline on startup (no flood), operator toggle, degrades silently when no notification server — the in-app bell remains the source of truth |
-| React 19.3 + TypeScript 7.1 (strict), Vite 6.4 + Vitest 3.2 | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed. Bumped 2026-12-25 (dep refresh); Vite 7+/Vitest 4+/jsdom 27+ await a host Node upgrade (current: Node 18) |
-| Vite 6.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: 5.4 → 6.4 — newest major the Node 18.x host supports (7+ needs Node ≥ 20.19) |
-| Vitest 3.2 + React Testing Library 16 + jsdom 26 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: vitest 2.1 → 3.2, jsdom 24 → 26 — both at the Node 18.x ceiling (vitest 4+ / jsdom 27+ need newer Node) |
+| React 19.3 + TypeScript 7.1 (strict), Vite 8.4 + Vitest 5.1 | Board/diff/spectate/observability UI | 0 | Confirmed (ADR 0019); landed. Bumped 2026-12-25 (dep refresh + Node 22 host upgrade); full frontend stack now on current majors |
+| Vite 8.4 | Webview bundling | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: 6.4 → 8.4 after upgrading the host to Node 22.24.0 (Vite 8 requires Node ≥ 22.12); @vitejs/plugin-react 6 alongside |
+| Vitest 5.1 + React Testing Library 16 + jsdom 31 | Frontend tests | 0 | Confirmed + ratified (Q10); landed. 2026-12-25: vitest 3.2 → 5.1, jsdom 26 → 31 on the Node 22 host; also resolves the `@testing-library/jest-dom` peer warning (wanted vitest >=5 <6) |
 | recharts | Delivery observability charts (ADR 0012) | 2 | Confirmed + ratified (Q10) for v1; visx if a specific widget demands it |
 
 ## 3. Host connections (external dependencies at runtime)
