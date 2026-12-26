@@ -103,6 +103,9 @@ impl Orchestrator {
             spec,
             crate::control::RunControl::new(),
             Budgets::run_only(crosstrees_harness::RunBudget::new(None)),
+            // Control-plane tools expose no shell commands, so there is
+            // nothing for an execution level to gate (ADR 0028).
+            crate::policy::ExecutionPolicy::allow_all(),
             events,
         )
         .await
@@ -1032,10 +1035,7 @@ mod tests {
     }
 
     fn ctx() -> ToolContext {
-        ToolContext {
-            workspace: std::env::temp_dir(),
-            control: crate::control::RunControl::new(),
-        }
+        ToolContext::new(std::env::temp_dir(), crate::control::RunControl::new())
     }
 
     fn find_tool(tools: &[Arc<dyn Tool>], name: &str) -> Arc<dyn Tool> {

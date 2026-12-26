@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use tokio::process::{Child, Command as TokioCommand};
 
+use crate::approver::{ModelReviewApprover, StoreApprover};
 use crosstrees_agents_cli::{run_cli_agent, CliAgentSpec};
+use crosstrees_agents_native::policy::{ExecutionLevel, ExecutionPolicy};
 use crosstrees_agents_native::{
     default_tools, landing, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator,
     OrchestratorConfig, RunControl, RunOutcome, RunSpec, RunWorkspace,
@@ -198,7 +200,19 @@ impl RunManager {
 
     /// Start a run: create store records, a worktree, and the agent loop.
     /// Returns the run id.
-    pub async fn start_run(&self, params: StartRunParams) -> Result<i64, String> {
+    pub async fn start_run(&self, mut params: StartRunParams) -> Result<i64, String> {
+        // ADR 0028: the project's directory is the sandbox root — when the
+        // project has one, runs happen there regardless of the path the
+        // caller remembered globally.
+        if let Some(dir) = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .and_then(|p| p.repo_path)
+        {
+            params.repo_path = PathBuf::from(dir);
+        }
         // Validate the repository before writing anything, so a bad path
         // never leaves junk rows or a confusing io error behind.
         validate_repo_path(&params.repo_path).await?;
@@ -230,8 +244,20 @@ impl RunManager {
     pub async fn run_work_order(
         &self,
         work_order_id: i64,
-        params: WorkOrderRunParams,
+        mut params: WorkOrderRunParams,
     ) -> Result<i64, String> {
+        // ADR 0028: the work order's project directory is the sandbox root.
+        if let Some(wo) = self.store.work_order(work_order_id).await.map_err(fmt)? {
+            if let Some(dir) = self
+                .store
+                .project(wo.project_id)
+                .await
+                .map_err(fmt)?
+                .and_then(|p| p.repo_path)
+            {
+                params.repo_path = PathBuf::from(dir);
+            }
+        }
         validate_repo_path(&params.repo_path).await?;
         let wo = self
             .store
@@ -513,6 +539,68 @@ impl RunManager {
         Ok(run_id)
     }
 
+    /// Resolve the run's command execution policy from its project
+    /// (ADR 0028). `ask` wires the operator-approval channel; `agent_review`
+    /// wires the coordinator model, falling back to operator approval when
+    /// no orchestrator is configured (fail closed, never open); `allow_all`
+    /// leaves the ADR 0026 destructive-op guard as the only gate.
+    async fn execution_policy(
+        &self,
+        run_id: i64,
+        work_order_id: i64,
+        control: RunControl,
+    ) -> ExecutionPolicy {
+        let project = match self.store.active_project().await {
+            Ok(p) => p,
+            // An unreadable project must not silently un-gate commands:
+            // refuse by wiring a gated policy with no approver.
+            Err(_) => {
+                return ExecutionPolicy::gated(
+                    ExecutionLevel::Ask,
+                    StoreApprover::new(self.store.clone(), run_id, 0, Some(work_order_id), control),
+                )
+            }
+        };
+        let Some(project) = project else {
+            // No project exists (start_run always creates one, so this is
+            // a defensive branch): nothing to isolate, no commands to gate.
+            return ExecutionPolicy::allow_all();
+        };
+        match ExecutionLevel::parse(&project.execution_level).unwrap_or_default() {
+            ExecutionLevel::AllowAll => ExecutionPolicy::allow_all(),
+            ExecutionLevel::Ask => ExecutionPolicy::gated(
+                ExecutionLevel::Ask,
+                StoreApprover::new(
+                    self.store.clone(),
+                    run_id,
+                    project.id,
+                    Some(work_order_id),
+                    control,
+                ),
+            ),
+            ExecutionLevel::AgentReview => {
+                match orchestrator_model_provider(&self.store).await {
+                    Some((provider, model)) => ExecutionPolicy::gated(
+                        ExecutionLevel::AgentReview,
+                        ModelReviewApprover::new(provider, model),
+                    ),
+                    // No coordinator configured to review: fall back to the
+                    // operator channel rather than running ungated.
+                    None => ExecutionPolicy::gated(
+                        ExecutionLevel::Ask,
+                        StoreApprover::new(
+                            self.store.clone(),
+                            run_id,
+                            project.id,
+                            Some(work_order_id),
+                            control,
+                        ),
+                    ),
+                }
+            }
+        }
+    }
+
     /// Create the run row, worktree, provider, and agent loop for an
     /// existing work order. The repo path is assumed validated. `role` is the
     /// run kind (`implement` or `review`, ADR 0006); `base_ref`, when set,
@@ -760,6 +848,11 @@ impl RunManager {
                         ..Default::default()
                     },
                 };
+                // ADR 0028: resolve the project's command execution level
+                // and its approval channel before the loop starts.
+                let policy = self
+                    .execution_policy(run.id, work_order_id, control.clone())
+                    .await;
                 tokio::spawn(async move {
                     let _ = run_agent(
                         provider,
@@ -768,6 +861,7 @@ impl RunManager {
                         spec,
                         control,
                         budgets,
+                        policy,
                         tx,
                     )
                     .await; // terminal status is stamped by the drainer task
@@ -1010,7 +1104,10 @@ impl RunManager {
         self.store.list_projects().await.map_err(fmt)
     }
 
-    /// Create a project and make it active (ADR 0011).
+    /// Create a project and make it active (ADR 0011). Every project gets
+    /// a directory of its own (ADR 0028): under `~/.crosstrees/projects/`,
+    /// git-initialised, unless the operator later points it at an existing
+    /// repo via [`RunManager::set_project_dir`].
     pub async fn create_project(
         &self,
         name: &str,
@@ -1019,7 +1116,110 @@ impl RunManager {
         if name.is_empty() {
             return Err("project name is empty".into());
         }
-        self.store.create_active_project(name).await.map_err(fmt)
+        let dir = create_project_directory_at(name, &projects_root()?).await?;
+        self.store
+            .create_project_in_dir(name, &dir.to_string_lossy())
+            .await
+            .map_err(fmt)
+    }
+
+    /// Point a project at an existing directory (its sandbox root, ADR
+    /// 0028). The directory must exist; the caller decides whether it is
+    /// the project's repo.
+    pub async fn set_project_dir(&self, id: i64, path: &str) -> Result<(), String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("project directory is empty".into());
+        }
+        let meta = tokio::fs::metadata(path)
+            .await
+            .map_err(|_| format!("directory not found: {path}"))?;
+        if !meta.is_dir() {
+            return Err(format!("not a directory: {path}"));
+        }
+        self.store
+            .set_project_repo_path(id, path)
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "project_dir_set",
+                &serde_json::json!({"project_id": id, "path": path}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// The active project's command execution level (ADR 0028); `ask`
+    /// when nothing is configured.
+    pub async fn execution_level(&self) -> Result<String, String> {
+        match self.store.active_project().await.map_err(fmt)? {
+            Some(p) => Ok(p.execution_level),
+            None => Ok("ask".to_string()),
+        }
+    }
+
+    /// Set the active project's command execution level (ADR 0028).
+    pub async fn set_execution_level(&self, level: &str) -> Result<(), String> {
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        self.store
+            .set_execution_level(project.id, level)
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "execution_level_set",
+                &serde_json::json!({"project_id": project.id, "level": level}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
+    /// Command approvals awaiting the operator (ADR 0028, `ask` level).
+    pub async fn pending_command_approvals(
+        &self,
+    ) -> Result<Vec<crosstrees_store::approvals::CommandApproval>, String> {
+        self.store.pending_command_approvals().await.map_err(fmt)
+    }
+
+    /// Record the operator's decision on a pending command approval and
+    /// acknowledge its notification.
+    pub async fn resolve_command_approval(&self, id: i64, approve: bool) -> Result<(), String> {
+        let decided = self
+            .store
+            .resolve_command_approval(id, approve)
+            .await
+            .map_err(fmt)?;
+        let _ = self
+            .store
+            .acknowledge_notifications_for("command_approval", id)
+            .await;
+        self.store
+            .append_audit(
+                "operator",
+                if approve {
+                    "command_approved"
+                } else {
+                    "command_denied"
+                },
+                &serde_json::json!({
+                    "approval_id": id,
+                    "run_id": decided.run_id,
+                    "argv": decided.argv,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
     }
 
     /// Switch the active project (ADR 0011: exactly one active at a time).
@@ -3220,6 +3420,79 @@ async fn orchestrator_from_store(store: &Store) -> Option<Orchestrator> {
             model,
             max_iterations: 25,
         },
+    ))
+}
+
+/// The directory that hosts every project's sandbox root (ADR 0028).
+fn projects_root() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
+    Ok(Path::new(&home).join(".crosstrees").join("projects"))
+}
+
+/// Create a project's own directory (ADR 0028) under `root`,
+/// git-initialised. Slugs keep the name legible; collisions get a numeric
+/// suffix so two projects never share a sandbox.
+async fn create_project_directory_at(name: &str, root: &Path) -> Result<PathBuf, String> {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "project" } else { slug };
+    let mut dir = root.join(slug);
+    let mut suffix = 2;
+    while dir.exists() {
+        dir = root.join(format!("{slug}-{suffix}"));
+        suffix += 1;
+    }
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    let status = tokio::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&dir)
+        .status()
+        .await
+        .map_err(|e| format!("git init failed: {e}"))?;
+    if !status.success() {
+        return Err(format!("git init failed in {}", dir.display()));
+    }
+    Ok(dir)
+}
+
+/// The coordinator's model + provider for command reviews (ADR 0028's
+/// `agent_review` level); `None` when no orchestrator is configured.
+async fn orchestrator_model_provider(store: &Store) -> Option<(Arc<dyn ModelProvider>, String)> {
+    let model = store
+        .get_setting(ORCH_MODEL_KEY)
+        .await
+        .ok()?
+        .filter(|m| !m.is_empty())?;
+    let kind = store
+        .get_setting(ORCH_PROVIDER_KEY)
+        .await
+        .ok()?
+        .and_then(|s| ProviderKind::parse(&s))
+        .unwrap_or_default();
+    let base_url = store
+        .get_setting(ORCH_BASE_URL_KEY)
+        .await
+        .ok()?
+        .unwrap_or_default();
+    let api_key = store
+        .get_setting(ORCH_API_KEY_KEY)
+        .await
+        .ok()?
+        .filter(|k| !k.is_empty());
+    Some((
+        build_provider(kind, &base_url, api_key.as_deref(), &model),
+        model,
     ))
 }
 
@@ -6747,5 +7020,265 @@ mod tests {
         let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
         assert!(kinds.contains(&"content_delta"), "{kinds:?}");
         assert!(kinds.contains(&"run_finished"), "{kinds:?}");
+    }
+
+    // ------------------------------------------------ ADR 0028: sandbox + execution levels
+
+    /// `create_project_directory_at` slugs names, resolves collisions with
+    /// numeric suffixes, and git-initialises the new directory — all under
+    /// the caller-supplied root (tests never touch the real HOME).
+    #[tokio::test]
+    async fn create_project_directory_at_slugs_and_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+
+        let a = create_project_directory_at("My Cool Project!", &root)
+            .await
+            .unwrap();
+        assert_eq!(a.file_name().unwrap(), "my-cool-project");
+        assert!(
+            a.join(".git").exists(),
+            "project dir must be git-initialised"
+        );
+
+        // A second project with the same name gets a numeric suffix.
+        let b = create_project_directory_at("My Cool Project!", &root)
+            .await
+            .unwrap();
+        assert_eq!(b.file_name().unwrap(), "my-cool-project-2");
+
+        // A name with no slug characters at all falls back to "project".
+        let c = create_project_directory_at("!!!", &root).await.unwrap();
+        assert_eq!(c.file_name().unwrap(), "project");
+    }
+
+    /// `set_project_dir` validates the target (exists, is a directory),
+    /// persists it as the project's sandbox root, and audits the change.
+    #[tokio::test]
+    async fn set_project_dir_validates_and_audits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("sandboxed").await.unwrap();
+
+        // Missing directory.
+        let err = manager
+            .set_project_dir(project.id, &dir.path().join("nope").to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(err.contains("directory not found"), "{err}");
+        // Empty path.
+        assert!(manager.set_project_dir(project.id, "  ").await.is_err());
+        // A file, not a directory.
+        let file = dir.path().join("a-file");
+        tokio::fs::write(&file, b"x").await.unwrap();
+        let err = manager
+            .set_project_dir(project.id, &file.to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+
+        // A real directory is accepted and recorded.
+        let good = dir.path().join("repo-dir");
+        tokio::fs::create_dir_all(&good).await.unwrap();
+        manager
+            .set_project_dir(project.id, &good.to_string_lossy())
+            .await
+            .unwrap();
+        let stored = store.project(project.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.repo_path.as_deref(),
+            Some(good.to_string_lossy().as_ref())
+        );
+
+        let audit = store.list_audit(50).await.unwrap();
+        assert!(
+            audit.iter().any(|e| e.kind == "project_dir_set"),
+            "directory change must be audited"
+        );
+    }
+
+    /// Execution levels round-trip per project with the fail-closed default
+    /// (`ask`), reject unknown levels, and audit every change.
+    #[tokio::test]
+    async fn execution_level_round_trip() {
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: std::path::PathBuf::from("/tmp/crosstrees-test-unused"),
+                provider_budget_cap: None,
+            },
+        );
+
+        // No project: the reported level is the default `ask`, and there is
+        // nothing to configure.
+        assert_eq!(manager.execution_level().await.unwrap(), "ask");
+        assert!(manager.set_execution_level("allow_all").await.is_err());
+
+        store.create_active_project("leveled").await.unwrap();
+        assert_eq!(manager.execution_level().await.unwrap(), "ask");
+        manager.set_execution_level("agent_review").await.unwrap();
+        assert_eq!(manager.execution_level().await.unwrap(), "agent_review");
+        manager.set_execution_level("allow_all").await.unwrap();
+        assert_eq!(manager.execution_level().await.unwrap(), "allow_all");
+        // Unknown levels are rejected, leaving the previous level in place.
+        assert!(manager.set_execution_level("yolo").await.is_err());
+        assert_eq!(manager.execution_level().await.unwrap(), "allow_all");
+
+        let audit = store.list_audit(50).await.unwrap();
+        let sets: Vec<_> = audit
+            .iter()
+            .filter(|e| e.kind == "execution_level_set")
+            .collect();
+        assert_eq!(
+            sets.len(),
+            2,
+            "every successful level change must be audited"
+        );
+    }
+
+    /// Approve/deny of a pending command approval records the decision,
+    /// acknowledges its notification, and audits the outcome.
+    #[tokio::test]
+    async fn resolve_command_approval_records_decision_and_audits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("approvals").await.unwrap();
+        let wo = store.create_work_order(project.id, "task").await.unwrap();
+        let run = store.create_run(wo.id).await.unwrap();
+
+        let argv: Vec<String> = vec!["rm".into(), "-rf".into(), "build".into()];
+        let id1 = store
+            .record_command_approval(run.id, project.id, &argv, &repo.to_string_lossy())
+            .await
+            .unwrap();
+        let id2 = store
+            .record_command_approval(run.id, project.id, &["echo".into(), "hi".into()], "/tmp")
+            .await
+            .unwrap();
+        // The notifications StoreApprover would have raised, for the ack check.
+        store
+            .record_notification(
+                "command_approval",
+                "rm -rf build",
+                Some(wo.id),
+                Some(run.id),
+                "command_approval",
+                id1,
+            )
+            .await
+            .unwrap();
+        store
+            .record_notification(
+                "command_approval",
+                "echo hi",
+                Some(wo.id),
+                Some(run.id),
+                "command_approval",
+                id2,
+            )
+            .await
+            .unwrap();
+
+        let pending = manager.pending_command_approvals().await.unwrap();
+        assert_eq!(pending.len(), 2);
+
+        manager.resolve_command_approval(id1, true).await.unwrap();
+        manager.resolve_command_approval(id2, false).await.unwrap();
+
+        assert_eq!(
+            store.command_approval_status(id1).await.unwrap().as_deref(),
+            Some("approved")
+        );
+        assert_eq!(
+            store.command_approval_status(id2).await.unwrap().as_deref(),
+            Some("denied")
+        );
+        assert!(manager
+            .pending_command_approvals()
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Deciding twice is an error, not a silent no-op.
+        assert!(manager.resolve_command_approval(id1, false).await.is_err());
+
+        // Resolved approvals acknowledge their notifications.
+        let pending_notes = store.pending_notifications().await.unwrap();
+        assert!(
+            pending_notes.is_empty(),
+            "resolved approvals must acknowledge their notifications"
+        );
+
+        let audit = store.list_audit(50).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "command_approved"));
+        assert!(audit.iter().any(|e| e.kind == "command_denied"));
+    }
+
+    /// The active project's sandbox root overrides the run's repo path:
+    /// a params path that does not exist is ignored when the project has a
+    /// valid root of its own (ADR 0028).
+    #[tokio::test]
+    async fn start_run_uses_the_project_sandbox_root() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("sandboxed-run").await.unwrap();
+        store
+            .set_project_repo_path(project.id, &repo.to_string_lossy())
+            .await
+            .unwrap();
+
+        // The params' repo path does not exist; the project's does, and wins.
+        let run_id = manager
+            .start_run(StartRunParams {
+                goal: "sandboxed".into(),
+                provider: ProviderKind::OpenAi,
+                base_url: server.uri(),
+                api_key: None,
+                model: "test-model".into(),
+                repo_path: dir.path().join("does-not-exist"),
+                token_budget: None,
+                cli_agent: None,
+            })
+            .await
+            .expect("start_run with the project sandbox root");
+        assert!(
+            wait_for_status(&store, run_id, "finished").await,
+            "run should finish"
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! The commands here are a skin over [`manager::RunManager`], which is
 //! GUI-free and unit-tested without Tauri.
 
+pub mod approver;
 pub mod fleet_host;
 pub mod manager;
 
@@ -373,6 +374,46 @@ async fn project_activate(
     id: i64,
 ) -> Result<crosstrees_store::repo::Project, String> {
     manager.activate_project(id).await
+}
+
+/// Point a project at an existing directory — its sandbox root (ADR 0028).
+#[tauri::command]
+async fn project_set_dir(
+    manager: State<'_, RunManager>,
+    id: i64,
+    path: String,
+) -> Result<(), String> {
+    manager.set_project_dir(id, &path).await
+}
+
+/// The active project's command execution level (ADR 0028).
+#[tauri::command]
+async fn execution_level(manager: State<'_, RunManager>) -> Result<String, String> {
+    manager.execution_level().await
+}
+
+/// Set the active project's command execution level (ADR 0028).
+#[tauri::command]
+async fn set_execution_level(manager: State<'_, RunManager>, level: String) -> Result<(), String> {
+    manager.set_execution_level(&level).await
+}
+
+/// Command approvals awaiting the operator (ADR 0028, `ask` level).
+#[tauri::command]
+async fn pending_command_approvals(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::approvals::CommandApproval>, String> {
+    manager.pending_command_approvals().await
+}
+
+/// Record the operator's decision on a pending command approval.
+#[tauri::command]
+async fn resolve_command_approval(
+    manager: State<'_, RunManager>,
+    approval_id: i64,
+    approve: bool,
+) -> Result<(), String> {
+    manager.resolve_command_approval(approval_id, approve).await
 }
 
 /// The kanban board: work orders of the active project.
@@ -934,6 +975,11 @@ pub fn run() {
             projects_list,
             project_create,
             project_activate,
+            project_set_dir,
+            execution_level,
+            set_execution_level,
+            pending_command_approvals,
+            resolve_command_approval,
             board,
             blockers,
             resolve_blocker,

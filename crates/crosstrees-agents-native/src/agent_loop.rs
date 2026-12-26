@@ -90,6 +90,7 @@ struct TurnResult {
 /// Run the agent loop to completion, emitting events as it goes.
 ///
 /// Returns the terminal [`RunOutcome`] (also the last event emitted).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_agent(
     provider: Arc<dyn ModelProvider>,
     tools: Vec<Arc<dyn Tool>>,
@@ -97,6 +98,7 @@ pub async fn run_agent(
     spec: RunSpec,
     control: RunControl,
     budgets: Budgets,
+    policy: crate::policy::ExecutionPolicy,
     events: mpsc::UnboundedSender<AgentEvent>,
 ) -> RunOutcome {
     let emit = |ev: AgentEvent| {
@@ -113,6 +115,7 @@ pub async fn run_agent(
     let ctx = ToolContext {
         workspace,
         control: control.clone(),
+        policy,
     };
     let tool_specs: Vec<ToolSpec> = tools.iter().map(|t| t.spec()).collect();
     let mut messages = vec![
@@ -455,6 +458,7 @@ mod tests {
             spec,
             control,
             budgets,
+            crate::policy::ExecutionPolicy::allow_all(),
             tx,
         )
         .await;
@@ -737,6 +741,7 @@ mod tests {
                     spec("paused run", 5),
                     control,
                     Budgets::run_only(RunBudget::new(None)),
+                    crate::policy::ExecutionPolicy::allow_all(),
                     tx,
                 )
                 .await

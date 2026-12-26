@@ -207,6 +207,18 @@ impl Store {
         Ok(project_from_row(row))
     }
 
+    /// One project by id, with its sandbox root and execution level
+    /// (ADR 0028).
+    pub async fn project(&self, id: i64) -> Result<Option<Project>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, name, is_active, repo_path, execution_level FROM projects WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(project_from_row))
+    }
+
     /// A project's display name, if it exists.
     pub async fn project_name(&self, id: i64) -> Result<Option<String>, StoreError> {
         let row = sqlx::query("SELECT name FROM projects WHERE id = ?")

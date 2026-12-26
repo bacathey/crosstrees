@@ -759,6 +759,7 @@ dependencies = [
 name = "crosstrees-shell"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "crosstrees-agents-cli",
  "crosstrees-agents-native",
  "crosstrees-core",

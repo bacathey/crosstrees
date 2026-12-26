@@ -121,6 +121,22 @@ impl Store {
     }
 }
 
+fn approval_from_row(r: sqlx::sqlite::SqliteRow) -> Result<CommandApproval, StoreError> {
+    let argv_json: String = r.get("argv");
+    let argv: Vec<String> = serde_json::from_str(&argv_json)
+        .map_err(|e| StoreError::Serialize(format!("argv: {e}")))?;
+    Ok(CommandApproval {
+        id: r.get("id"),
+        run_id: r.get("run_id"),
+        project_id: r.get("project_id"),
+        argv,
+        cwd: r.get("cwd"),
+        status: r.get("status"),
+        requested_at: r.get("requested_at"),
+        decided_at: r.get("decided_at"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,20 +198,4 @@ mod tests {
         );
         assert!(store.pending_command_approvals().await.unwrap().is_empty());
     }
-}
-
-fn approval_from_row(r: sqlx::sqlite::SqliteRow) -> Result<CommandApproval, StoreError> {
-    let argv_json: String = r.get("argv");
-    let argv: Vec<String> = serde_json::from_str(&argv_json)
-        .map_err(|e| StoreError::Serialize(format!("argv: {e}")))?;
-    Ok(CommandApproval {
-        id: r.get("id"),
-        run_id: r.get("run_id"),
-        project_id: r.get("project_id"),
-        argv,
-        cwd: r.get("cwd"),
-        status: r.get("status"),
-        requested_at: r.get("requested_at"),
-        decided_at: r.get("decided_at"),
-    })
 }

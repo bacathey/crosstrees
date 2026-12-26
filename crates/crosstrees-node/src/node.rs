@@ -572,6 +572,10 @@ async fn execute_assignment(
         spec,
         control,
         budgets,
+        // v1 enforcement lives on the coordinator host; carrying a project's
+        // execution level to worker nodes over the wire protocol is a
+        // follow-up. The ADR 0026 destructive-op guard still applies here.
+        crosstrees_agents_native::policy::ExecutionPolicy::allow_all(),
         event_tx,
     )
     .await;

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::control::RunControl;
+use crate::policy::ExecutionPolicy;
 
 /// What a tool needs to do its job.
 pub struct ToolContext {
@@ -22,6 +23,22 @@ pub struct ToolContext {
     pub workspace: PathBuf,
     /// Operator controls (cancel/pause) to consult around long work.
     pub control: RunControl,
+    /// Command execution policy (ADR 0028): gates `run_command` before
+    /// execution unless the level is `allow_all`.
+    pub policy: ExecutionPolicy,
+}
+
+impl ToolContext {
+    /// A context with no command gating — for tool sets that expose no
+    /// commands (control-plane tools) and for tests. Production runs pass
+    /// the project's resolved policy (ADR 0028).
+    pub fn new(workspace: PathBuf, control: RunControl) -> Self {
+        ToolContext {
+            workspace,
+            control,
+            policy: ExecutionPolicy::allow_all(),
+        }
+    }
 }
 
 /// Tool failure taxonomy.
@@ -39,6 +56,9 @@ pub enum ToolError {
     /// The operator cancelled the run.
     #[error("cancelled")]
     Cancelled,
+    /// The command execution policy refused the command (ADR 0028).
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 /// One tool the agent may invoke.
@@ -231,7 +251,7 @@ impl Tool for RunCommand {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "run_command".into(),
-            description: "Run a command in the workspace. Args: {argv: [string], cwd?, timeout_secs?}. Returns exit code and combined output. Commands matching the destructive-op policy (privilege escalation, device destruction, git push/clean, curl-pipe-shell) are refused.".into(),
+            description: "Run a command in the workspace. Args: {argv: [string], cwd?, timeout_secs?}. Returns exit code and combined output. Commands matching the destructive-op policy (privilege escalation, device destruction, git push/clean, curl-pipe-shell) are refused; depending on the project's execution level a command may also require operator or reviewer approval before it runs.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -272,6 +292,25 @@ impl Tool for RunCommand {
             .get("timeout_secs")
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS);
+
+        // Execution level (ADR 0028): 'ask' and 'agent_review' gate every
+        // command through the approver before it runs. A gated policy with
+        // no approver wired refuses — failing closed, never open.
+        if ctx.policy.requires_gate() {
+            let approver = ctx.policy.approver.as_ref().ok_or_else(|| {
+                ToolError::Refused(format!(
+                    "execution level '{}' is in effect but no approval channel is wired; command not executed",
+                    ctx.policy.level.as_str()
+                ))
+            })?;
+            if !approver.approve(&argv, &cwd).await {
+                return Err(ToolError::Refused(
+                    "the command was refused by the execution policy; \
+                     rework the approach without it"
+                        .into(),
+                ));
+            }
+        }
 
         run_captured(&argv, &cwd, timeout, &ctx.control).await
     }
@@ -355,10 +394,7 @@ mod tests {
     use super::*;
 
     fn ctx(dir: &std::path::Path) -> ToolContext {
-        ToolContext {
-            workspace: dir.to_path_buf(),
-            control: RunControl::new(),
-        }
+        ToolContext::new(dir.to_path_buf(), RunControl::new())
     }
 
     #[tokio::test]
@@ -416,10 +452,7 @@ mod tests {
     async fn run_command_honours_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let control = RunControl::new();
-        let c = ToolContext {
-            workspace: dir.path().to_path_buf(),
-            control: control.clone(),
-        };
+        let c = ToolContext::new(dir.path().to_path_buf(), control.clone());
         control.cancel();
         let t = RunCommand;
         let err = t
@@ -468,6 +501,86 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("hello"), "{out}");
+    }
+
+    /// An approver that always approves.
+    struct ApproveAll;
+    #[async_trait::async_trait]
+    impl crate::policy::CommandApprover for ApproveAll {
+        async fn approve(&self, _argv: &[String], _cwd: &std::path::Path) -> bool {
+            true
+        }
+    }
+
+    /// An approver that always denies.
+    struct DenyAll;
+    #[async_trait::async_trait]
+    impl crate::policy::CommandApprover for DenyAll {
+        async fn approve(&self, _argv: &[String], _cwd: &std::path::Path) -> bool {
+            false
+        }
+    }
+
+    fn gated(
+        level: crate::policy::ExecutionLevel,
+        approver: Option<std::sync::Arc<dyn crate::policy::CommandApprover>>,
+    ) -> crate::policy::ExecutionPolicy {
+        match approver {
+            Some(a) => crate::policy::ExecutionPolicy::gated(level, a),
+            None => crate::policy::ExecutionPolicy {
+                level,
+                approver: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn execution_levels_gate_run_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = RunCommand;
+        let args = json!({"argv": ["echo", "gated"]});
+
+        // 'ask' with an approving channel: the command runs.
+        let mut c = ctx(dir.path());
+        c.policy = gated(
+            crate::policy::ExecutionLevel::Ask,
+            Some(std::sync::Arc::new(ApproveAll)),
+        );
+        let out = t.execute(&args, &c).await.unwrap();
+        assert!(out.contains("gated"), "{out}");
+
+        // 'ask' with a denying channel: refused, command never runs.
+        let mut c = ctx(dir.path());
+        c.policy = gated(
+            crate::policy::ExecutionLevel::Ask,
+            Some(std::sync::Arc::new(DenyAll)),
+        );
+        let err = t.execute(&args, &c).await.unwrap_err();
+        assert!(matches!(err, ToolError::Refused(_)), "{err:?}");
+
+        // 'agent_review' obeys the reviewer's verdict the same way.
+        let mut c = ctx(dir.path());
+        c.policy = gated(
+            crate::policy::ExecutionLevel::AgentReview,
+            Some(std::sync::Arc::new(DenyAll)),
+        );
+        let err = t.execute(&args, &c).await.unwrap_err();
+        assert!(matches!(err, ToolError::Refused(_)), "{err:?}");
+
+        // A gated policy with no channel wired refuses — fail closed.
+        let mut c = ctx(dir.path());
+        c.policy = gated(crate::policy::ExecutionLevel::Ask, None);
+        let err = t.execute(&args, &c).await.unwrap_err();
+        match err {
+            ToolError::Refused(msg) => assert!(msg.contains("no approval channel"), "{msg}"),
+            other => panic!("{other:?}"),
+        }
+
+        // 'allow_all' runs ungated.
+        let mut c = ctx(dir.path());
+        c.policy = crate::policy::ExecutionPolicy::allow_all();
+        let out = t.execute(&args, &c).await.unwrap();
+        assert!(out.contains("gated"), "{out}");
     }
 
     #[tokio::test]

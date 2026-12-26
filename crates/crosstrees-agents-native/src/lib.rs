@@ -10,6 +10,7 @@ pub mod control;
 pub mod events;
 pub mod landing;
 pub mod orchestrator;
+pub mod policy;
 pub mod safety;
 pub mod tools;
 pub mod workspace;
