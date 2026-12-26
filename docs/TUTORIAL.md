@@ -74,18 +74,29 @@ navigation; Back/Next move between steps:
    are away, with replies from the channel steering and unblocking work.
    Continue past it; the step stays reachable from the checklist.
 5. **Grill the project** — next section.
+6. **Build work plan** — the final step: the coordinator decomposes the
+   grilled project into phases, features and ordered work items with
+   priorities and estimates. The step shows a live summary of the latest
+   plan, its phases (with progress) and the work-order stats; a plan that is
+   `in_review` offers an **Approve plan** button. Clarifying questions from
+   the build-out land in the same chat. Completion unlocks once the plan has
+   at least one phase or work order — that is the data the project boards
+   read.
 
 The same settings live later under **Coordinator → Coordinator model**.
 
-## 3. Grill the project — and the dashboard
+## 3. Grill the project — and build the work plan
 
-The wizard's last step is a plain chat: describe the project, and the
-coordinator asks what it needs to shape it into a plan.
+The fifth wizard step is a plain chat: describe the project, and the
+coordinator asks what it needs, shaping your answers into the project's
+application documentation.
 
 > A small CLI that prints the weather for a city, using a public API, with tests.
 
-As soon as the conversation produces a plan or work orders, the wizard gives
-way to the standard project **Dashboard** and menu. In a hurry? The
+When the conversation feels right, the wizard moves on to **Build work plan**:
+ask the coordinator to decompose the project, answer its clarifying questions,
+and approve the plan when it is ready. Completing that step opens the standard
+project **Dashboard** and menu. In a hurry? The
 **skip setup — open the dashboard** link jumps ahead.
 
 ## 4. Draft a plan with the coordinator
