@@ -78,7 +78,7 @@ impl CommandApprover for StoreApprover {
         let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
         loop {
             if tokio::time::Instant::now() >= deadline {
-                let _ = self.store.expire_command_approval(id).await;
+                self.expire_and_clear(id).await;
                 return false;
             }
             let status = self.store.command_approval_status(id).await.ok().flatten();
@@ -89,12 +89,24 @@ impl CommandApprover for StoreApprover {
                 _ => {
                     let _ = tokio::time::timeout(POLL_INTERVAL, cancel.cancelled()).await;
                     if self.control.is_cancelled() {
-                        let _ = self.store.expire_command_approval(id).await;
+                        self.expire_and_clear(id).await;
                         return false;
                     }
                 }
             }
         }
+    }
+}
+
+impl StoreApprover {
+    /// Expire the request and clear its notification, so a cancelled or
+    /// timed-out wait never leaves a stale "approval required" in the bell.
+    async fn expire_and_clear(&self, id: i64) {
+        let _ = self.store.expire_command_approval(id).await;
+        let _ = self
+            .store
+            .acknowledge_notifications_for("command_approval", id)
+            .await;
     }
 }
 
@@ -210,6 +222,7 @@ impl CommandApprover for ModelReviewApprover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crosstrees_agents_native::control::RunControl;
     use crosstrees_harness::{HarnessError, Health, ModelInfo};
     use futures::StreamExt;
 
@@ -313,6 +326,52 @@ mod tests {
         );
         let ledger2 = store2.command_approvals_for_run(run2).await.unwrap();
         assert_eq!(ledger2[0].status, "denied");
+    }
+
+    #[tokio::test]
+    async fn cancel_expires_the_request_and_clears_its_notification() {
+        let (store, run_id, project_id) = fixture().await;
+        let control = RunControl::new();
+        let approver = StoreApprover::new(store.clone(), run_id, project_id, None, control.clone());
+        let wait = tokio::spawn(async move {
+            approver
+                .approve(&["ls".into()], std::path::Path::new("/ws"))
+                .await
+        });
+
+        // Wait for the request to land and its notification to fire.
+        let approval_id = loop {
+            let pending = store.pending_command_approvals().await.unwrap();
+            if let Some(first) = pending.first() {
+                break first.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(
+            !store.pending_notifications().await.unwrap().is_empty(),
+            "the operator was notified"
+        );
+
+        control.cancel();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(5), wait)
+                .await
+                .expect("the wait ends")
+                .unwrap(),
+            "cancellation refuses the command"
+        );
+        assert_eq!(
+            store
+                .command_approval_status(approval_id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("expired")
+        );
+        assert!(
+            store.pending_notifications().await.unwrap().is_empty(),
+            "no stale approval notification survives the cancel"
+        );
     }
 
     #[tokio::test]

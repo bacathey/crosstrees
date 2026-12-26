@@ -1118,6 +1118,17 @@ impl FleetHost {
             let _ =
                 crate::manager::stamp_work_order_lifecycle(&self.store, event.run_id, outcome_kind)
                     .await;
+            // A terminal run can never consume a command decision: expire
+            // any pending approvals for it and clear their notifications.
+            if let Ok(ledger) = self.store.command_approvals_for_run(event.run_id).await {
+                for approval in ledger.iter().filter(|a| a.status == "pending") {
+                    let _ = self.store.expire_command_approval(approval.id).await;
+                    let _ = self
+                        .store
+                        .acknowledge_notifications_for("command_approval", approval.id)
+                        .await;
+                }
+            }
             // ADR 0024: a peer's implement run lands like a local one — its
             // working branch gets a landing PR into the order's feature branch
             // (open PRs dedupe). Best-effort: the node may still be pushing;
@@ -1510,6 +1521,11 @@ async fn adjudicate_command_approval(
     loop {
         if tokio::time::Instant::now() >= deadline {
             let _ = store.expire_command_approval(approval_id).await;
+            // The decision window closed: clear the notification too, so a
+            // dead wait never leaves a stale "approval required" in the bell.
+            let _ = store
+                .acknowledge_notifications_for("command_approval", approval_id)
+                .await;
             return false;
         }
         match store
@@ -2881,6 +2897,52 @@ mod tests {
         assert_eq!(entry.actor, "coordinator_model");
         let decided = store.command_approvals_for_run(run_id).await.unwrap();
         assert_eq!(decided.len(), 1, "the verdict is recorded as a decided row");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_run_event_expires_pending_approvals() {
+        let (host, store) = test_host().await;
+        let (work_order_id, run_id) = seeded_run(&store).await;
+        let project = store.active_project().await.unwrap().unwrap();
+        let approval_id = store
+            .record_command_approval(run_id, project.id, &["ls".into()], "/ws")
+            .await
+            .unwrap();
+        store
+            .record_notification(
+                "command_approval",
+                "Command approval required: ls",
+                Some(work_order_id),
+                Some(run_id),
+                "command_approval",
+                approval_id,
+            )
+            .await
+            .unwrap();
+
+        // The peer's run ends cancelled while the approval still waits.
+        let event = RunEvent {
+            run_id,
+            seq: 1,
+            event: RunEventKind::RunFinished {
+                outcome: WireOutcome::Cancelled,
+            },
+        };
+        host.handle_run_event(&event).await.unwrap();
+
+        assert_eq!(
+            store
+                .command_approval_status(approval_id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("expired"),
+            "a terminal run can never consume a decision"
+        );
+        assert!(
+            store.pending_notifications().await.unwrap().is_empty(),
+            "the stale approval notification is cleared"
+        );
     }
 
     #[tokio::test]
