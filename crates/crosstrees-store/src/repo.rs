@@ -16,6 +16,36 @@ pub struct Project {
     pub name: String,
     /// Whether this is the single active project (ADR 0011).
     pub is_active: bool,
+    /// The project's directory — its sandbox root (ADR 0028). NULL for
+    /// pre-ADR projects until an operator assigns one.
+    pub repo_path: Option<String>,
+    /// Command execution level for this project (ADR 0028): `ask`,
+    /// `agent_review`, or `allow_all`.
+    pub execution_level: String,
+}
+
+impl Project {
+    /// A pre-ADR project row (no directory, default execution level).
+    fn legacy(id: i64, name: String, is_active: bool) -> Self {
+        Project {
+            id,
+            name,
+            is_active,
+            repo_path: None,
+            execution_level: "ask".into(),
+        }
+    }
+}
+
+/// Map a projects-table row (with the ADR 0028 columns) into a [`Project`].
+fn project_from_row(r: sqlx::sqlite::SqliteRow) -> Project {
+    Project {
+        id: r.get("id"),
+        name: r.get("name"),
+        is_active: r.get::<i64, _>("is_active") != 0,
+        repo_path: r.get("repo_path"),
+        execution_level: r.get("execution_level"),
+    }
 }
 
 /// A work order row.
@@ -78,38 +108,72 @@ impl Store {
             .await?;
         let id: i64 = row.get(0);
         tx.commit().await?;
+        Ok(Project::legacy(id, name.to_string(), true))
+    }
+
+    /// Create (and activate) a project whose sandbox root is `repo_path`
+    /// (ADR 0028). The caller validates the directory; the store persists it.
+    pub async fn create_project_in_dir(
+        &self,
+        name: &str,
+        repo_path: &str,
+    ) -> Result<Project, StoreError> {
+        let project = self.create_active_project(name).await?;
+        self.set_project_repo_path(project.id, repo_path).await?;
         Ok(Project {
-            id,
-            name: name.to_string(),
-            is_active: true,
+            repo_path: Some(repo_path.to_string()),
+            ..project
         })
+    }
+
+    /// Assign (or reassign) a project's sandbox root directory (ADR 0028).
+    pub async fn set_project_repo_path(&self, id: i64, repo_path: &str) -> Result<(), StoreError> {
+        let res = sqlx::query("UPDATE projects SET repo_path = ? WHERE id = ?")
+            .bind(repo_path)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(StoreError::NotFound(format!("no such project: {id}")));
+        }
+        Ok(())
+    }
+
+    /// Set a project's command execution level (ADR 0028).
+    pub async fn set_execution_level(&self, id: i64, level: &str) -> Result<(), StoreError> {
+        if !matches!(level, "ask" | "agent_review" | "allow_all") {
+            return Err(StoreError::Invalid(format!(
+                "unknown execution level: {level} (ask | agent_review | allow_all)"
+            )));
+        }
+        let res = sqlx::query("UPDATE projects SET execution_level = ? WHERE id = ?")
+            .bind(level)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(StoreError::NotFound(format!("no such project: {id}")));
+        }
+        Ok(())
     }
 
     /// The currently active project, if any.
     pub async fn active_project(&self) -> Result<Option<Project>, StoreError> {
-        let row = sqlx::query("SELECT id, name, is_active FROM projects WHERE is_active = 1")
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|r| Project {
-            id: r.get("id"),
-            name: r.get("name"),
-            is_active: r.get::<i64, _>("is_active") != 0,
-        }))
+        let row =
+            sqlx::query("SELECT id, name, is_active, repo_path, execution_level FROM projects WHERE is_active = 1")
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(project_from_row))
     }
 
     /// Every project, oldest first (the sidebar's project list).
     pub async fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
-        let rows = sqlx::query("SELECT id, name, is_active FROM projects ORDER BY id ASC")
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| Project {
-                id: r.get("id"),
-                name: r.get("name"),
-                is_active: r.get::<i64, _>("is_active") != 0,
-            })
-            .collect())
+        let rows = sqlx::query(
+            "SELECT id, name, is_active, repo_path, execution_level FROM projects ORDER BY id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(project_from_row).collect())
     }
 
     /// Make an existing project the active one (ADR 0011: exactly one).
@@ -133,11 +197,14 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(Project {
-            id,
-            name: self.project_name(id).await?.unwrap_or_default(),
-            is_active: true,
-        })
+        // Re-read so the activated row carries its sandbox root and level.
+        let row = sqlx::query(
+            "SELECT id, name, is_active, repo_path, execution_level FROM projects WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(project_from_row(row))
     }
 
     /// A project's display name, if it exists.
@@ -437,6 +504,36 @@ mod tests {
         assert_eq!(active.id, p1.id);
         let all = store.list_projects().await.unwrap();
         assert!(all[0].is_active && !all[1].is_active);
+    }
+
+    #[tokio::test]
+    async fn project_directory_and_execution_level_round_trip() {
+        let store = Store::open_in_memory().await.unwrap();
+        // ADR 0028: pre-ADR-shaped projects carry no directory and default
+        // to the fail-closed 'ask' level.
+        let p = store.create_active_project("legacy").await.unwrap();
+        assert_eq!(p.repo_path, None);
+        assert_eq!(p.execution_level, "ask");
+
+        let with_dir = store
+            .create_project_in_dir("sandboxed", "/home/op/proj")
+            .await
+            .unwrap();
+        assert_eq!(with_dir.repo_path.as_deref(), Some("/home/op/proj"));
+
+        store.set_execution_level(p.id, "allow_all").await.unwrap();
+        let active = store.active_project().await.unwrap().unwrap();
+        assert_eq!(active.id, with_dir.id);
+        assert_eq!(active.execution_level, "ask");
+        let all = store.list_projects().await.unwrap();
+        let legacy = all.iter().find(|x| x.id == p.id).unwrap();
+        assert_eq!(legacy.execution_level, "allow_all");
+
+        // Invalid levels and unknown projects are errors, not silent writes.
+        let err = store.set_execution_level(p.id, "yolo").await.unwrap_err();
+        assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
+        let err = store.set_execution_level(999, "ask").await.unwrap_err();
+        assert!(matches!(err, StoreError::NotFound(_)), "{err:?}");
     }
 
     #[tokio::test]

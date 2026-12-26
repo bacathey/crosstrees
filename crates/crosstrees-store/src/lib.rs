@@ -5,6 +5,7 @@
 //! pipeline, and hands out the pool. Repository-level APIs land with the
 //! phases that need them (no speculative surface).
 
+pub mod approvals;
 pub mod control_plane;
 pub mod fleet;
 pub mod pull_requests;
@@ -30,6 +31,9 @@ pub enum StoreError {
     /// The requested entity does not exist.
     #[error("{0}")]
     NotFound(String),
+    /// The caller supplied a value the store refuses (ADR 0028 levels, …).
+    #[error("invalid input: {0}")]
+    Invalid(String),
 }
 
 /// A Crosstrees installation store: a migrated SQLite pool.
