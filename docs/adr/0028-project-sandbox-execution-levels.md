@@ -72,6 +72,15 @@ callback; `RunCommand` consults them before executing. The native crate
 stays database-free: the shell injects an approver that persists the
 request, notifies the operator, and awaits the decision.
 
+Worker nodes enforce the same levels over the wire (landed 2026-12-26):
+assignments carry the project's execution level; a worker's `WireApprover`
+sends every gated command to the controller as a `command.approval`
+request/response. The controller adjudicates per the project's level —
+`allow_all` clears, `agent_review` consults the coordinator model, `ask`
+(and the `agent_review` fallback) records the approval + notification and
+waits on the operator — and answers the verdict. A missing level (older
+controller), an unattributable run, or any transport failure refuses.
+
 ## Consequences
 
 - Positive: projects are filesystem-isolated by construction; the operator
