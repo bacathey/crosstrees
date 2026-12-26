@@ -9,6 +9,7 @@ import {
   approvePlan,
   fetchBlockers,
   fetchDefects,
+  fetchExecutionLevel,
   fetchOrchestratorSettings,
   fetchPlans,
   resolveBlocker,
@@ -16,6 +17,7 @@ import {
   reviewGateDecision,
   saveOrchestratorSettings,
   sendDirective,
+  setExecutionLevel,
   triageDefect,
   overrideResourceGate,
   overrideDesignGate,
@@ -24,6 +26,25 @@ import {
   type PlanRow,
   type ProviderKind,
 } from "../api";
+
+/** The three command execution levels (ADR 0028). */
+const EXECUTION_LEVELS: { value: string; label: string; hint: string }[] = [
+  {
+    value: "ask",
+    label: "Ask every time",
+    hint: "You approve each command before it runs (safest; the default).",
+  },
+  {
+    value: "agent_review",
+    label: "Review with agent",
+    hint: "The coordinator model judges each command; unclear cases come to you.",
+  },
+  {
+    value: "allow_all",
+    label: "Allow all",
+    hint: "Commands run without a per-command gate. The destructive-op guard still applies.",
+  },
+];
 
 export default function CoordinatorView() {
   const [blockers, setBlockers] = useState<BlockerRow[]>([]);
@@ -44,6 +65,9 @@ export default function CoordinatorView() {
   const [directive, setDirective] = useState("");
   const [answer, setAnswer] = useState<string | null>(null);
   const [chatting, setChatting] = useState(false);
+  // Project-scoped command execution level (ADR 0028).
+  const [execLevel, setExecLevel] = useState("ask");
+  const [execLevelMsg, setExecLevelMsg] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -78,7 +102,27 @@ export default function CoordinatorView() {
         /* settings pane stays at defaults */
       }
     })();
+    // Restore the active project's execution level (ADR 0028).
+    void (async () => {
+      try {
+        setExecLevel(await fetchExecutionLevel());
+      } catch {
+        /* the selector stays at the fail-closed default */
+      }
+    })();
   }, [refresh]);
+
+  const onExecLevel = async (level: string) => {
+    setExecLevelMsg(null);
+    setError(null);
+    try {
+      await setExecutionLevel(level);
+      setExecLevel(level);
+      setExecLevelMsg("saved");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   const onResolve = async (id: number) => {
     await resolveBlocker(id);
@@ -350,6 +394,26 @@ export default function CoordinatorView() {
           <strong>Coordinator:</strong> {answer}
         </div>
       )}
+
+      <h3>Project settings</h3>
+      <fieldset className="exec-level" data-testid="exec-level">
+        <legend>Command execution level</legend>
+        {EXECUTION_LEVELS.map((l) => (
+          <label key={l.value}>
+            <input
+              type="radio"
+              name="execution-level"
+              value={l.value}
+              checked={execLevel === l.value}
+              onChange={() => void onExecLevel(l.value)}
+              aria-label={l.label}
+            />{" "}
+            {l.label}
+            <span className="view-note"> — {l.hint}</span>
+          </label>
+        ))}
+        {execLevelMsg !== null && <span role="status">{execLevelMsg}</span>}
+      </fieldset>
 
       <h3>Coordinator model</h3>
       <form

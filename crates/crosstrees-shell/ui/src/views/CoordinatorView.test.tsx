@@ -280,4 +280,23 @@ describe("CoordinatorView", () => {
       (screen.getByLabelText("Orchestrator provider") as HTMLSelectElement).value,
     ).toBe("anthropic");
   });
+
+  // Command execution levels (ADR 0028).
+
+  it("shows the execution level selector at the project's saved level", async () => {
+    defaultRoute({ execution_level: async () => "agent_review" });
+    render(<CoordinatorView />);
+    const agent = (await screen.findByLabelText("Review with agent")) as HTMLInputElement;
+    await waitFor(() => expect(agent.checked).toBe(true));
+  });
+
+  it("changes the command execution level", async () => {
+    render(<CoordinatorView />);
+    const allow = await screen.findByLabelText("Allow all");
+    fireEvent.click(allow);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_execution_level", { level: "allow_all" }),
+    );
+    expect(await screen.findByText("saved")).toBeTruthy();
+  });
 });

@@ -4,7 +4,11 @@
 // jump to the board. Resolving the underlying condition acknowledges the
 // notification, so the feed shrinks on its own.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchPendingNotifications, type NotificationRow } from "./api";
+import {
+  fetchPendingNotifications,
+  resolveCommandApproval,
+  type NotificationRow,
+} from "./api";
 import {
   DesktopChannel,
   desktopNotificationsEnabled,
@@ -37,6 +41,18 @@ export default function NotificationBell({
       /* transient errors keep the last known feed; the next tick retries */
     }
   }, []);
+
+  // Command approvals (ADR 0028, `ask` level) are decided right here: the
+  // notification's source_id is the approval row. The decision resolves the
+  // notification, so the next poll drops the item from the feed.
+  const onApproval = async (n: NotificationRow, approve: boolean) => {
+    try {
+      await resolveCommandApproval(n.source_id, approve);
+      await poll();
+    } catch {
+      /* the feed retries on the next tick */
+    }
+  };
 
   useEffect(() => {
     void poll();
@@ -88,6 +104,22 @@ export default function NotificationBell({
                 <li key={n.id} className="notif-item" data-testid={`notif-${n.id}`}>
                   <span className="notif-kind">{kindLabel(n.kind)}</span>
                   <span className="notif-detail">{n.detail}</span>
+                  {n.source_kind === "command_approval" && (
+                    <>
+                      <button
+                        data-testid={`notif-approve-${n.id}`}
+                        onClick={() => void onApproval(n, true)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        data-testid={`notif-deny-${n.id}`}
+                        onClick={() => void onApproval(n, false)}
+                      >
+                        Deny
+                      </button>
+                    </>
+                  )}
                   {n.work_order_id !== null && (
                     <button
                       data-testid={`notif-open-${n.id}`}

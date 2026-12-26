@@ -151,6 +151,12 @@ export function defaultRoute(
     get_trigger_settings: async () => ({ timer_secs: 0, watch_repo: "" }),
     set_trigger_settings: async () => null,
     resolve_blocker: async () => null,
+    // project sandbox + execution levels (ADR 0028)
+    execution_level: async () => "ask",
+    set_execution_level: async () => null,
+    pending_command_approvals: async () => [],
+    resolve_command_approval: async () => null,
+    project_set_dir: async () => null,
     approve_plan: async () => null,
     plan_body: async () => "the plan body",
     dispatch_ready: async () => [],

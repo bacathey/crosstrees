@@ -308,6 +308,47 @@ export function resolveBlocker(id: number): Promise<void> {
   return invoke<void>("resolve_blocker", { id });
 }
 
+/** One command-approval request and its outcome (ADR 0028). */
+export interface CommandApproval {
+  id: number;
+  run_id: number;
+  project_id: number;
+  /** The requested command, argv as supplied by the model. */
+  argv: string[];
+  /** Working directory the command would run in (already sandboxed). */
+  cwd: string;
+  /** `pending` | `approved` | `denied` | `expired`. */
+  status: string;
+  requested_at: string;
+  decided_at: string | null;
+}
+
+/** The active project's command execution level (ADR 0028): `ask`,
+ * `agent_review`, or `allow_all`. */
+export function fetchExecutionLevel(): Promise<string> {
+  return invoke<string>("execution_level");
+}
+
+/** Set the active project's command execution level (ADR 0028, audited). */
+export function setExecutionLevel(level: string): Promise<void> {
+  return invoke<void>("set_execution_level", { level });
+}
+
+/** Command approvals awaiting the operator (`ask` level, ADR 0028). */
+export function fetchPendingCommandApprovals(): Promise<CommandApproval[]> {
+  return invoke<CommandApproval[]>("pending_command_approvals");
+}
+
+/** Record the operator's decision on a pending command approval. */
+export function resolveCommandApproval(approvalId: number, approve: boolean): Promise<void> {
+  return invoke<void>("resolve_command_approval", { approvalId, approve });
+}
+
+/** Point a project at an existing directory — its sandbox root (ADR 0028). */
+export function setProjectDir(id: number, path: string): Promise<void> {
+  return invoke<void>("project_set_dir", { id, path });
+}
+
 /** One piece of closeout evidence attached to a work order. */
 export interface EvidenceRow {
   id: number;

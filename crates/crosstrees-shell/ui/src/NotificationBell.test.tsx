@@ -80,6 +80,54 @@ describe("NotificationBell", () => {
     expect(await screen.findByTestId("notif-panel")).toBeTruthy();
   });
 
+  // Command approvals (ADR 0028) are decided from the notifications panel.
+
+  it("approves and denies command approvals inline", async () => {
+    defaultRoute({
+      pending_notifications: async () => [
+        {
+          id: 7,
+          kind: "command_approval",
+          detail: "Command approval required: rm -rf build",
+          work_order_id: 6,
+          run_id: 9,
+          source_kind: "command_approval",
+          source_id: 42,
+          delivered: false,
+        },
+      ],
+    });
+    render(<NotificationBell onOpenWorkOrder={() => {}} />);
+    await screen.findByTestId("notif-count");
+    fireEvent.click(screen.getByTestId("notif-bell"));
+    const panel = await screen.findByTestId("notif-panel");
+    expect(panel.textContent).toContain("rm -rf build");
+    fireEvent.click(screen.getByTestId("notif-approve-7"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("resolve_command_approval", {
+        approvalId: 42,
+        approve: true,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("notif-deny-7"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("resolve_command_approval", {
+        approvalId: 42,
+        approve: false,
+      }),
+    );
+  });
+
+  it("leaves non-approval notifications without decision buttons", async () => {
+    defaultRoute({ pending_notifications: async () => NOTIFS });
+    render(<NotificationBell onOpenWorkOrder={() => {}} />);
+    await screen.findByTestId("notif-count");
+    fireEvent.click(screen.getByTestId("notif-bell"));
+    await screen.findByTestId("notif-panel");
+    expect(screen.queryByTestId("notif-approve-1")).toBeNull();
+    expect(screen.queryByTestId("notif-deny-2")).toBeNull();
+  });
+
   it("keeps the last known feed when polling fails", async () => {
     let calls = 0;
     defaultRoute({
