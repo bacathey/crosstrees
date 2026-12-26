@@ -15,9 +15,9 @@ use crosstrees_harness::{CompletionRequest, Message, ModelProvider, StreamEvent}
 use crosstrees_store::Store;
 
 /// How long an operator has to decide before the request expires.
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Poll interval while waiting on the operator's decision.
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The `ask` level: record the request, notify the operator, and wait for
 /// their decision (approve/deny via the UI). Run cancellation ends the

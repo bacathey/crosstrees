@@ -51,6 +51,11 @@ pub mod method {
     pub const HEARTBEAT: &str = "heartbeat";
     /// Node → controller: renew a lease explicitly.
     pub const LEASE_RENEW: &str = "lease.renew";
+    /// Node → controller request: a gated command the worker wants to run.
+    /// The controller applies the project's execution-level semantics
+    /// (operator decision, coordinator-model review) and replies with the
+    /// verdict (ADR 0028).
+    pub const COMMAND_APPROVAL: &str = "command.approval";
 }
 
 /// Where a node executes work.
@@ -159,6 +164,30 @@ pub struct Assignment {
     /// Token budget for this assignment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// The project's command execution level (`ask`/`agent_review`/
+    /// `allow_all`); `None` fails closed to `ask` on the node (ADR 0028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_level: Option<String>,
+}
+
+/// A node's request to run a gated command (ADR 0028).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandApprovalRequest {
+    /// The assignment that authorises this request.
+    pub assignment_id: String,
+    /// The controller-side run row.
+    pub run_id: i64,
+    /// The requested command, argv as supplied by the model.
+    pub argv: Vec<String>,
+    /// Working directory the command would run in (sandboxed on the node).
+    pub cwd: String,
+}
+
+/// The controller's verdict on a [`CommandApprovalRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandApprovalVerdict {
+    /// Whether the command is cleared to run.
+    pub approve: bool,
 }
 
 /// The node's answer to an assignment: lease acquired.
@@ -418,8 +447,27 @@ mod tests {
             lease_ttl_secs: 300,
             max_iterations: Some(25),
             max_tokens: Some(500_000),
+            execution_level: Some("agent_review".into()),
         };
         round_trip(&assignment);
+        // A pre-ADR assignment (no execution_level) deserializes as None —
+        // the node fails closed to `ask`.
+        let wire = serde_json::to_string(&Assignment {
+            execution_level: None,
+            ..assignment.clone()
+        })
+        .unwrap();
+        assert!(!wire.contains("execution_level"), "{wire}");
+        let parsed: Assignment = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed.execution_level, None);
+        // And the approval request/verdict round-trip (ADR 0028).
+        round_trip(&CommandApprovalRequest {
+            assignment_id: "a-1".into(),
+            run_id: 12,
+            argv: vec!["cargo".into(), "test".into()],
+            cwd: "/ws".into(),
+        });
+        round_trip(&CommandApprovalVerdict { approve: false });
         round_trip(&AssignmentAck {
             assignment_id: "a-1".into(),
             lease_id: "l-1".into(),

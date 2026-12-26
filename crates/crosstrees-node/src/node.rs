@@ -14,17 +14,19 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, Mutex};
 
+use async_trait::async_trait;
 use crosstrees_agents_native::{
-    default_tools, landing, run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec,
-    RunWorkspace,
+    default_tools, landing,
+    policy::{CommandApprover, ExecutionLevel, ExecutionPolicy},
+    run_agent, AgentConfig, AgentEvent, Budgets, RunControl, RunSpec, RunWorkspace,
 };
 use crosstrees_fleet::{node_handshake_ext, NodeIdentity, Session};
 use crosstrees_harness::{ModelProvider, OpenAiConfig, OpenAiProvider};
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
-    method, Assignment, AssignmentAck, ControlAck, FetchDiff, FetchDiffAck, Heartbeat,
-    HeartbeatAck, LeaseRenew, LeaseRenewAck, NodeCapabilities, NodeKind,
-    RunControl as WireRunControl, RunEvent,
+    method, Assignment, AssignmentAck, CommandApprovalRequest, CommandApprovalVerdict, ControlAck,
+    FetchDiff, FetchDiffAck, Heartbeat, HeartbeatAck, LeaseRenew, LeaseRenewAck, NodeCapabilities,
+    NodeKind, RunControl as WireRunControl, RunEvent,
 };
 
 use crate::bridge::to_run_event_kind;
@@ -441,6 +443,52 @@ async fn sync_and_push_back(
         .map_err(|e| format!("push-back failed: {e}"))
 }
 
+/// How long a worker waits on the controller's verdict before refusing.
+const WIRE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Command approver for peer runs (ADR 0028): gated commands travel to the
+/// controller, which applies the project's execution-level semantics — the
+/// operator's decision or a coordinator-model review — and answers. Fail
+/// closed: any transport error, malformed verdict, or timeout refuses.
+pub struct WireApprover {
+    session: Session,
+    assignment_id: String,
+    run_id: i64,
+}
+
+impl WireApprover {
+    pub fn new(session: Session, assignment_id: String, run_id: i64) -> Arc<Self> {
+        Arc::new(Self {
+            session,
+            assignment_id,
+            run_id,
+        })
+    }
+}
+
+#[async_trait]
+impl CommandApprover for WireApprover {
+    async fn approve(&self, argv: &[String], cwd: &Path) -> bool {
+        let req = CommandApprovalRequest {
+            assignment_id: self.assignment_id.clone(),
+            run_id: self.run_id,
+            argv: argv.to_vec(),
+            cwd: cwd.to_string_lossy().to_string(),
+        };
+        let call = self.session.call(
+            method::COMMAND_APPROVAL,
+            serde_json::to_value(&req).expect("approval request is valid JSON"),
+        );
+        match tokio::time::timeout(WIRE_APPROVAL_TIMEOUT, call).await {
+            Ok(Ok(value)) => serde_json::from_value::<CommandApprovalVerdict>(value)
+                .map(|v| v.approve)
+                .unwrap_or(false),
+            // Timeout, transport error, or a verdict we cannot parse: refuse.
+            _ => false,
+        }
+    }
+}
+
 /// One assignment: worktree, lease renewal, agent run, event stream.
 async fn execute_assignment(
     session: Session,
@@ -454,6 +502,9 @@ async fn execute_assignment(
     let run_id = assignment.run_id;
     let run_key = run_id.to_string();
     let repo_path = Path::new(&assignment.repo);
+    // Kept for the WireApprover below; `assignment` is moved into the
+    // lease-renewal task later.
+    let assignment_id = assignment.assignment_id.clone();
 
     // ADR 0024: the fleet's remote is synced before any work starts — the
     // worktree branches from the fetched feature branch, never a stale HEAD.
@@ -565,6 +616,23 @@ async fn execute_assignment(
     };
     let budgets = Budgets::run_only(crosstrees_harness::RunBudget::new(assignment.max_tokens));
 
+    // Execution levels ride the assignment (ADR 0028): `allow_all` runs
+    // ungated (the ADR 0026 destructive-op guard still applies); anything
+    // else — including a missing level from an older controller — gates every
+    // command through the controller's approval channel, fail closed.
+    let level = assignment
+        .execution_level
+        .as_deref()
+        .and_then(ExecutionLevel::parse)
+        .unwrap_or_default();
+    let policy = match level {
+        ExecutionLevel::AllowAll => ExecutionPolicy::allow_all(),
+        gated => ExecutionPolicy::gated(
+            gated,
+            WireApprover::new(session.clone(), assignment_id, run_id),
+        ),
+    };
+
     let outcome = run_agent(
         provider,
         default_tools(),
@@ -572,10 +640,7 @@ async fn execute_assignment(
         spec,
         control,
         budgets,
-        // v1 enforcement lives on the coordinator host; carrying a project's
-        // execution level to worker nodes over the wire protocol is a
-        // follow-up. The ADR 0026 destructive-op guard still applies here.
-        crosstrees_agents_native::policy::ExecutionPolicy::allow_all(),
+        policy,
         event_tx,
     )
     .await;
@@ -947,6 +1012,7 @@ mod tests {
             lease_ttl_secs: 60,
             max_iterations: Some(3),
             max_tokens: Some(1000),
+            execution_level: None,
         }
     }
 

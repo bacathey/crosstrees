@@ -3468,7 +3468,9 @@ async fn create_project_directory_at(name: &str, root: &Path) -> Result<PathBuf,
 
 /// The coordinator's model + provider for command reviews (ADR 0028's
 /// `agent_review` level); `None` when no orchestrator is configured.
-async fn orchestrator_model_provider(store: &Store) -> Option<(Arc<dyn ModelProvider>, String)> {
+pub(crate) async fn orchestrator_model_provider(
+    store: &Store,
+) -> Option<(Arc<dyn ModelProvider>, String)> {
     let model = store
         .get_setting(ORCH_MODEL_KEY)
         .await

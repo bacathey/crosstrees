@@ -15,17 +15,21 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use crosstrees_agents_native::policy::{CommandApprover, ExecutionLevel};
 use crosstrees_core::states;
 
+use crate::approver::{ModelReviewApprover, APPROVAL_TIMEOUT, POLL_INTERVAL};
+use crate::manager::orchestrator_model_provider;
 use crosstrees_fleet::handshake::random_nonce;
 use crosstrees_fleet::{
     transport::Listener, Allowlist, Browser, DiscoveredNode, NodeIdentity, Session, TlsListener,
 };
+use crosstrees_harness::ModelProvider;
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
 use crosstrees_protocol::messages::{
-    method, Assignment, AssignmentAck, ControlAck, FetchDiff, FetchDiffAck, Heartbeat,
-    HeartbeatAck, LeaseRenew, LeaseRenewAck, RunControl as WireRunControl, RunEvent, RunEventKind,
-    RunOutcome as WireOutcome,
+    method, Assignment, AssignmentAck, CommandApprovalRequest, CommandApprovalVerdict, ControlAck,
+    FetchDiff, FetchDiffAck, Heartbeat, HeartbeatAck, LeaseRenew, LeaseRenewAck,
+    RunControl as WireRunControl, RunEvent, RunEventKind, RunOutcome as WireOutcome,
 };
 use crosstrees_store::fleet::NodeRow;
 use crosstrees_store::Store;
@@ -794,6 +798,15 @@ impl FleetHost {
 
     // ---- dispatch ----
 
+    /// The project's command execution level for a work order's project
+    /// (ADR 0028); `None` when it cannot be resolved — the node then fails
+    /// closed to `ask`.
+    async fn execution_level_for_work_order(&self, work_order_id: i64) -> Option<String> {
+        let wo = self.store.work_order(work_order_id).await.ok()??;
+        let project = self.store.project(wo.project_id).await.ok()??;
+        Some(project.execution_level)
+    }
+
     /// Dispatch a run to a connected peer under a fresh lease. The lease is
     /// created **before** the assign call so the node's ack never outruns
     /// the controller's record of the grant; a rejected or failed assign
@@ -841,6 +854,10 @@ impl FleetHost {
             lease_ttl_secs: self.config.lease_ttl_secs,
             max_iterations: req.max_iterations,
             max_tokens: req.max_tokens,
+            // The project's execution level rides the assignment so the
+            // worker gates commands accordingly (ADR 0028); `None` fails
+            // closed to `ask` on the node.
+            execution_level: self.execution_level_for_work_order(req.work_order_id).await,
         };
         let result = conn
             .session
@@ -1303,6 +1320,42 @@ async fn serve_peer(host: Arc<FleetHost>, node_id: String, conn: Arc<PeerConn>) 
                             }
                         }
                     }
+                    method::COMMAND_APPROVAL => {
+                        // A worker wants to run a gated command (ADR 0028).
+                        // The adjudication can block for minutes on the
+                        // operator's decision, so it runs off the session
+                        // loop — heartbeats and lease renewals must keep
+                        // flowing while it waits.
+                        let parsed: Result<CommandApprovalRequest, String> =
+                            serde_json::from_value(request.params.unwrap_or_default())
+                                .map_err(|e| e.to_string());
+                        match parsed {
+                            Ok(req) => {
+                                let session = conn.session.clone();
+                                let orchestrator = orchestrator_model_provider(&host.store).await;
+                                let store = host.store.clone();
+                                tokio::spawn(async move {
+                                    let approve =
+                                        adjudicate_command_approval(&store, orchestrator, &req)
+                                            .await;
+                                    let _ = session.respond(
+                                        request.id,
+                                        serde_json::to_value(CommandApprovalVerdict { approve })
+                                            .expect("verdict is valid JSON"),
+                                    );
+                                });
+                            }
+                            Err(error) => {
+                                let _ = conn.session.respond_err(
+                                    request.id,
+                                    RpcError::new(
+                                        error_code::INVALID_PARAMS,
+                                        format!("malformed command approval: {error}"),
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     other => {
                         let _ = conn.session.respond_err(
                             request.id,
@@ -1381,6 +1434,90 @@ pub struct FleetNodeSummary {
     /// The SSH-style short verification code for the node's identity
     /// (code pairing; `None` for rows without an identity yet).
     pub short_code: Option<String>,
+}
+
+/// The project a run belongs to, via its work order (`None` when the run
+/// cannot be attributed — an unattributable approval request fails closed).
+async fn project_id_for_run(store: &Store, run_id: i64) -> Option<i64> {
+    let run = store.run(run_id).await.ok()??;
+    let wo = store.work_order(run.work_order_id).await.ok()??;
+    Some(wo.project_id)
+}
+
+/// Adjudicate a worker's command-approval request per the project's
+/// execution level (ADR 0028): `allow_all` clears without a record;
+/// `agent_review` puts the command to the coordinator model (falling back
+/// to the operator when no coordinator is configured); `ask` — and every
+/// unresolvable case — goes to the operator through the same notification
+/// channel the local approvers use, polling the store row until decided.
+async fn adjudicate_command_approval(
+    store: &Store,
+    orchestrator: Option<(Arc<dyn ModelProvider>, String)>,
+    req: &CommandApprovalRequest,
+) -> bool {
+    let Some(project_id) = project_id_for_run(store, req.run_id).await else {
+        return false;
+    };
+    let Some(project) = store.project(project_id).await.ok().flatten() else {
+        return false;
+    };
+    match ExecutionLevel::parse(&project.execution_level).unwrap_or_default() {
+        ExecutionLevel::AllowAll => return true,
+        ExecutionLevel::AgentReview => {
+            if let Some((provider, model)) = orchestrator {
+                return ModelReviewApprover::new(provider, model)
+                    .approve(&req.argv, std::path::Path::new(&req.cwd))
+                    .await;
+            }
+            // No coordinator configured to review: fall through to the operator.
+        }
+        ExecutionLevel::Ask => {}
+    }
+
+    // Operator channel: record + first-class notification + poll until the
+    // decision lands (the UI resolves through the manager, which writes the
+    // row and acknowledges the notification).
+    let Ok(approval_id) = store
+        .record_command_approval(req.run_id, project_id, &req.argv, &req.cwd)
+        .await
+    else {
+        return false;
+    };
+    let work_order_id = store
+        .run(req.run_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.work_order_id);
+    let _ = store
+        .record_notification(
+            "command_approval",
+            &format!("Command approval required: {}", req.argv.join(" ")),
+            work_order_id,
+            Some(req.run_id),
+            "command_approval",
+            approval_id,
+        )
+        .await;
+
+    let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            let _ = store.expire_command_approval(approval_id).await;
+            return false;
+        }
+        match store
+            .command_approval_status(approval_id)
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+        {
+            Some("approved") => return true,
+            Some(s) if s != "pending" => return false,
+            _ => tokio::time::sleep(POLL_INTERVAL).await,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2560,5 +2697,233 @@ mod tests {
         // Tests run with discovery disabled: no browser, empty candidate list.
         let (host, _store) = test_host().await;
         assert!(host.discovered().await.is_empty());
+    }
+
+    // ---- command-approval adjudication (ADR 0028) ----
+
+    fn approval_req(run_id: i64) -> CommandApprovalRequest {
+        CommandApprovalRequest {
+            assignment_id: format!("assign-{run_id}-test"),
+            run_id,
+            argv: vec!["rm".into(), "-rf".into(), "build".into()],
+            cwd: "/ws".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn adjudication_honors_the_operator_decision_at_ask_level() {
+        let store = Store::open_in_memory().await.unwrap();
+        let (_wo, run_id) = seeded_run(&store).await;
+        let project = store.active_project().await.unwrap().unwrap();
+        // The default level is `ask`: the request waits on the operator.
+
+        let req = approval_req(run_id);
+        let argv = req.argv.clone();
+        let adjudication = {
+            let store = store.clone();
+            tokio::spawn(async move { adjudicate_command_approval(&store, None, &req).await })
+        };
+
+        // It lands as a pending approval with a first-class notification.
+        let pending = {
+            let mut rows = Vec::new();
+            for _ in 0..250 {
+                rows = store.pending_command_approvals().await.unwrap();
+                if !rows.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            rows
+        };
+        assert_eq!(pending[0].project_id, project.id);
+        assert_eq!(pending[0].argv, argv);
+        assert!(
+            eventually(|| async {
+                store
+                    .pending_notifications()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|n| n.kind == "command_approval" && n.source_id == pending[0].id)
+            })
+            .await,
+            "the request notifies the operator"
+        );
+
+        store
+            .resolve_command_approval(pending[0].id, true)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), adjudication)
+                .await
+                .expect("adjudication completes")
+                .expect("task returns"),
+            "operator approval clears the command"
+        );
+    }
+
+    #[tokio::test]
+    async fn adjudication_denies_when_the_operator_denies() {
+        let store = Store::open_in_memory().await.unwrap();
+        let (_wo, run_id) = seeded_run(&store).await;
+        let req = approval_req(run_id);
+        let adjudication = {
+            let store = store.clone();
+            tokio::spawn(async move { adjudicate_command_approval(&store, None, &req).await })
+        };
+        assert!(
+            eventually(|| async { !store.pending_command_approvals().await.unwrap().is_empty() })
+                .await
+        );
+        let pending = store.pending_command_approvals().await.unwrap();
+        store
+            .resolve_command_approval(pending[0].id, false)
+            .await
+            .unwrap();
+        assert!(
+            !tokio::time::timeout(std::time::Duration::from_secs(5), adjudication)
+                .await
+                .unwrap()
+                .unwrap(),
+            "operator denial refuses the command"
+        );
+    }
+
+    #[tokio::test]
+    async fn adjudication_clears_allow_all_and_refuses_unattributable_runs() {
+        let store = Store::open_in_memory().await.unwrap();
+        let (_wo, run_id) = seeded_run(&store).await;
+        let project = store.active_project().await.unwrap().unwrap();
+        store
+            .set_execution_level(project.id, "allow_all")
+            .await
+            .unwrap();
+
+        assert!(
+            adjudicate_command_approval(&store, None, &approval_req(run_id)).await,
+            "allow_all clears without asking"
+        );
+        assert!(
+            store.pending_command_approvals().await.unwrap().is_empty(),
+            "allow_all records nothing"
+        );
+
+        // An unattributable run fails closed.
+        assert!(!adjudicate_command_approval(&store, None, &approval_req(999)).await);
+    }
+
+    #[tokio::test]
+    async fn adjudication_agent_review_asks_the_coordinator_model() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"APPROVE\"}}]}\n\ndata: [DONE]\n\n",
+                    ),
+            )
+            .mount(&server)
+            .await;
+
+        let store = Store::open_in_memory().await.unwrap();
+        let (_wo, run_id) = seeded_run(&store).await;
+        let project = store.active_project().await.unwrap().unwrap();
+        store
+            .set_execution_level(project.id, "agent_review")
+            .await
+            .unwrap();
+        store
+            .set_setting(crate::manager::ORCH_PROVIDER_KEY, "openai")
+            .await
+            .unwrap();
+        store
+            .set_setting(crate::manager::ORCH_BASE_URL_KEY, &server.uri())
+            .await
+            .unwrap();
+        store
+            .set_setting(crate::manager::ORCH_MODEL_KEY, "orch-model")
+            .await
+            .unwrap();
+
+        let orchestrator = crate::manager::orchestrator_model_provider(&store).await;
+        assert!(
+            orchestrator.is_some(),
+            "the coordinator resolves from settings"
+        );
+        assert!(
+            adjudicate_command_approval(&store, orchestrator, &approval_req(run_id)).await,
+            "an APPROVE verdict clears the command"
+        );
+        assert!(
+            store.pending_command_approvals().await.unwrap().is_empty(),
+            "the model verdict bypasses the operator"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_carries_the_projects_execution_level() {
+        let (host, store) = test_host().await;
+        let identity = NodeIdentity::generate();
+        host.pair("workshop", &identity.node_id(), "ws://127.0.0.1:1")
+            .await
+            .unwrap();
+        let session = connect_node(&host.bound_url(), &identity).await;
+
+        // A fake node that captures the assignment, then acks it.
+        let (tx, rx) = tokio::sync::oneshot::channel::<Assignment>();
+        let capture = session.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = capture.next_incoming().await {
+                let Incoming::Request(request) = incoming else {
+                    continue;
+                };
+                if request.method != method::ASSIGN {
+                    continue;
+                }
+                let assignment: Assignment =
+                    serde_json::from_value(request.params.unwrap_or_default()).unwrap();
+                let ack = serde_json::to_value(AssignmentAck {
+                    assignment_id: assignment.assignment_id.clone(),
+                    lease_id: assignment.assignment_id.clone(),
+                    lease_expires_in_secs: assignment.lease_ttl_secs,
+                })
+                .unwrap();
+                let _ = capture.respond(request.id, ack);
+                let _ = tx.send(assignment);
+                return; // one assignment is all this test needs
+            }
+        });
+        let node_id = identity.node_id();
+        assert!(
+            eventually(|| async { host.connected_nodes().await.contains(&node_id) }).await,
+            "peer registers as connected"
+        );
+
+        let (order_id, run_id) = seeded_run(&store).await;
+        let project = store.active_project().await.unwrap().unwrap();
+        store
+            .set_execution_level(project.id, "allow_all")
+            .await
+            .unwrap();
+
+        let _assignment_id = host
+            .dispatch(&node_id, dispatch_req(run_id, order_id))
+            .await
+            .unwrap();
+        let assignment = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .expect("assignment arrives")
+            .unwrap();
+        assert_eq!(
+            assignment.execution_level.as_deref(),
+            Some("allow_all"),
+            "the project's level rides the assignment"
+        );
     }
 }
