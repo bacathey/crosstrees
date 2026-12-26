@@ -7,6 +7,7 @@
 
 pub mod anthropic;
 pub mod budgets;
+pub mod engine;
 pub mod error;
 pub mod hf;
 pub mod openai;
@@ -17,6 +18,10 @@ pub mod types;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
 pub use budgets::{ProviderBudget, RunBudget};
+pub use engine::{
+    all_engine_status, detect_engine_for_model, EngineKind, EngineManager, EngineStatus,
+    EngineUpdate, StartEngineOptions, UpdateFeed, LLAMA_CPP_DEFAULT_PORT,
+};
 pub use error::HarnessError;
 pub use hf::{HfClient, HfModel, HfModelFile};
 pub use openai::{OpenAiConfig, OpenAiProvider};
