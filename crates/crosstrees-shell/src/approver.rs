@@ -206,3 +206,133 @@ impl CommandApprover for ModelReviewApprover {
         verdict
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosstrees_harness::{HarnessError, Health, ModelInfo};
+    use futures::StreamExt;
+
+    /// A provider that answers every completion with one fixed word.
+    struct FixedReplyProvider(&'static str);
+
+    #[async_trait]
+    impl ModelProvider for FixedReplyProvider {
+        fn id(&self) -> &str {
+            "fixed"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "stub".into(),
+            }
+        }
+        fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            let reply = self.0;
+            futures::stream::iter(vec![
+                Ok(StreamEvent::ContentDelta(reply.into())),
+                Ok(StreamEvent::Done),
+            ])
+            .boxed()
+        }
+    }
+
+    async fn fixture() -> (Store, i64, i64) {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store.create_work_order(project.id, "work").await.unwrap();
+        let run = store.create_run(wo.id).await.unwrap();
+        (store, run.id, project.id)
+    }
+
+    #[tokio::test]
+    async fn approve_verdict_lands_on_the_ledger_audited() {
+        let (store, run_id, project_id) = fixture().await;
+        let approver = ModelReviewApprover::audited(
+            Arc::new(FixedReplyProvider("APPROVE")),
+            "m".into(),
+            store.clone(),
+            run_id,
+            project_id,
+        );
+        let argv = vec!["cargo".to_string(), "test".into()];
+        assert!(approver.approve(&argv, std::path::Path::new("/ws")).await);
+
+        let ledger = store.command_approvals_for_run(run_id).await.unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].status, "approved");
+        assert_eq!(ledger[0].argv, argv);
+
+        let audit = store.list_audit(50).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "command_approved")
+            .expect("the verdict is audited");
+        assert_eq!(entry.actor, "coordinator_model");
+    }
+
+    #[tokio::test]
+    async fn deny_and_garbled_replies_refuse_and_audit() {
+        // An explicit DENY.
+        let (store, run_id, project_id) = fixture().await;
+        let approver = ModelReviewApprover::audited(
+            Arc::new(FixedReplyProvider("DENY")),
+            "m".into(),
+            store.clone(),
+            run_id,
+            project_id,
+        );
+        assert!(
+            !approver
+                .approve(&["ls".into()], std::path::Path::new("/ws"))
+                .await
+        );
+        let ledger = store.command_approvals_for_run(run_id).await.unwrap();
+        assert_eq!(ledger[0].status, "denied");
+        let audit = store.list_audit(50).await.unwrap();
+        assert!(audit.iter().any(|e| e.kind == "command_denied"));
+
+        // A garbled reply fails closed the same way.
+        let (store2, run2, project2) = fixture().await;
+        let approver2 = ModelReviewApprover::audited(
+            Arc::new(FixedReplyProvider("perhaps, maybe")),
+            "m".into(),
+            store2.clone(),
+            run2,
+            project2,
+        );
+        assert!(
+            !approver2
+                .approve(&["ls".into()], std::path::Path::new("/ws"))
+                .await
+        );
+        let ledger2 = store2.command_approvals_for_run(run2).await.unwrap();
+        assert_eq!(ledger2[0].status, "denied");
+    }
+
+    #[tokio::test]
+    async fn unaudited_reviewer_stays_stateless() {
+        let (store, run_id, _project_id) = fixture().await;
+        let approver =
+            ModelReviewApprover::new(Arc::new(FixedReplyProvider("APPROVE")), "m".into());
+        assert!(
+            approver
+                .approve(&["ls".into()], std::path::Path::new("/ws"))
+                .await
+        );
+        assert!(
+            store
+                .command_approvals_for_run(run_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "no ledger wiring, no rows"
+        );
+        assert!(store.list_audit(50).await.unwrap().is_empty());
+    }
+}
