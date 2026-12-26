@@ -791,6 +791,79 @@ async fn dispatch_fleet(
     host.dispatch_ready_orders(limit.map(|n| n as usize)).await
 }
 
+// -------------------------------------------------------- cloud workers
+
+/// Cloud workers registered for this installation (worker setup page):
+/// provider endpoints the operator authorized to execute project work.
+#[tauri::command]
+async fn cloud_workers(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::fleet::CloudWorkerRow>, String> {
+    manager
+        .store()
+        .list_cloud_workers()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Register (or refresh) a cloud worker endpoint. Idempotent per
+/// (provider, base_url, model); audited (the API key is never in the
+/// audit payload).
+#[tauri::command]
+async fn cloud_worker_add(
+    manager: State<'_, RunManager>,
+    label: String,
+    provider: String,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+) -> Result<i64, String> {
+    let label = label.trim();
+    let base_url = base_url.trim();
+    let model = model.trim();
+    if label.is_empty() || base_url.is_empty() || model.is_empty() {
+        return Err("label, base URL, and model are required".into());
+    }
+    if provider != "openai" && provider != "anthropic" {
+        return Err(format!("unknown provider: {provider}"));
+    }
+    let store = manager.store();
+    let id = store
+        .add_cloud_worker(label, &provider, base_url, api_key.as_deref(), model)
+        .await
+        .map_err(|e| e.to_string())?;
+    store
+        .append_audit(
+            "operator",
+            "cloud_worker_added",
+            &serde_json::json!({ "id": id, "label": label, "provider": provider, "base_url": base_url, "model": model }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Remove a cloud worker registration. Audited.
+#[tauri::command]
+async fn cloud_worker_remove(manager: State<'_, RunManager>, id: i64) -> Result<bool, String> {
+    let store = manager.store();
+    let removed = store
+        .remove_cloud_worker(id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if removed {
+        store
+            .append_audit(
+                "operator",
+                "cloud_worker_removed",
+                &serde_json::json!({ "id": id }),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -861,7 +934,10 @@ pub fn run() {
             fleet_unpair,
             get_fleet_settings,
             set_fleet_settings,
-            dispatch_fleet
+            dispatch_fleet,
+            cloud_workers,
+            cloud_worker_add,
+            cloud_worker_remove
         ])
         .setup(|app| {
             let config = manager::default_config();

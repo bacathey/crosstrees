@@ -43,6 +43,26 @@ pub struct NodeRow {
     pub created_at: String,
 }
 
+/// A cloud worker registration: a provider endpoint the operator has
+/// authorized to execute project work (worker setup page).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CloudWorkerRow {
+    /// Row id.
+    pub id: i64,
+    /// Human label from registration.
+    pub label: String,
+    /// `openai` | `anthropic` (schema check).
+    pub provider: String,
+    /// The provider's base URL.
+    pub base_url: String,
+    /// API key, stored locally (ADR 0015 posture); NULL = no auth needed.
+    pub api_key: Option<String>,
+    /// The model identifier served at the endpoint.
+    pub model: String,
+    /// When the registration was created.
+    pub created_at: String,
+}
+
 /// A lease row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeaseRow {
@@ -70,6 +90,7 @@ const NODE_COLS: &str =
     "id, kind, label, endpoint, status, node_id, capabilities, last_heartbeat_at, created_at";
 const LEASE_COLS: &str =
     "id, run_id, node_id, lease_id, assignment_id, status, expires_at, renewed_at, created_at";
+const CLOUD_COLS: &str = "id, label, provider, base_url, api_key, model, created_at";
 
 /// A SQLite `datetime('now', <modifier>)` modifier for a TTL in seconds.
 /// Negative TTLs ("already lapsed") need the '-' modifier spelled correctly;
@@ -92,6 +113,18 @@ fn node_from_row(row: &sqlx::sqlite::SqliteRow) -> NodeRow {
         node_id: row.get("node_id"),
         capabilities: row.get("capabilities"),
         last_heartbeat_at: row.get("last_heartbeat_at"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn cloud_from_row(row: &sqlx::sqlite::SqliteRow) -> CloudWorkerRow {
+    CloudWorkerRow {
+        id: row.get("id"),
+        label: row.get("label"),
+        provider: row.get("provider"),
+        base_url: row.get("base_url"),
+        api_key: row.get("api_key"),
+        model: row.get("model"),
         created_at: row.get("created_at"),
     }
 }
@@ -320,5 +353,55 @@ impl Store {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    // ---- cloud workers (registration, not pairing: no wire identity) ----
+
+    /// Register a cloud worker endpoint. Idempotent per
+    /// (provider, base_url, model) — re-registering refreshes the label and
+    /// API key instead of duplicating (pairing-style idempotence).
+    pub async fn add_cloud_worker(
+        &self,
+        label: &str,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+        model: &str,
+    ) -> Result<i64, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO cloud_workers (label, provider, base_url, api_key, model) \
+             VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (provider, base_url, model) DO UPDATE SET \
+                 label = excluded.label, \
+                 api_key = excluded.api_key \
+             RETURNING id",
+        )
+        .bind(label)
+        .bind(provider)
+        .bind(base_url)
+        .bind(api_key)
+        .bind(model)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.get("id"))
+    }
+
+    /// Every registered cloud worker, oldest first.
+    pub async fn list_cloud_workers(&self) -> Result<Vec<CloudWorkerRow>, StoreError> {
+        let rows = sqlx::query(audited(format!(
+            "SELECT {CLOUD_COLS} FROM cloud_workers ORDER BY id"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(cloud_from_row).collect())
+    }
+
+    /// Remove a cloud worker registration. Returns whether a row was removed.
+    pub async fn remove_cloud_worker(&self, id: i64) -> Result<bool, StoreError> {
+        let result = sqlx::query("DELETE FROM cloud_workers WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 }

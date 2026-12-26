@@ -85,6 +85,70 @@ async fn pairing_is_idempotent_and_revocable() {
 }
 
 #[tokio::test]
+async fn cloud_worker_registry_adds_lists_and_removes() {
+    let s = store().await;
+    let id = s
+        .add_cloud_worker(
+            "gpt-4o cloud",
+            "openai",
+            "https://api.openai.com/v1",
+            Some("sk-test"),
+            "gpt-4o",
+        )
+        .await
+        .unwrap();
+    assert!(id > 0);
+
+    // Idempotence: the same endpoint+model refreshes label/key, never duplicates.
+    let same = s
+        .add_cloud_worker(
+            "renamed",
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            "gpt-4o",
+        )
+        .await
+        .unwrap();
+    assert_eq!(id, same);
+    let list = s.list_cloud_workers().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].label, "renamed");
+    assert_eq!(list[0].provider, "openai");
+    assert_eq!(list[0].api_key, None);
+    assert_eq!(list[0].model, "gpt-4o");
+
+    // A different model at the same endpoint is its own registration.
+    s.add_cloud_worker(
+        "o-series",
+        "openai",
+        "https://api.openai.com/v1",
+        None,
+        "o3",
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.list_cloud_workers().await.unwrap().len(), 2);
+
+    // Removal is explicit and reports whether a row went away.
+    assert!(s.remove_cloud_worker(id).await.unwrap());
+    assert!(!s.remove_cloud_worker(id).await.unwrap());
+    let remaining = s.list_cloud_workers().await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].model, "o3");
+}
+
+#[tokio::test]
+async fn cloud_worker_rejects_an_unknown_provider() {
+    let s = store().await;
+    let err = s
+        .add_cloud_worker("bad", "gemini", "https://example.test", None, "m")
+        .await;
+    assert!(err.is_err(), "schema check rejects unknown providers");
+    assert!(s.list_cloud_workers().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn heartbeats_and_capabilities_update_the_registry() {
     let s = store().await;
     let id = s.pair_node("peer", "box", "id-1", None).await.unwrap();
