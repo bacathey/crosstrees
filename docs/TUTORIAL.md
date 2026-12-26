@@ -12,12 +12,16 @@ If you only read one section, read [Step 6](#6-run-the-work-order).
   **pnpm** (`corepack enable`), and the Tauri Linux system packages
   (webkit2gtk et al. — see [DEPENDENCIES.md](DEPENDENCIES.md)).
 - **A model**, either:
-  - a local OpenAI-compatible server (e.g. Ollama at
-    `http://localhost:11434/v1`) — no API key needed; or
-  - an Anthropic API key.
+  - a local engine — crosstrees detects Ollama, llama.cpp and LM Studio on
+    your machine and can start them for you (ADR 0029). With llama.cpp
+    (`llama-server` on your PATH) crosstrees hosts GGUF model files
+    directly; no API key needed; or
+  - an Anthropic/OpenAI API key.
 
-  You do **not** need to run Ollama separately if you have an API key —
-  the provider is configurable in the app (Step 2).
+  You do **not** need to run an engine separately if you have an API key —
+  the provider is configurable in the app (Step 2). Engines you already run
+  yourself are detected and used as-is; crosstrees only stops the engines
+  it started.
 
 ## 1. Start the app
 
@@ -41,14 +45,20 @@ navigation; Back/Next move between steps:
 1. **Choose the coordination model** — the model that handles planning,
    steering and project management. Pick **Use a local model** (choose a
    model file on disk — crosstrees hosts it) or **Use a cloud provider**:
-   - **Provider**: `openai` for any OpenAI-compatible server (Ollama, LM
-     Studio, vLLM…) or `anthropic` for Claude.
-   - **Base URL**: e.g. `http://localhost:11434/v1` for Ollama.
-   - **API key**: only for providers that need one.
+   - **Engine** (local): pick the engine that serves the model — Ollama,
+     llama.cpp, LM Studio, or a custom OpenAI-compatible endpoint. Engines
+     that are installed show their version; running engines show a running
+     badge; crosstrees can Start the ones it can host. The default is
+     crosstrees-hosted llama.cpp.
+   - **Provider** (cloud): `openai` for any OpenAI-compatible server or
+     `anthropic` for Claude, with its Base URL and (only when needed) API
+     key.
    - **Model**: for a local file the model is named by the file itself —
      the filename minus its extension — and the file's path is shown
      beneath it; for cloud providers, type the model name (e.g. a Claude
      model name).
+   - **Test connection** probes the endpoint, auto-detects the harness
+     interface, and reports which engine serves the model.
 2. **Confirm the work model** — by default work runs on the coordination
    model; pick **Use a different local model** to choose another model file
    for the actual work. The choice is saved with the project's run settings.

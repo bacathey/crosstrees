@@ -48,7 +48,8 @@ Format note: **ratified (operator decision, grilling Round 1 Q8, 2026-12-21)** �
 | Connection | Direction | Auth | Phase | Notes |
 |---|---|---|---|---|
 | Cloud provider APIs (Anthropic, OpenAI, …) | outbound HTTPS | Operator's API keys (keychain), account-labeled configs (ADR 0015) | 1 | KYC/account verification is the operator's responsibility; documented per provider |
-| Local engine endpoints (Ollama, llama.cpp server, LM Studio) | outbound HTTP (localhost/LAN) | Local, usually none | 1 | Local-first default posture (ADR 0015) |
+| Local engine endpoints (Ollama, llama.cpp server, LM Studio) | outbound HTTP (localhost/LAN) | Local, usually none | 1 | Local-first default posture (ADR 0015); engines are detected and — when crosstrees starts them — spawned from engine binaries the operator installed (`ollama`, `llama-server`, `lms`; ADR 0029) |
+| Engine release feeds (GitHub: `ollama/ollama`, `ggml-org/llama.cpp`) | outbound HTTPS | None (rate-limit-safe redirect resolution, API fallback) | 4 | Advisory update checks only; crosstrees never installs updates (ADR 0029) |
 | Hugging Face Hub API (`huggingface.co/api`) | outbound HTTPS | None (public search/metadata) | 1 | Model discovery in the local model picker; backend-routed (`hf_search_models`/`hf_model_files`), no webview calls, no auth for public repos |
 | Peer Crosstrees nodes | bidirectional, encrypted + mutually authenticated (ADR 0016) | Pairing-established node identities | 3 | No plaintext mode; revocable identities |
 | Git hosts (GitHub, etc.) | outbound HTTPS | Operator credentials / `gh` CLI | deferred | v1 landing is local PRs (ADR 0023, operator directive): no forge integration. Ref watching (triggers) uses local git only |
