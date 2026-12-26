@@ -151,11 +151,14 @@ drifted into conflict the PR simply stays open for manual reconciliation.
 ## 8. Blockers and notifications
 
 Work that needs you raises a **notification** — the bell in the sidebar
-header shows the pending count and lists events (blockers, review gates,
-plan approvals, firewall blocks). Newly raised events also arrive as
-**desktop notifications** (delivery is on by default; turn it off in the
-bell panel; silently degrades when no notification server is present).
-Clicking an event jumps to the linked work order.
+header shows the pending count and opens the **docked right panel**,
+where the feed lists events (blockers, review gates, plan approvals,
+firewall blocks). That panel is the app's one auxiliary surface: the
+project-setup checklist and source diffs dock there too. Newly raised
+events also arrive as **desktop notifications** (delivery is on by
+default; turn it off in the panel; silently degrades when no
+notification server is present). Clicking an event jumps to the linked
+work order.
 
 Operator-actionable items are decided under **Coordinator → Decisions**:
 clarification questions (they gate the ready queue until answered),
@@ -164,7 +167,7 @@ resource waits (with an audited override), and review gates.
 ## 9. What's next
 
 - **Changes** view — in-flight source diffs that haven't landed yet (each
-  opens in a minimizable right-hand column), the
+  opens in the docked right panel), the
   local pull-request queue, and the branch-policy report with the
   PR/sync/merge history.
 - **Statistics** — estimates vs. actuals, burn-down, risk signals.
