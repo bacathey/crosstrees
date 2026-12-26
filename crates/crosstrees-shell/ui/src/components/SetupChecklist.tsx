@@ -9,7 +9,8 @@ export type SetupStep =
   | "work-model"
   | "workers"
   | "notifications"
-  | "grilling";
+  | "grilling"
+  | "work-plan";
 
 interface ChecklistStep {
   id: SetupStep;
@@ -75,6 +76,12 @@ export default function SetupChecklist({
             description: "Describe your project and let the coordinator shape it into a plan",
             complete: completedSteps.has("grilling"),
           },
+          {
+            id: "work-plan",
+            title: "Build work plan",
+            description: "Shape phases, features, priorities and estimates that populate the boards",
+            complete: completedSteps.has("work-plan"),
+          },
         ]);
       } catch (e) {
         console.error("Failed to load checklist status:", e);
@@ -108,6 +115,12 @@ export default function SetupChecklist({
             id: "grilling",
             title: "Project grilling",
             description: "Describe your project and let the coordinator shape it into a plan",
+            complete: false,
+          },
+          {
+            id: "work-plan",
+            title: "Build work plan",
+            description: "Shape phases, features, priorities and estimates that populate the boards",
             complete: false,
           },
         ]);

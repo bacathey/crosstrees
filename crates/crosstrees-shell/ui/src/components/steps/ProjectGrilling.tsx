@@ -1,7 +1,8 @@
-// Step 4: Project grilling — the chat interface for describing the project.
+// Step 5: Project grilling — the chat interface for describing the project.
 // The most "traditional chat window" moment of setup: the operator describes
-// the project, the coordinator shapes it into a plan. The dashboard takes
-// over as soon as the conversation produces content.
+// the project, the coordinator shapes the answers into application
+// documentation. Finishing the conversation moves on to building the work
+// plan, the wizard's final step.
 import { useEffect, useRef, useState } from "react";
 import { fetchOrchestratorSettings, sendDirective } from "../../api";
 
@@ -12,11 +13,8 @@ interface ChatLine {
 
 export default function ProjectGrilling({
   onComplete,
-  onReply,
 }: {
   onComplete: () => void;
-  /** Fired after each coordinator reply (the project view re-checks content). */
-  onReply?: () => void;
 }) {
   const [lines, setLines] = useState<ChatLine[]>([]);
   const [input, setInput] = useState("");
@@ -52,11 +50,9 @@ export default function ProjectGrilling({
     try {
       const answer = await sendDirective(text);
       setLines((prev) => [...prev, { role: "coordinator", text: answer }]);
-      // The conversation has begun: the grilling step is complete. The
-      // project view re-checks for content and flips to the dashboard as
-      // soon as the coordinator has produced a plan or work orders.
+      // The conversation has begun: the grilling step is complete and the
+      // wizard moves on to building the work plan from what was described.
       onComplete();
-      onReply?.();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -78,9 +74,9 @@ export default function ProjectGrilling({
   return (
     <div className="grilling-step">
       <p className="view-note">
-        <strong>Describe your project.</strong> The coordinator will ask questions to shape
-        your project into a plan. The dashboard and board will appear as soon as there's
-        something to show.
+        <strong>Describe your project.</strong> The coordinator will ask questions and
+        shape your answers into the project's application docs. When the conversation
+        feels right, continue to building the work plan.
       </p>
 
       {error !== null && (

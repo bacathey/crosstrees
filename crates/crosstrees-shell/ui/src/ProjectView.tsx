@@ -3,9 +3,10 @@
 // coordinator as the steering surface and everything else as observability.
 //
 // A project with nothing in it yet (no plan, no work orders) gets the
-// setup wizard instead: model choices, workers and the grilling chat, one
-// step at a time, no dashboard clutter. The moment the coordinator's
-// conversation produces content, the standard dashboard and menu take over.
+// setup wizard instead: model choices, workers, the grilling chat and the
+// work-plan build-out, one step at a time, no dashboard clutter. The wizard
+// persists until its final step completes (or the operator skips it) —
+// content appearing mid-conversation no longer flips the surface.
 // App keys this component by project id, so switching projects remounts
 // everything — context switches are absolute.
 import { useCallback, useEffect, useState } from "react";
@@ -57,6 +58,8 @@ export default function ProjectView({
   const [empty, setEmpty] = useState(false);
   // "Skip setup" reveals the standard surface for this session anyway.
   const [skipped, setSkipped] = useState(false);
+  // The wizard stays until its final step (work-plan build-out) completes.
+  const [wizardDone, setWizardDone] = useState(false);
 
   const check = useCallback(async () => {
     try {
@@ -73,14 +76,6 @@ export default function ProjectView({
     void check();
   }, [check]);
 
-  // While the project is empty, watch for the grilling to produce content —
-  // the coordinator may create a plan or work orders mid-conversation.
-  useEffect(() => {
-    if (checking || !empty || skipped) return;
-    const timer = setInterval(() => void check(), 5000);
-    return () => clearInterval(timer);
-  }, [checking, empty, skipped, check]);
-
   if (checking) {
     return (
       <section className="project-view" data-project={projectName}>
@@ -91,13 +86,12 @@ export default function ProjectView({
     );
   }
 
-  if (empty && !skipped) {
+  if (empty && !skipped && !wizardDone) {
     return (
       <section className="project-view" data-project={projectName}>
         <ProjectSetupWizard
           projectName={projectName}
-          onReply={() => void check()}
-          onComplete={() => void check()}
+          onComplete={() => setWizardDone(true)}
           footerExtra={
             <button
               className="link-button"

@@ -47,4 +47,16 @@ describe("SetupChecklist", () => {
     expect(grilling.querySelector(".step-check")).toBeNull();
     expect(grilling.querySelector(".step-icon")?.textContent).toBe("▶");
   });
+
+  it("includes the work-plan build-out step after grilling", async () => {
+    render(
+      <SetupChecklist
+        currentStep="work-plan"
+        completedSteps={new Set<SetupStep>(["grilling"])}
+      />,
+    );
+    const workPlan = await screen.findByTestId("checklist-work-plan");
+    expect(workPlan.textContent).toContain("Build work plan");
+    expect(workPlan.querySelector(".step-icon")?.textContent).toBe("▶");
+  });
 });

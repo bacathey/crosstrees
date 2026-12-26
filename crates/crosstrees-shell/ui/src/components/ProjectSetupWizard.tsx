@@ -12,6 +12,7 @@ import WorkModelSetup from "./steps/WorkModelSetup";
 import WorkerSetup from "./steps/WorkerSetup";
 import NotificationSetup from "./steps/NotificationSetup";
 import ProjectGrilling from "./steps/ProjectGrilling";
+import WorkPlanSetup from "./steps/WorkPlanSetup";
 
 const STEPS: { id: SetupStep; title: string }[] = [
   { id: "coordinator-model", title: "Choose coordination model" },
@@ -19,18 +20,16 @@ const STEPS: { id: SetupStep; title: string }[] = [
   { id: "workers", title: "Setup additional workers" },
   { id: "notifications", title: "Set up notifications" },
   { id: "grilling", title: "Project grilling" },
+  { id: "work-plan", title: "Build work plan" },
 ];
 
 export default function ProjectSetupWizard({
   projectName,
-  onReply,
   onComplete,
   footerExtra,
 }: {
   projectName: string;
-  /** Fired after each coordinator reply during grilling (content re-check). */
-  onReply?: () => void;
-  /** Fired when the wizard's final step (grilling) completes. */
+  /** Fired when the wizard's final step (building the work plan) completes. */
   onComplete?: () => void;
   /** Optional action rendered right-justified in the footer nav row. */
   footerExtra?: ReactNode;
@@ -70,14 +69,15 @@ export default function ProjectSetupWizard({
 
   const markComplete = (step: SetupStep) => {
     setCompletedSteps((prev) => new Set([...prev, step]));
-    if (step === "grilling") {
+    // Completing a step advances to the next one right away; completed steps
+    // remain navigable via the checklist or the Back button. Completing the
+    // final step ends the wizard.
+    const idx = STEPS.findIndex((s) => s.id === step);
+    if (idx === STEPS.length - 1) {
       onComplete?.();
       return;
     }
-    // Completing a step advances to the next one right away; completed steps
-    // remain navigable via the checklist or the Back button.
-    const idx = STEPS.findIndex((s) => s.id === step);
-    if (idx >= 0 && idx < STEPS.length - 1) {
+    if (idx >= 0) {
       setCurrentStep(STEPS[idx + 1].id);
     }
   };
@@ -108,7 +108,10 @@ export default function ProjectSetupWizard({
             <NotificationSetup onComplete={() => markComplete("notifications")} />
           )}
           {currentStep === "grilling" && (
-            <ProjectGrilling onComplete={() => markComplete("grilling")} onReply={onReply} />
+            <ProjectGrilling onComplete={() => markComplete("grilling")} />
+          )}
+          {currentStep === "work-plan" && (
+            <WorkPlanSetup onComplete={() => markComplete("work-plan")} />
           )}
         </div>
 
