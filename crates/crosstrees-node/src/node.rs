@@ -771,6 +771,60 @@ mod tests {
         }
     }
 
+    /// A provider that runs two `run_command` commands — one per turn — and
+    /// answers in prose after: `echo approved-work` then `echo denied-work`.
+    /// The stub controller approves the first and denies the second (its
+    /// verdict keys on the argv content), so the test observes both wire
+    /// verdicts of the ADR 0028 approval channel.
+    struct CommandingProvider {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ModelProvider for CommandingProvider {
+        fn id(&self) -> &str {
+            "commanding"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "stub".into(),
+            }
+        }
+        fn complete(
+            &self,
+            _req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (call_id, name) = match call {
+                0 => ("c1", "echo approved-work"),
+                1 => ("c2", "echo denied-work"),
+                _ => {
+                    return futures::stream::iter(vec![
+                        Ok(StreamEvent::ContentDelta("commands settled".into())),
+                        Ok(StreamEvent::Done),
+                    ])
+                    .boxed();
+                }
+            };
+            futures::stream::iter(vec![
+                Ok(StreamEvent::ToolCallStart {
+                    index: 0,
+                    call_id: Some(call_id.into()),
+                    name: Some("run_command".into()),
+                }),
+                Ok(StreamEvent::ToolCallArgumentsDelta {
+                    index: 0,
+                    arguments: json!({"argv": ["sh", "-c", name]}).to_string(),
+                }),
+                Ok(StreamEvent::Done),
+            ])
+            .boxed()
+        }
+    }
+
     /// A provider that blocks every completion until the watch is set — the
     /// run stays live so controls can be exercised against it. The test holds
     /// the sender side and releases the gate when it wants the run to end.
@@ -963,6 +1017,25 @@ mod tests {
                                         }
                                     }
                                 }
+                                method::COMMAND_APPROVAL => {
+                                    // ADR 0028: a gated command arrives over
+                                    // the wire. The stub's verdict keys on the
+                                    // command content — anything carrying
+                                    // "denied" is refused, everything else is
+                                    // approved.
+                                    let parsed: CommandApprovalRequest =
+                                        serde_json::from_value(
+                                            request.params.unwrap_or_default(),
+                                        )
+                                        .unwrap();
+                                    let approve =
+                                        !parsed.argv.iter().any(|a| a.contains("denied"));
+                                    let _ = session.respond(
+                                        request.id,
+                                        serde_json::to_value(CommandApprovalVerdict { approve })
+                                            .expect("verdict is valid JSON"),
+                                    );
+                                }
                                 other => {
                                     let _ = session.respond_err(
                                         request.id,
@@ -1135,6 +1208,76 @@ mod tests {
             .expect("node notices the closed session")
             .expect("node task joins");
         assert!(outcome.is_err(), "closed session surfaces as an error");
+    }
+
+    #[tokio::test]
+    async fn gated_commands_are_adjudicated_over_the_wire() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        test_repo(repo_dir.path()).await;
+        let workspaces = tempfile::tempdir().unwrap();
+
+        let listener = Listener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let identity = NodeIdentity::generate();
+        let (mut events, cmds, controller) = spawn_controller(listener, identity.clone(), false);
+        let node = start_node(
+            url,
+            identity.clone(),
+            workspaces.path(),
+            Arc::new(CommandingProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+
+        // `execution_level: None` (an older controller's assignment) fails
+        // closed to `ask`: every command travels to the controller (ADR 0028).
+        let _ack = assign(&cmds, repo_dir.path(), 77).await;
+
+        let collected = collect_until_finished(&mut events).await;
+        assert_ordered_seq(&collected);
+
+        fn tool_result<'a>(events: &'a [WireRunEvent], call_id: &str) -> Option<&'a WireRunEvent> {
+            events.iter().find(|e| {
+                matches!(
+                    &e.event,
+                    RunEventKind::ToolResult { call_id: id, .. } if id == call_id
+                )
+            })
+        }
+
+        match &tool_result(&collected, "c1")
+            .expect("first command's result")
+            .event
+        {
+            RunEventKind::ToolResult {
+                ok: true, output, ..
+            } => {
+                assert!(output.contains("approved-work"), "{output}");
+                assert!(output.contains("exit=0"), "{output}");
+            }
+            other => panic!("the approved command executed: {other:?}"),
+        }
+        match &tool_result(&collected, "c2")
+            .expect("second command's result")
+            .event
+        {
+            RunEventKind::ToolResult {
+                ok: false, output, ..
+            } => {
+                assert!(output.contains("refused"), "{output}");
+            }
+            other => panic!("the denied command was refused: {other:?}"),
+        }
+        match &collected.last().expect("RunFinished last").event {
+            RunEventKind::RunFinished {
+                outcome: WireOutcome::FinalAnswer { content },
+            } => assert!(content.contains("commands settled"), "{content}"),
+            other => panic!("expected FinalAnswer, got {other:?}"),
+        }
+
+        drop(cmds);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), node).await;
     }
 
     #[tokio::test]
