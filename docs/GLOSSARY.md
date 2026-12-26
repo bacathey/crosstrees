@@ -61,6 +61,9 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 
 ## Mechanics
 
+- **Sandbox root** — a project's own directory; all of the project's runs work inside it and file manipulation is confined to it. Every new project gets one under `~/.crosstrees/projects/`, git-initialised; the operator may point a project at an existing repo instead (ADR 0028).
+- **Execution level** — a project-scoped gate on `run_command`: *ask every time* (default, fail closed — the operator approves each command), *review with agent* (the coordinator model issues an APPROVE/DENY verdict), or *allow all* (ungated). The destructive-op guard applies at every level (ADR 0028).
+- **Command approval** — a persisted request for the operator's decision on a gated command, surfaced first-class in the notifications panel; the tool layer blocks on the decision, and the store row is the source of truth so decisions survive restarts (ADR 0028).
 - **Spike** — a time-boxed exploratory work order that produces findings and decisions rather than merged code (ADR 0008).
 - **Worktree** — a dedicated git worktree per run; agents never touch the operator's working tree.
 - **Feature branch policy** — every run commits to its own feature branch in a managed worktree; protected branches accept merges only via pull request (ADR 0006).
