@@ -19,7 +19,7 @@ import {
   type PeerStatus,
   type ProjectRow,
 } from "./api";
-import NotificationBell from "./NotificationBell";
+import { NotificationBell } from "./NotificationBell";
 
 export default function Sidebar({
   projects,
@@ -27,7 +27,8 @@ export default function Sidebar({
   onProjectsChanged,
   onSelect,
   onAddWorker,
-  onOpenWorkOrder,
+  notifCount,
+  onToggleNotifications,
   onOpenSettings,
 }: {
   projects: ProjectRow[];
@@ -36,8 +37,10 @@ export default function Sidebar({
   onProjectsChanged: () => Promise<ProjectRow[]>;
   onSelect: (id: number) => void;
   onAddWorker: () => void;
-  /** Jump to the board when a notification links to a work order. */
-  onOpenWorkOrder: (workOrderId: number) => void;
+  /** Pending-notification count for the bell badge. */
+  notifCount: number;
+  /** Open the docked right panel on its notifications tab. */
+  onToggleNotifications: () => void;
   /** Open the settings overlay (engines, ADR 0029). */
   onOpenSettings: () => void;
 }) {
@@ -202,7 +205,10 @@ export default function Sidebar({
     <aside className="sidebar" data-testid="sidebar">
       <div className="sidebar-header">
         <strong>Projects</strong>
-        <NotificationBell onOpenWorkOrder={onOpenWorkOrder} />
+        <NotificationBell
+          count={notifCount}
+          onToggle={onToggleNotifications}
+        />
         <button
           data-testid="new-project-toggle"
           onClick={() => setShowNew((v) => !v)}

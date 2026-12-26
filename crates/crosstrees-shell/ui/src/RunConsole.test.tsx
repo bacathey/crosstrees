@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import RunConsole, { foldEvents } from "./RunConsole";
+import { RightPanelHost } from "./components/RightPanel";
 import type { RunEvent } from "./api";
 
 function ev(seq: number, kind: string, payload: Record<string, unknown>): RunEvent {
@@ -323,7 +324,11 @@ describe("RunConsole", () => {
       return null;
     });
 
-    render(<RunConsole />);
+    render(
+      <RightPanelHost>
+        <RunConsole />
+      </RightPanelHost>,
+    );
     fillForm("t");
     fireEvent.click(screen.getByRole("button", { name: /start run/i }));
     await waitFor(() =>

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { defaultRoute, invokeMock, order, pullRequest } from "../testHelpers";
+import { RightPanelHost } from "../components/RightPanel";
 import ChangesView from "./ChangesView";
 
 beforeEach(() => {
@@ -25,7 +26,11 @@ describe("ChangesView", () => {
   });
 
   it("fetches the latest implement diff on demand", async () => {
-    render(<ChangesView />);
+    render(
+      <RightPanelHost>
+        <ChangesView />
+      </RightPanelHost>,
+    );
     await screen.findByTestId("changes-list");
     fireEvent.click(screen.getAllByText("show diff")[0]);
     const pre = await screen.findByTestId("change-2-diff");
@@ -34,13 +39,18 @@ describe("ChangesView", () => {
     expect(call?.[1]).toEqual({ workOrderId: 2 });
   });
 
-  it("minimizes the diff drawer with its close button", async () => {
-    render(<ChangesView />);
+  it("hides the docked diff with its toggle", async () => {
+    render(
+      <RightPanelHost>
+        <ChangesView />
+      </RightPanelHost>,
+    );
     await screen.findByTestId("changes-list");
     fireEvent.click(screen.getAllByText("show diff")[0]);
     await screen.findByTestId("change-2-diff");
-    fireEvent.click(screen.getByTestId("diff-drawer-close"));
-    // The column is gone and the card offers to show the diff again.
+    // The docked panel is minimized from the card's own toggle…
+    fireEvent.click(screen.getAllByText("hide diff")[0]);
+    // …the diff is gone and the card offers to show it again.
     expect(screen.queryByTestId("change-2-diff")).toBeNull();
     expect(screen.getAllByText("show diff").length).toBeGreaterThan(0);
   });
@@ -53,7 +63,11 @@ describe("ChangesView", () => {
         );
       },
     });
-    render(<ChangesView />);
+    render(
+      <RightPanelHost>
+        <ChangesView />
+      </RightPanelHost>,
+    );
     await screen.findByTestId("changes-list");
     fireEvent.click(screen.getAllByText("show diff")[0]);
     await waitFor(() =>

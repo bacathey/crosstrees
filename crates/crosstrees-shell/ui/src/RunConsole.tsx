@@ -15,7 +15,7 @@ import {
   type RunEvent,
 } from "./api";
 import { loadRunSettings, saveRunSettings, type Executor } from "./runSettings";
-import DiffDrawer from "./components/DiffDrawer";
+import { useRightPanel } from "./components/RightPanel";
 
 // The local engine's default endpoint (ADR 0029): crosstrees-hosted llama.cpp.
 const LOCAL_ENGINE_URL = "http://127.0.0.1:8931/v1";
@@ -149,9 +149,10 @@ export default function RunConsole() {
   const [status, setStatus] = useState<RunStatus>("idle");
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<string | null>(null);
-  // The diff shows in the dynamic right-hand column (DiffDrawer), not the
-  // middle panel: wide diffs never squeeze the transcript.
+  // The diff shows in the docked right panel, not the middle panel: wide
+  // diffs never squeeze the transcript.
   const [diffOpen, setDiffOpen] = useState(false);
+  const { setDiffSection } = useRightPanel();
   const [error, setError] = useState<string | null>(null);
   const [healthMsg, setHealthMsg] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
@@ -160,6 +161,25 @@ export default function RunConsole() {
   const [listing, setListing] = useState(false);
   const lastSeqRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // The diff is registered with the dock while it is open, and cleared on
+  // close or when leaving the console.
+  useEffect(() => {
+    if (!diffOpen) {
+      setDiffSection(null);
+      return;
+    }
+    setDiffSection({
+      title: runId !== null ? `Run #${runId} diff` : "Diff",
+      body: (
+        <pre className="diff" data-testid="run-diff">
+          {diff || "(no changes)"}
+        </pre>
+      ),
+    });
+  }, [diffOpen, diff, runId, setDiffSection]);
+
+  useEffect(() => () => setDiffSection(null), [setDiffSection]);
 
   const stopPolling = useCallback(() => {
     if (timerRef.current) {
@@ -550,14 +570,6 @@ export default function RunConsole() {
           </li>
         ))}
       </ul>
-
-      <DiffDrawer
-        open={diffOpen}
-        title={runId !== null ? `Run #${runId} diff` : "Diff"}
-        onClose={() => setDiffOpen(false)}
-      >
-        <pre className="diff" data-testid="run-diff">{diff || "(no changes)"}</pre>
-      </DiffDrawer>
     </section>
   );
 }

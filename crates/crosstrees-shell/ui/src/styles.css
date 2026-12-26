@@ -172,16 +172,9 @@ h1 {
   background: #161b22;
 }
 
-/* Notification surface: the operator's "needs attention" feed. The bell sits
-   in the sidebar header; the feed itself is a dynamic right-hand column
-   (fixed, full height) that the bell opens and a close button minimizes —
-   it never overlaps or gets clipped by the main panel. */
-.notif-bell-wrap {
-  position: relative;
-  display: inline-flex;
-}
-
-.notif-bell-wrap .notif-bell {
+/* Notification surface: the bell in the sidebar header carries the pending
+   count and toggles the docked right panel; the feed renders inside it. */
+.notif-bell {
   position: relative;
   width: 1.6rem;
   height: 1.6rem;
@@ -202,44 +195,158 @@ h1 {
   text-align: center;
 }
 
-.notif-panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  height: 100vh;
-  width: 20rem;
-  z-index: 50;
-  overflow-y: auto;
+/* ---------------------------------------------------------- right panel
+   One docked, full-height surface for all auxiliary content (notifications,
+   project setup, diffs). Collapsed it is a slim rail with an opener; open it
+   is a tabbed panel that runs to the bottom of the window and never floats
+   over the middle panel. */
+.right-panel {
+  width: 24rem;
+  max-width: 45vw;
+  flex-shrink: 0;
   background: #161b22;
   border-left: 1px solid #30363d;
-  padding: 0.75rem;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.4);
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  min-height: 0;
 }
 
-.notif-panel-header {
+.right-panel-rail {
+  width: 1.75rem;
+  flex-shrink: 0;
+  border-left: 1px solid #30363d;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  letter-spacing: 0.04em;
+  gap: 0.4rem;
+  padding-top: 0.5rem;
+  position: relative;
 }
 
-.notif-panel-header button {
+.right-panel-rail button {
   background: transparent;
   border: 1px solid #30363d;
-  color: #e6edf3;
+  color: #8b949e;
   border-radius: 6px;
-  width: 1.6rem;
+  width: 1.4rem;
   height: 1.6rem;
   line-height: 1;
   cursor: pointer;
   font: inherit;
 }
 
-.notif-panel-header button:hover {
-  background: #161b22;
+.right-panel-rail button:hover {
+  background: #21262d;
+  color: #e6edf3;
+}
+
+.rail-badge {
+  background: #f85149;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 0.6rem;
+  line-height: 1;
+  padding: 0.15rem 0.3rem;
+  min-width: 0.6rem;
+  text-align: center;
+}
+
+.right-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid #30363d;
+}
+
+.right-panel-header > button {
+  background: transparent;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  border-radius: 6px;
+  width: 1.4rem;
+  height: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+  flex-shrink: 0;
+}
+
+.right-panel-header > button:hover {
+  background: #21262d;
+  color: #e6edf3;
+}
+
+.panel-tabs {
+  display: flex;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.panel-tab {
+  position: relative;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #8b949e;
+  border-radius: 6px;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.panel-tab:hover {
+  background: #21262d;
+  color: #e6edf3;
+}
+
+.panel-tab.active {
+  background: #0d1117;
+  border-color: #30363d;
+  color: #e6edf3;
+}
+
+.panel-tab .notif-count {
+  position: static;
+  display: inline-block;
+  margin-left: 0.3rem;
+  vertical-align: 0.1em;
+}
+
+.right-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0.75rem;
+}
+
+.panel-setup {
+  margin: -0.75rem;
+}
+
+.panel-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+.panel-diff-title {
+  color: #e6edf3;
+  letter-spacing: 0.04em;
+}
+
+.panel-diff-body {
+  min-height: 0;
+}
+
+.panel-diff-body .diff {
+  margin: 0;
+  max-height: none;
+  height: 100%;
+  overflow: auto;
 }
 
 .notif-empty {
@@ -290,61 +397,6 @@ h1 {
   width: auto;
   padding: 0.1rem 0.5rem;
   font-size: 0.75rem;
-}
-
-/* Dynamic right-hand column for source diffs (same pattern as the
-   notification panel): opened on demand, minimized with its close button. */
-.diff-drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  height: 100vh;
-  width: 34rem;
-  max-width: 60vw;
-  z-index: 50;
-  background: #161b22;
-  border-left: 1px solid #30363d;
-  padding: 0.75rem;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.4);
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.diff-drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  letter-spacing: 0.04em;
-  color: #e6edf3;
-}
-
-.diff-drawer-header button {
-  background: transparent;
-  border: 1px solid #30363d;
-  color: #e6edf3;
-  border-radius: 6px;
-  width: 1.6rem;
-  height: 1.6rem;
-  line-height: 1;
-  cursor: pointer;
-  font: inherit;
-}
-
-.diff-drawer-header button:hover {
-  background: #21262d;
-}
-
-.diff-drawer-body {
-  flex: 1;
-  overflow: auto;
-  min-height: 0;
-}
-
-.diff-drawer-body .diff {
-  margin: 0;
-  height: 100%;
-  overflow: auto;
 }
 
 .notif-desktop-toggle {
@@ -936,16 +988,10 @@ h1 {
 }
 
 /* ---------------------------------------------------------- setup checklist
-   A right-hand column inside the setup wizard: clickable step navigation
-   with the current step highlighted. In-flow (not an overlay) so the step
-   content never hides beneath it. */
+   Clickable step navigation with the current step highlighted. It docks in
+   the right panel: the dock provides the container, so the checklist itself
+   is borderless and full-width. */
 .setup-checklist {
-  width: 21rem;
-  flex-shrink: 0;
-  align-self: stretch;
-  background: #161b22;
-  border: 1px solid #30363d;
-  border-radius: 8px;
   padding: 1rem;
   display: flex;
   flex-direction: column;

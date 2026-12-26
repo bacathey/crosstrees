@@ -854,6 +854,10 @@ mod tests {
     // ---- update feed against stubs ----
 
     fn stub_feed(server: &wiremock::MockServer) -> UpdateFeed {
+        // Install the crypto provider like every client construction site:
+        // without it these tests only pass when another test happens to run
+        // first (a latent order-dependent flake).
+        crate::tls::ensure_ring_provider();
         let client = reqwest::Client::builder().build().unwrap();
         UpdateFeed::with_roots(client, &server.uri(), &server.uri())
     }

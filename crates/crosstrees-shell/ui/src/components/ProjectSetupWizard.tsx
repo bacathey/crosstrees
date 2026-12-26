@@ -1,10 +1,11 @@
 // Project initialization wizard: a multi-step process for setting up a new
 // project. Each step has its own page; the middle panel shows only the
 // current step's UI, forward/back navigation lives in the footer, and the
-// right-panel checklist acts as clickable navigation (and remembers where
-// you are).
-import { useState, type ReactNode } from "react";
+// checklist docks in the app's right panel (where it acts as clickable
+// navigation and remembers where you are).
+import { useEffect, useState, type ReactNode } from "react";
 import SetupChecklist from "./SetupChecklist";
+import { useRightPanel } from "./RightPanel";
 import type { SetupStep } from "./SetupChecklist";
 import ModelSetup from "./steps/ModelSetup";
 import WorkModelSetup from "./steps/WorkModelSetup";
@@ -36,6 +37,20 @@ export default function ProjectSetupWizard({
 }) {
   const [currentStep, setCurrentStep] = useState<SetupStep>("coordinator-model");
   const [completedSteps, setCompletedSteps] = useState<Set<SetupStep>>(new Set());
+
+  // The checklist lives in the docked right panel for as long as the wizard
+  // is mounted; navigating steps keeps it in sync, unmounting clears it.
+  const { setSetupSection } = useRightPanel();
+  useEffect(() => {
+    setSetupSection(
+      <SetupChecklist
+        currentStep={currentStep}
+        completedSteps={completedSteps}
+        onStepClick={(stepId) => setCurrentStep(stepId as SetupStep)}
+      />,
+    );
+  }, [currentStep, completedSteps, setSetupSection]);
+  useEffect(() => () => setSetupSection(null), [setSetupSection]);
 
   const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
   const canGoBack = currentStepIndex > 0;
@@ -69,7 +84,7 @@ export default function ProjectSetupWizard({
 
   return (
     <div className="project-setup-wizard" data-testid="project-setup-wizard">
-      <div className="wizard-content">
+      <div className="wizard-content" data-wizard-content>
         <header className="wizard-header">
           <h2 data-testid="init-heading">
             Setting up “{projectName}”
@@ -121,12 +136,6 @@ export default function ProjectSetupWizard({
           )}
         </footer>
       </div>
-
-      <SetupChecklist
-        currentStep={currentStep}
-        completedSteps={completedSteps}
-        onStepClick={(stepId) => setCurrentStep(stepId as SetupStep)}
-      />
     </div>
   );
 }

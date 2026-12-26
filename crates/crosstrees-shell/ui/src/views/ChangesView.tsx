@@ -6,8 +6,8 @@
 // local pull-request queue (ADR 0023): open PRs with merge/close actions
 // and the landed history, then the branch-policy report and the PR/sync/
 // merge audit trail (ADR 0025) — the high-level landing record.
-import { useCallback, useEffect, useState } from "react";
-import DiffDrawer from "../components/DiffDrawer";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useRightPanel } from "../components/RightPanel";
 import {
   closePullRequest,
   fetchBoard,
@@ -71,9 +71,10 @@ export default function ChangesView() {
   const [error, setError] = useState<string | null>(null);
   // work order id → diff text (fetched on demand), or null once known-unavailable.
   const [diffs, setDiffs] = useState<Record<number, string | null>>({});
-  // The diff shows in the dynamic right-hand column (DiffDrawer): which work
-  // order's diff is on display, or null when the column is minimized.
+  // The diff shows in the docked right panel: which work order's diff is on
+  // display, or null when it is hidden.
   const [drawerId, setDrawerId] = useState<number | null>(null);
+  const { setDiffSection } = useRightPanel();
   const [prs, setPrs] = useState<PullRequestRow[]>([]);
   // PR action feedback (merge conflicts, close failures); null when quiet.
   const [prActionError, setPrActionError] = useState<string | null>(null);
@@ -151,6 +152,36 @@ export default function ChangesView() {
     }
   };
 
+  // The displayed diff is registered with the dock whenever its identity or
+  // content changes; leaving the view clears it.
+  useEffect(() => {
+    if (drawerId === null) {
+      setDiffSection(null);
+      return;
+    }
+    const title = `#${drawerId} ${orders.find((o) => o.id === drawerId)?.title ?? ""}`.trim();
+    let body: ReactNode;
+    if (diffs[drawerId] === undefined) {
+      body = <p className="view-note">loading diff…</p>;
+    } else if (diffs[drawerId] === null) {
+      body = (
+        <p className="view-note" data-testid={`change-${drawerId}-unavailable`}>
+          No live workspace for this change — its run predates the current
+          app session (or the peer node holding it is gone).
+        </p>
+      );
+    } else {
+      body = (
+        <pre className="diff" data-testid={`change-${drawerId}-diff`}>
+          {diffs[drawerId]}
+        </pre>
+      );
+    }
+    setDiffSection({ title, body });
+  }, [drawerId, diffs, orders, setDiffSection]);
+
+  useEffect(() => () => setDiffSection(null), [setDiffSection]);
+
   const openPrs = prs.filter((pr) => pr.status === "open");
   const mergedPrs = prs.filter((pr) => pr.status === "merged").slice(0, 10);
 
@@ -179,30 +210,6 @@ export default function ChangesView() {
           ))}
         </ul>
       )}
-
-      <DiffDrawer
-        open={drawerId !== null}
-        title={
-          drawerId !== null
-            ? `#${drawerId} ${orders.find((o) => o.id === drawerId)?.title ?? ""}`.trim()
-            : "Diff"
-        }
-        onClose={() => setDrawerId(null)}
-      >
-        {drawerId !== null &&
-          (diffs[drawerId] === undefined ? (
-            <p className="view-note">loading diff…</p>
-          ) : diffs[drawerId] === null ? (
-            <p className="view-note" data-testid={`change-${drawerId}-unavailable`}>
-              No live workspace for this change — its run predates the
-              current app session (or the peer node holding it is gone).
-            </p>
-          ) : (
-            <pre className="diff" data-testid={`change-${drawerId}-diff`}>
-              {diffs[drawerId]}
-            </pre>
-          ))}
-      </DiffDrawer>
 
       <h3>Pull requests</h3>
       <p className="view-note">
