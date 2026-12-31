@@ -4957,9 +4957,19 @@ mod tests {
             "run should finish"
         );
 
-        // The raised review gate is a pending notification.
-        let pending = manager.pending_notifications().await.unwrap();
-        assert_eq!(pending.len(), 1, "{pending:?}");
+        // The raised review gate is a pending notification. The raise rides
+        // the run drainer just after the terminal status stamp, so poll for
+        // it instead of reading once (a load-sensitive race otherwise).
+        let pending = eventually(|| async {
+            let rows = manager.pending_notifications().await.unwrap();
+            if rows.len() == 1 {
+                Some(rows)
+            } else {
+                None
+            }
+        })
+        .await
+        .expect("the review gate raises its notification");
         assert_eq!(pending[0].kind, "review_gate");
         let gate_id = pending[0].source_id;
 
