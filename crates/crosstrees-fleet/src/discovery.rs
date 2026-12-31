@@ -1,6 +1,13 @@
-//! LAN discovery via mDNS (RFC 6762/6763): nodes advertise their label and
-//! wire identity; controllers browse and surface the results as pairing
-//! candidates.
+//! LAN discovery via mDNS (RFC 6762/6763), in both directions:
+//!
+//! - **Worker records** (`_crosstrees._tcp`): nodes advertise their label
+//!   and wire identity; controllers browse and surface the results as
+//!   pairing candidates. Port is always 0 — workers are outbound-only
+//!   dialers and listen on nothing.
+//! - **Controller records** (`_crosstrees-ctl._tcp`): Crosstrees apps that
+//!   host a fleet listener advertise it (label, wire identity, real port);
+//!   worker-side apps browse the results so "Connect to a project" can
+//!   offer LAN controllers as one-click URL fills.
 //!
 //! **Discovery is a hint, never a credential.** Trust still flows through
 //! the Ed25519 challenge-response handshake ([`crate::handshake`], ADR 0016):
@@ -14,6 +21,10 @@ use serde::{Deserialize, Serialize};
 
 /// The DNS-SD service type Crosstrees nodes advertise and controllers browse.
 pub const SERVICE_TYPE: &str = "_crosstrees._tcp.local.";
+
+/// The DNS-SD service type controller listeners advertise and worker-side
+/// apps browse (the discovery half of the join flow).
+pub const CONTROLLER_SERVICE_TYPE: &str = "_crosstrees-ctl._tcp.local.";
 
 /// TXT-record wire version (bump on breaking TXT layout changes).
 pub const TXT_VERSION: &str = "1";
@@ -34,8 +45,9 @@ pub struct DiscoveredNode {
     /// Addresses the node advertised (informational; nodes dial out, so the
     /// controller never connects to these).
     pub addresses: Vec<String>,
-    /// Advertised port. Always 0 for v1: nodes are outbound-only dialers
-    /// and listen on nothing.
+    /// Advertised port. Always 0 on worker records (nodes are outbound-only
+    /// dialers and listen on nothing); the real listener port on controller
+    /// records.
     pub port: u16,
 }
 
@@ -81,17 +93,33 @@ pub struct Advertiser {
 /// pairing candidate. Best-effort: callers degrade to manual pairing when
 /// this fails (no multicast permission, containered network, …).
 pub fn advertise(label: &str, node_id: &str) -> Result<Advertiser, String> {
+    // Nodes never listen: they dial the controller. Port 0 says so.
+    advertise_on(SERVICE_TYPE, label, node_id, 0)
+}
+
+/// Advertise a controller listener on the LAN so worker-side apps can find
+/// it. The TXT carries the same identity properties; the record's port is
+/// the listener's real port (the URL host:port the workers dial).
+pub fn advertise_controller(label: &str, node_id: &str, port: u16) -> Result<Advertiser, String> {
+    advertise_on(CONTROLLER_SERVICE_TYPE, label, node_id, port)
+}
+
+fn advertise_on(
+    service_type: &str,
+    label: &str,
+    node_id: &str,
+    port: u16,
+) -> Result<Advertiser, String> {
     let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS daemon: {e}"))?;
     let ip = primary_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
     let instance = sanitize_instance(label);
     let properties = [("v", TXT_VERSION), ("id", node_id), ("name", label)];
     let info = ServiceInfo::new(
-        SERVICE_TYPE,
+        service_type,
         &instance,
         &format!("{instance}.local."),
         &ip,
-        // Nodes never listen: they dial the controller. Port 0 says so.
-        0,
+        port,
         &properties[..],
     )
     .map_err(|e| format!("mDNS service info: {e}"))?;
@@ -150,12 +178,19 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Start the mDNS daemon and begin browsing. Fails when the host cannot
-    /// join multicast groups; callers fall back to manual pairing.
+    /// Start the mDNS daemon and begin browsing worker records. Fails when
+    /// the host cannot join multicast groups; callers fall back to manual
+    /// pairing.
     pub fn start() -> Result<Browser, String> {
+        Browser::start_browsing(SERVICE_TYPE)
+    }
+
+    /// Start the mDNS daemon and begin browsing one service type — workers
+    /// (`Browser::start`) or controllers (`CONTROLLER_SERVICE_TYPE`).
+    pub fn start_browsing(service_type: &str) -> Result<Browser, String> {
         let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS daemon: {e}"))?;
         let receiver = daemon
-            .browse(SERVICE_TYPE)
+            .browse(service_type)
             .map_err(|e| format!("mDNS browse: {e}"))?;
         Ok(Browser {
             _daemon: daemon,
@@ -311,6 +346,35 @@ mod tests {
         assert!(
             found.iter().any(|n| n.node_id == id),
             "roundtrip found: {found:?}"
+        );
+        drop(advertiser);
+    }
+
+    /// Live roundtrip on the controller service type: advertise a listener
+    /// record with its real port, browse it back. Skipped by default for the
+    /// same multicast reasons as the worker roundtrip.
+    #[test]
+    #[ignore = "needs a LAN-capable multicast interface; run with --ignored"]
+    fn advertise_browse_controller_roundtrip() {
+        let id = "ef".repeat(32); // 64 hex characters
+        let advertiser = advertise_controller("ctl-host", &id, 8710).expect("advertise controller");
+        let mut browser =
+            Browser::start_browsing(CONTROLLER_SERVICE_TYPE).expect("browse controllers");
+        for _ in 0..150 {
+            browser.poll();
+            if browser
+                .discovered()
+                .iter()
+                .any(|n| n.node_id == id && n.port == 8710)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let found = browser.discovered();
+        assert!(
+            found.iter().any(|n| n.node_id == id && n.port == 8710),
+            "controller roundtrip found: {found:?}"
         );
         drop(advertiser);
     }

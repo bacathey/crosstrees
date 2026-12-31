@@ -22,7 +22,8 @@ use crate::approver::{ModelReviewApprover, APPROVAL_TIMEOUT, POLL_INTERVAL};
 use crate::manager::orchestrator_model_provider;
 use crosstrees_fleet::handshake::random_nonce;
 use crosstrees_fleet::{
-    transport::Listener, Allowlist, Browser, DiscoveredNode, NodeIdentity, Session, TlsListener,
+    transport::Listener, Advertiser, Allowlist, Browser, DiscoveredNode, NodeIdentity, Session,
+    TlsListener,
 };
 use crosstrees_harness::ModelProvider;
 use crosstrees_protocol::jsonrpc::{error_code, Incoming, RpcError};
@@ -82,6 +83,13 @@ pub struct FleetHostConfig {
     /// Whether to browse the LAN for mDNS pairing candidates. Failure to
     /// join multicast degrades to manual pairing either way.
     pub enable_discovery: bool,
+    /// Whether to advertise this machine on the LAN (mDNS) so controllers
+    /// find it as a worker candidate and worker-side apps find this
+    /// controller's listener. Needs `self_node_id`; degrades quietly.
+    pub advertise: bool,
+    /// The operator-facing label for this machine in discovery records.
+    /// Empty falls back to the hostname.
+    pub node_label: String,
     /// This machine's own worker identity (hex node id), when known. One
     /// worker per machine: pairing a node whose identity equals this is
     /// refused — a machine never joins its own fleet. `None` disables the
@@ -101,6 +109,8 @@ impl Default for FleetHostConfig {
             lease_ttl_secs: 60,
             reclaim_interval_secs: 5,
             enable_discovery: true,
+            advertise: true,
+            node_label: String::new(),
             self_node_id: None,
             tls_identity: None,
         }
@@ -212,6 +222,12 @@ pub struct FleetHost {
     pair_tokens: Arc<std::sync::Mutex<HashMap<String, PairToken>>>,
     /// LAN mDNS browser (None when disabled or multicast is unavailable).
     browser: Mutex<Option<Browser>>,
+    /// LAN mDNS browser for controller records — the worker-side half of
+    /// discovery, powering the "connect to a project" candidate list.
+    controller_browser: Mutex<Option<Browser>>,
+    /// Live mDNS advertisements for this machine (held purely for their
+    /// Drop: dropping shuts the daemons down and withdraws the records).
+    advertisements: Mutex<Vec<Advertiser>>,
     /// Whether the listener serves TLS (`wss://`) rather than plaintext.
     tls: bool,
 }
@@ -261,6 +277,8 @@ impl FleetHost {
             run_peers: Arc::new(Mutex::new(HashMap::new())),
             pair_tokens: Arc::new(std::sync::Mutex::new(HashMap::new())),
             browser: Mutex::new(None),
+            controller_browser: Mutex::new(None),
+            advertisements: Mutex::new(Vec::new()),
             tls,
         });
         if host.config.enable_discovery {
@@ -272,6 +290,43 @@ impl FleetHost {
                     eprintln!(
                         "crosstrees: LAN discovery unavailable ({error}); manual pairing only"
                     )
+                }
+            }
+            // The worker-side browse: controllers on this LAN, for the
+            // join flow's one-click URL fills.
+            match crosstrees_fleet::discovery::Browser::start_browsing(
+                crosstrees_fleet::discovery::CONTROLLER_SERVICE_TYPE,
+            ) {
+                Ok(browser) => *host.controller_browser.lock().await = Some(browser),
+                Err(error) => {
+                    eprintln!("crosstrees: controller browse unavailable ({error})")
+                }
+            }
+            // Becoming discoverable: a worker record (controllers pair this
+            // machine) and a controller record (worker-side apps find this
+            // listener). Both need this machine's identity; both degrade to
+            // "manual only" without multicast.
+            if host.config.advertise {
+                if let Some(node_id) = host.config.self_node_id.as_deref() {
+                    let label = discovery_label(&host.config.node_label);
+                    let port = host
+                        .bound_addr
+                        .rsplit(':')
+                        .next()
+                        .and_then(|p| p.parse::<u16>().ok())
+                        .unwrap_or(0);
+                    match crosstrees_fleet::discovery::advertise(&label, node_id) {
+                        Ok(advertiser) => host.advertisements.lock().await.push(advertiser),
+                        Err(error) => {
+                            eprintln!("crosstrees: LAN advertise failed ({error})")
+                        }
+                    }
+                    match crosstrees_fleet::discovery::advertise_controller(&label, node_id, port) {
+                        Ok(advertiser) => host.advertisements.lock().await.push(advertiser),
+                        Err(error) => {
+                            eprintln!("crosstrees: controller advertise failed ({error})")
+                        }
+                    }
                 }
             }
         }
@@ -752,6 +807,20 @@ impl FleetHost {
     /// (non-blocking) so each call reflects the latest announcements.
     pub async fn discovered(&self) -> Vec<DiscoveredNode> {
         let mut browser = self.browser.lock().await;
+        match &mut *browser {
+            Some(browser) => {
+                browser.poll();
+                browser.discovered()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Controllers discovered on the LAN via mDNS — the worker-side half of
+    /// discovery, for the join flow's one-click URL fills. Same rule: a
+    /// discovery is a hint, never a credential.
+    pub async fn discovered_controllers(&self) -> Vec<DiscoveredNode> {
+        let mut browser = self.controller_browser.lock().await;
         match &mut *browser {
             Some(browser) => {
                 browser.poll();
@@ -1433,6 +1502,28 @@ fn fmt(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// The label this machine advertises in discovery records: the operator's
+/// configured name, else the hostname, else a neutral fallback.
+fn discovery_label(configured: &str) -> String {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return configured.to_string();
+    }
+    if let Ok(name) = std::env::var("HOSTNAME") {
+        let name = name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
+        let name = name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    "crosstrees".to_string()
+}
+
 /// A fleet summary row for the fleet view (Phase 3 UI step builds on this).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FleetNodeSummary {
@@ -1564,6 +1655,7 @@ mod tests {
                 enable_discovery: false,
                 self_node_id: None,
                 tls_identity: None,
+                ..Default::default()
             },
         )
         .await
@@ -1907,6 +1999,7 @@ mod tests {
                 enable_discovery: false,
                 self_node_id: Some(self_identity.node_id()),
                 tls_identity: None,
+                ..Default::default()
             },
         )
         .await
@@ -2630,6 +2723,7 @@ mod tests {
                 enable_discovery: false,
                 self_node_id: Some(controller_identity.node_id()),
                 tls_identity: Some(controller_identity.clone()),
+                ..Default::default()
             },
         )
         .await
@@ -2716,9 +2810,23 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_is_off_without_multicast_and_degrades_quietly() {
-        // Tests run with discovery disabled: no browser, empty candidate list.
+        // Tests run with discovery disabled: no browser, empty candidate
+        // lists in both directions.
         let (host, _store) = test_host().await;
         assert!(host.discovered().await.is_empty());
+        assert!(host.discovered_controllers().await.is_empty());
+    }
+
+    #[test]
+    fn discovery_label_prefers_the_configured_name() {
+        assert_eq!(discovery_label("  Workshop  "), "Workshop");
+    }
+
+    #[test]
+    fn discovery_label_falls_back_to_a_nonempty_name() {
+        // No configured name: hostname (HOSTNAME env or /etc/hostname) or
+        // the neutral fallback — never empty.
+        assert!(!discovery_label("").trim().is_empty());
     }
 
     // ---- command-approval adjudication (ADR 0028) ----

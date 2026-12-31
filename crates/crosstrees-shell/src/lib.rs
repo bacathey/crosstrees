@@ -816,6 +816,16 @@ async fn fleet_discovered(
     Ok(host.discovered().await)
 }
 
+/// Controllers discovered on the LAN via mDNS — the worker-side half of
+/// discovery for the join flow. A discovery is a hint, never a credential:
+/// pairing still requires the controller's pairing token and handshake.
+#[tauri::command]
+async fn peer_discovered_controllers(
+    host: State<'_, Arc<fleet_host::FleetHost>>,
+) -> Result<Vec<crosstrees_fleet::discovery::DiscoveredNode>, String> {
+    Ok(host.discovered_controllers().await)
+}
+
 /// Revoke a paired node (fails while it still owns runs or leases).
 #[tauri::command]
 async fn fleet_unpair(
@@ -1142,6 +1152,7 @@ pub fn run() {
             fleet_issue_pair_token,
             fleet_pair_tokens,
             fleet_discovered,
+            peer_discovered_controllers,
             fleet_pair,
             fleet_unpair,
             get_fleet_settings,
