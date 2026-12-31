@@ -350,13 +350,15 @@ impl RunManager {
         allow_same_model: bool,
         focus: &str,
     ) -> Result<i64, String> {
-        // ADR 0017: code review and test review are distinct activities.
+        // ADR 0017: code review and test review are distinct activities;
+        // ADR 0033 adds the security audit focus.
         let kind = match focus {
             "code" => "review",
             "tests" => "test_review",
+            "security" => "security_review",
             other => {
                 return Err(format!(
-                    "unknown review focus {other:?} — use \"code\" or \"tests\""
+                    "unknown review focus {other:?} — use \"code\", \"tests\", or \"security\""
                 ))
             }
         };
@@ -410,10 +412,10 @@ impl RunManager {
                 .map_err(fmt)?;
         }
         let base_ref = format!("crosstrees/run-{}", implementer.id);
-        let goal = if kind == "test_review" {
-            test_review_goal(&wo, &base_ref)
-        } else {
-            review_goal(&wo, &base_ref)
+        let goal = match kind {
+            "test_review" => test_review_goal(&wo, &base_ref),
+            "security_review" => security_review_goal(&wo, &base_ref),
+            _ => review_goal(&wo, &base_ref),
         };
         let start = StartRunParams {
             goal,
@@ -987,7 +989,10 @@ impl RunManager {
                     // (ADR 0017), and design reviews (ADR 0027) stamp their
                     // verdict: LGTM attaches evidence, findings file a defect.
                     if let Ok(Some(run_row)) = store.run(run.id).await {
-                        if run_row.kind == "review" || run_row.kind == "test_review" {
+                        if run_row.kind == "review"
+                            || run_row.kind == "test_review"
+                            || run_row.kind == "security_review"
+                        {
                             let summary = match outcome {
                                 RunOutcome::FinalAnswer { content } => content.clone(),
                                 other => format!("run ended: {other:?}"),
@@ -3819,7 +3824,7 @@ pub(crate) async fn stamp_work_order_lifecycle(
 /// verdict line the drainer can parse honestly.
 fn review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
     format!(
-        "{work}\n\nYou are an adversarial code reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Review for correctness, security, missing tests, and the acceptance criteria above. End your final answer with a verdict line: exactly `REVIEW: LGTM` when you find no blocking issues, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of findings.",
+        "{work}\n\nYou are an adversarial code reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving.\n\nReview against this checklist (ADR 0033):\n1. **Functional compliance** — does the change satisfy every acceptance criterion above?\n2. **Security** — injection (SQL, command, template, HTML), secrets hardcoded or logged, path traversal through untrusted input, missing or bypassable privilege checks.\n3. **Gap testing** — name the cases the implementer's own tests do not cover (edge conditions, error paths, regressions this change could introduce).\n4. **Correctness** — logic errors, race conditions, resource leaks, anything else that breaks under realistic use.\n\nEnd your final answer with a verdict line: exactly `REVIEW: LGTM` when you find no blocking issues, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of findings.",
         work = work_order_goal(wo),
     )
 }
@@ -3841,7 +3846,17 @@ fn design_review_goal(wo: &WorkOrderDetail) -> String {
 /// end with an exact verdict line the drainer can parse honestly.
 fn test_review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
     format!(
-        "{work}\n\nYou are a test reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Focus strictly on testing: (1) coverage — do the tests exercise every acceptance criterion and the changed code paths? (2) efficacy — would the tests actually fail if the implementation were wrong (assert meaningful behavior, not tautologies)? (3) gaps — name the missing cases: edge conditions, error paths, regressions this change could introduce. If the change ships without tests, that is a blocking gap. End your final answer with a verdict line: exactly `REVIEW: LGTM` when coverage, efficacy, and gaps are satisfactory, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of test gaps.",
+        "{work}\n\nYou are a test reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Focus strictly on testing, against this checklist (ADR 0033): (1) **coverage** — do the tests exercise every acceptance criterion and the changed code paths? (2) **functional compliance** — would a passing suite prove each acceptance criterion actually works? (3) **efficacy** — would the tests actually fail if the implementation were wrong (assert meaningful behavior, not tautologies)? (4) **security coverage** — are the security-sensitive paths exercised at all: injection inputs, secrets handling, path traversal, privilege checks? (5) **gaps** — name the missing cases: edge conditions, error paths, regressions this change could introduce. If the change ships without tests, that is a blocking gap. End your final answer with a verdict line: exactly `REVIEW: LGTM` when coverage, compliance, efficacy, and gaps are satisfactory, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of test gaps.",
+        work = work_order_goal(wo),
+    )
+}
+
+/// The security-reviewer goal (ADR 0033): a dedicated security-audit focus —
+/// the change under review is attacked against the security checklist, then
+/// the verdict is closed with the exact line the drainer parses.
+fn security_review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
+    format!(
+        "{work}\n\nYou are a security reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving.\n\nAudit the change against this security checklist (ADR 0033):\n- **injection** — SQL, command, template, or HTML injection through unvalidated input.\n- **secrets** — credentials, tokens, or keys hardcoded, logged, or echoed.\n- **path traversal** — file paths built from untrusted input without containment or canonicalization.\n- **privilege** — missing or bypassable authorization checks, privilege escalation paths.\n\nAlso flag security-relevant test gaps: attack surface with no test at all.\n\nEnd your final answer with a verdict line: exactly `REVIEW: LGTM` when you find no exploitable issues, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of security findings, most severe first.",
         work = work_order_goal(wo),
     )
 }
@@ -4043,6 +4058,7 @@ async fn stamp_review_verdict(store: &Store, run_id: i64, summary: &str) -> Resu
     // gates that consume them stay meaningful.
     let (evidence_kind, evidence_label, defect_prefix) = match run.kind.as_str() {
         "test_review" => ("test_review", "test review", "test gaps on"),
+        "security_review" => ("security_review", "security review", "security findings on"),
         "design_review" => ("design_review", "design review", "design findings on"),
         _ => ("review", "adversarial review", "review findings on"),
     };
@@ -6657,6 +6673,90 @@ mod tests {
         assert_eq!(defects.len(), 1);
         assert!(
             defects[0].title.contains("test gaps on"),
+            "{}",
+            defects[0].title
+        );
+    }
+
+    #[tokio::test]
+    async fn security_review_focus_and_verdicts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "ship it", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched", "running", "review"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let impl_run = store
+            .create_run_with_meta(wo.id, "openai-compat", "qwen2.5-coder:7b", "implement")
+            .await
+            .unwrap();
+        let status = std::process::Command::new("git")
+            .args([
+                "-C",
+                repo.to_str().unwrap(),
+                "branch",
+                &format!("crosstrees/run-{}", impl_run.id),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // ADR 0033: the "security" focus launches a security_review run.
+        let run_id = manager
+            .launch_review_run(
+                wo.id,
+                review_params(&repo, "claude-sonnet-4-5"),
+                false,
+                "security",
+            )
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "security_review");
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "review");
+
+        // A passed security review attaches security evidence…
+        let sr = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "security_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(&store, sr.id, "No exploitable issues.\nREVIEW: LGTM")
+            .await
+            .unwrap();
+        let ev = store.list_evidence(wo.id).await.unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "security_review");
+        assert!(ev[0].label.contains("security review"), "{}", ev[0].label);
+
+        // …and findings file defects titled "security findings on".
+        let sr2 = store
+            .create_run_with_meta(wo.id, "anthropic", "claude-sonnet-4-5", "security_review")
+            .await
+            .unwrap();
+        stamp_review_verdict(
+            &store,
+            sr2.id,
+            "1. SQL string built from user input\nREVIEW: CHANGES REQUESTED",
+        )
+        .await
+        .unwrap();
+        let defects = store.list_defects(project.id, true).await.unwrap();
+        assert_eq!(defects.len(), 1);
+        assert!(
+            defects[0].title.contains("security findings on"),
             "{}",
             defects[0].title
         );

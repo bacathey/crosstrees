@@ -361,6 +361,47 @@ describe("WorkView", () => {
     );
   });
 
+  it("launches a security review with focus security (ADR 0033)", async () => {
+    defaultRoute({
+      reviewer_settings: async () => ({
+        provider: "anthropic",
+        base_url: "",
+        api_key: null,
+        model: "claude-sonnet-4-5",
+        model_path: null,
+        uses_coordinator: true,
+      }),
+    });
+    localStorage.setItem(
+      "crosstrees.run-settings",
+      JSON.stringify({
+        provider: "openai",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        model: "qwen2.5-coder:7b",
+        repoPath: "/home/op/src/game",
+      }),
+    );
+    render(<WorkView />);
+    const board = await screen.findByTestId("board");
+    const review = board.querySelector('[data-column="Review"]');
+    fireEvent.click(
+      within(review as HTMLElement).getByRole("button", {
+        name: "Security review",
+      }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "launch_review_run",
+        expect.objectContaining({
+          workOrderId: 4,
+          focus: "security",
+          allowSameModel: false,
+        }),
+      ),
+    );
+  });
+
   it("refuses to review without a configured reviewer model", async () => {
     render(<WorkView />);
     const board = await screen.findByTestId("board");

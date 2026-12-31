@@ -167,12 +167,19 @@ as the agent works in its own worktree. You can pause or kill it there.
 
 ## 7. Review and close
 
-When a run finishes, its order moves to **Review**. Two gates:
+When a run finishes, its order moves to **Review**. Gates:
 
 - **Review** — an adversarial code review by a *dissimilar* model (a
-  different provider family or model family than the implementer).
-- **Test review** — reviews the tests specifically; gaps become tracked
-  **Defects** for triage.
+  different provider family or model family than the implementer), run
+  against an explicit checklist: functional compliance, security
+  (injection, secrets, path traversal, privilege), gap testing, and
+  correctness (ADR 0033).
+- **Test review** — reviews the tests specifically — coverage,
+  functional compliance, efficacy, security coverage, gaps; gaps become
+  tracked **Defects** for triage.
+- **Security review** — an optional dedicated security audit against the
+  same checklist (ADR 0033); findings file **Defects** titled "security
+  findings on".
 
 A card only closes with **evidence** attached (test output or a passed test
 review is required) and a decided review gate. Rejection sends the work back

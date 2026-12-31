@@ -110,8 +110,9 @@ async fn run_work_order(
 }
 
 /// Launch an adversarial review run for a work order in `review`
-/// (ADR 0006). `focus` is "code" (adversarial review) or "tests" (test
-/// review, ADR 0017). The reviewer must be dissimilar from the implementer
+/// (ADR 0006). `focus` is "code" (adversarial review), "tests" (test
+/// review, ADR 0017), or "security" (security audit, ADR 0033). The reviewer
+/// must be dissimilar from the implementer
 /// unless `allow_same_model` explicitly permits self-review for small setups.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]

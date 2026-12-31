@@ -944,7 +944,8 @@ export function runWorkOrder(args: {
 
 /**
  * Launch a review run for a work order in review (ADR 0006). `focus` is
- * "code" (adversarial code review) or "tests" (test review, ADR 0017).
+ * "code" (adversarial code review), "tests" (test review, ADR 0017), or
+ * "security" (security audit, ADR 0033).
  * The reviewer must be dissimilar from the implementer unless
  * `allowSameModel` explicitly permits self-review for small setups.
  */

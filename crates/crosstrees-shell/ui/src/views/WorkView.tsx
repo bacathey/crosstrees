@@ -430,6 +430,9 @@ export default function WorkView({
                         <>
                           <button onClick={() => void onReview(o.id, "code")}>Review</button>{" "}
                           <button onClick={() => void onReview(o.id, "tests")}>Test review</button>{" "}
+                          <button onClick={() => void onReview(o.id, "security")}>
+                            Security review
+                          </button>{" "}
                         </>
                       )}
                       <button onClick={() => void onClose(o.id)}>Close</button>
