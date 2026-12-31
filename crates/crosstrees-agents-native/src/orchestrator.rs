@@ -37,12 +37,13 @@ order or plan to a status the control plane rejects; when work is blocked, raise
 structured blocker with the exact question instead of guessing; when a run fails, \
 file the defect and schedule rework; estimate every work order in working-hours \
 with a confidence label and revise estimates as evidence arrives. During project \
-setup the operator grills you: shape answers into application documentation in the \
-plan body (purpose, architecture, features, constraints), then build the work plan \
-— phases as milestones, features as small verifiable work orders with priorities, \
-ordering and estimates; when the build-out exposes lower-level ambiguity, ask a \
-clarifying question or request the operator's direction instead of guessing. Reply \
-concisely; prefer tool calls over prose.";
+setup the operator grills you: shape answers into markdown system docs with \
+write_system_doc (purpose, architecture, features, constraints — one doc per \
+concern under docs/system/), then build the work plan — phases as milestones, \
+features as small verifiable work orders with priorities, ordering and estimates; \
+when the build-out exposes lower-level ambiguity, ask a clarifying question or \
+request the operator's direction instead of guessing. Reply concisely; prefer \
+tool calls over prose.";
 
 /// Orchestrator configuration.
 #[derive(Debug, Clone)]
@@ -719,6 +720,53 @@ impl Tool for CpTool {
                     .map_err(store_err)?;
                 Ok("noted".into())
             }
+            "write_system_doc" => {
+                let project = active(&self.store).await?;
+                let root = project.repo_path.clone().ok_or_else(|| {
+                    ToolError::Invalid(
+                        "the project has no sandbox directory yet — system docs need one".into(),
+                    )
+                })?;
+                let filename = str_arg(args, "filename")?;
+                let title = str_arg(args, "title")?;
+                let body = args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::Invalid("missing `body`".to_string()))?;
+                let path = system_doc_path(&root, &filename)?;
+                if let Some(dir) = path.parent() {
+                    tokio::fs::create_dir_all(dir).await.map_err(|e| {
+                        ToolError::Invalid(format!("cannot create docs/system: {e}"))
+                    })?;
+                }
+                let doc = format!("# {title}\n\n{body}\n");
+                tokio::fs::write(&path, doc)
+                    .await
+                    .map_err(|e| ToolError::Invalid(format!("cannot write system doc: {e}")))?;
+                Ok(format!("wrote docs/system/{filename}"))
+            }
+            "list_system_docs" => {
+                let project = active(&self.store).await?;
+                let root = match project.repo_path {
+                    Some(r) => r,
+                    None => return Ok("[]".into()),
+                };
+                let dir = std::path::Path::new(&root).join("docs").join("system");
+                let mut names: Vec<String> = Vec::new();
+                let mut entries = match tokio::fs::read_dir(&dir).await {
+                    Ok(rd) => rd,
+                    Err(_) => return Ok("[]".into()),
+                };
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if name.ends_with(".md") {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+                names.sort();
+                Ok(to_json(&names))
+            }
             other => Err(ToolError::Invalid(format!("unknown tool {other}"))),
         }
     }
@@ -860,6 +908,20 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
             "Record a decision or observation on the audit log.",
             json!({"type": "object", "properties": {"kind": {"type": "string"}, "detail": {"type": "string"}}, "required": ["kind", "detail"]}),
         ),
+        (
+            "write_system_doc",
+            "Write a markdown system doc for the active project (ADR 0033): durable documentation that guides the work plan. Docs land under docs/system/ in the project sandbox; filename is a plain name ending in .md (no paths). Creates or overwrites.",
+            json!({"type": "object", "properties": {
+                "filename": {"type": "string", "description": "plain .md filename, e.g. architecture.md"},
+                "title": {"type": "string"},
+                "body": {"type": "string", "description": "markdown body"},
+            }, "required": ["filename", "title", "body"]}),
+        ),
+        (
+            "list_system_docs",
+            "List the system docs that exist for the active project (docs/system/*.md).",
+            json!({"type": "object", "properties": {}}),
+        ),
     ];
     defs.into_iter()
         .map(|(name, description, parameters)| {
@@ -889,6 +951,33 @@ async fn active(store: &Store) -> Result<crosstrees_store::repo::Project, ToolEr
 
 fn store_err(e: crosstrees_store::StoreError) -> ToolError {
     ToolError::Invalid(e.to_string())
+}
+
+/// Resolve a system-doc filename (ADR 0033) inside the project sandbox:
+/// plain names only, under `{repo_path}/docs/system/`. Rejects any filename
+/// that carries a path separator or an escape.
+fn system_doc_path(root: &str, filename: &str) -> Result<std::path::PathBuf, ToolError> {
+    let invalid = || ToolError::Invalid(format!("invalid system-doc filename {filename:?}"));
+    if filename.is_empty()
+        || !filename.ends_with(".md")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.starts_with('.')
+    {
+        return Err(invalid());
+    }
+    let root = std::path::Path::new(root)
+        .canonicalize()
+        .map_err(|e| ToolError::Invalid(format!("project sandbox unavailable: {e}")))?;
+    let path = root.join("docs").join("system").join(filename);
+    match path.canonicalize() {
+        Ok(canonical) if canonical.starts_with(&root) => Ok(canonical),
+        // A not-yet-existing file cannot canonicalize; the strict name
+        // check above plus the join keep it inside the sandbox.
+        Ok(_) => Err(invalid()),
+        Err(_) => Ok(path),
+    }
 }
 
 fn to_json<T: serde::Serialize>(v: &T) -> String {
@@ -1555,5 +1644,86 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(rework.title.contains("segfault"));
+    }
+
+    // -------------------------------------------- system docs (ADR 0033)
+
+    #[tokio::test]
+    async fn write_system_doc_lands_in_the_project_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .create_project_in_dir("p", dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let orch = Orchestrator::new(
+            Arc::new(FixedText("{}")),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let tools = orch.tools();
+        let writer = find_tool(&tools, "write_system_doc");
+        let out = writer
+            .execute(
+                &json!({"filename": "architecture.md", "title": "Architecture", "body": "seams all the way down"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("architecture.md"), "{out}");
+
+        let written = std::fs::read_to_string(dir.path().join("docs/system/architecture.md"))
+            .expect("doc written under docs/system/");
+        assert!(written.starts_with("# Architecture"), "{written}");
+        assert!(written.contains("seams all the way down"));
+
+        // The doc shows up in the listing.
+        let lister = find_tool(&tools, "list_system_docs");
+        let listing = lister.execute(&json!({}), &ctx()).await.unwrap();
+        assert!(listing.contains("architecture.md"), "{listing}");
+    }
+
+    #[tokio::test]
+    async fn write_system_doc_rejects_escapes_and_non_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .create_project_in_dir("p", dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let orch = Orchestrator::new(
+            Arc::new(FixedText("{}")),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let writer = find_tool(&orch.tools(), "write_system_doc");
+        for bad in [
+            json!({"filename": "../evil.md", "title": "t", "body": "b"}),
+            json!({"filename": "nested/evil.md", "title": "t", "body": "b"}),
+            json!({"filename": "notes.txt", "title": "t", "body": "b"}),
+        ] {
+            assert!(writer.execute(&bad, &ctx()).await.is_err(), "{bad:?}");
+        }
+        // Nothing leaked outside docs/system/.
+        assert!(!dir.path().join("evil.md").exists());
+    }
+
+    #[tokio::test]
+    async fn system_docs_need_a_sandbox_directory() {
+        let (store, orch) = setup().await;
+        store.create_active_project("p").await.unwrap(); // no repo_path
+        let writer = find_tool(&orch.tools(), "write_system_doc");
+        let err = writer
+            .execute(
+                &json!({"filename": "a.md", "title": "t", "body": "b"}),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("sandbox"), "{err}");
+        // The listing degrades to empty rather than failing.
+        let lister = find_tool(&orch.tools(), "list_system_docs");
+        let listing = lister.execute(&json!({}), &ctx()).await.unwrap();
+        assert_eq!(listing.trim(), "[]");
     }
 }
