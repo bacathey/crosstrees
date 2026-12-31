@@ -30,7 +30,10 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Resource requirements** — the resources a work order needs to complete: hardware access, local resources, project-shared resources, and network access class. Gates readiness and participates in routing (ADR 0010).
 - **Defect** — a gap found before landing: missing or inadequate tests, uncovered behavior, review findings. Managed as a top-level project-management item with its own lifecycle until resolved (ADR 0017).
 - **Bug** — a Defect that **escaped** the feature branch and subsequent merge: not caught by code review, test run, or test review. Escapes are the honest failure signal of the review gate; bugs are tracked as top-level items and drive rework work orders via re-evaluation (ADR 0005). Escape rate feeds delivery observability (ADR 0012).
-- **Test review** — review of a PR's tests for coverage, efficacy, and gaps by a model dissimilar from the test's author, alongside code review (ADR 0017).
+- **Test review** — review of a PR's tests for coverage, functional compliance, efficacy, security coverage, and gaps by a model dissimilar from the test's author, alongside code review (ADR 0017; checklist strengthened by ADR 0033).
+- **Security review** — a dedicated review focus that audits a change against a security checklist (injection, secrets, path traversal, privilege); findings file "security findings on" defects (ADR 0033).
+- **Sizing** — T-shirt size plus poker points voted on a work-order card by a proposer/adversarial model pair; consensus settles the size, a wide spread flags the card (ADR 0033).
+- **Disputed card** — a sized card whose two votes spread beyond consensus tolerance; flagged in the sprint view until it is re-voted or accepted (ADR 0033).
 
 ## Control plane
 
@@ -41,6 +44,9 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Rework work order** — a work order created by re-evaluation to fix or redo prior work; inherits the plan binding so traceability survives re-planning.
 - **Chain of command** — operator directives flow through the orchestrator agent and land as plans, work orders, or dispatches — never straight to a worker. Pause/kill remain direct safety levers (ADR 0007).
 - **Pipeline** — the orchestrator-maintained hierarchy: system documents → phases → milestones → spikes and work orders, groomed and released when dependencies and readiness gates pass (ADR 0008).
+- **System docs** — the markdown artifacts under `docs/system/` in the project sandbox that the grilling shapes and the work plan follows (ADR 0033).
+- **Architecture review gate** — the plan-level adversarial review of the solution as a whole (system docs plus plan) that must be approved — or explicitly overridden, audited — before the plan may be approved (ADR 0033).
+- **Adversarial-reviewer choice** — the operator's configured reviewer model for adversarial reviews (code, test, security, design, architecture, sizing): the chosen review model, defaulting to the coordinator's model (ADR 0033).
 - **Capability profile** — a worker's advertised skills and demonstrated strengths, used for strength-based routing.
 - **Blocker** — a surfaced condition preventing progress: dependency wait, clarification request, failed check, or budget halt. Blockers are visible on the bird's-eye view, never buried.
 - **Clarification request** — a question from the orchestrator to the operator; runs block safely on it until answered (ADR 0008).
