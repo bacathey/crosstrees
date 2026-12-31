@@ -77,6 +77,16 @@ short **pairing code** — confirm it matches the code the node printed at
 startup (code pairing, SSH-style), then hit **Pair**. One click; no typing.
 Use `--no-mdns` on the node to skip advertising.
 
+Discovery is bi-directional. A controller advertises itself on a second
+service type (`_crosstrees-ctl._tcp.local`, same TXT record; unlike worker
+records, the DNS-SD record carries the real listener port). Any Crosstrees
+app — controller or worker-side — advertises *both* records, so it can be
+found whether it is waiting to be paired or looking for a project to join:
+the **Connect to a project** modal in the sidebar lists controllers found
+on the LAN as one-click candidates that fill the controller URL and node id.
+The pair token is still required (unless the controller has already
+allow-listed this machine) — discovery fills the form, it never grants trust.
+
 **Via a one-time WAN pairing token (anywhere, incl. WAN).** In the Fleet
 section hit **Issue token**: the controller shows a 16-hex token and a
 ready-made node command. Run that command on the peer (or add
@@ -193,7 +203,13 @@ criteria, verifiable in one sitting:
   section says so and manual pairing always works. Pairing paths: mDNS
   one-click (LAN), one-time WAN tokens (issue → node dials → auto-paired),
   and manual fingerprint entry — all three land on the same Ed25519-trusted
-  registry.
+  registry. Discovery runs in both directions: controllers browse
+  `_crosstrees._tcp` worker records (port 0 — peers dial *out* to the
+  controller), and apps browse `_crosstrees-ctl._tcp` controller records
+  (real listener port) to offer one-click join candidates. A Crosstrees
+  app and the `crosstrees-node` child it spawns share one identity, so the
+  candidate list may show two records for one machine; the UI dedupes by
+  node id and no protocol change is needed.
 - Peer run diffs travel over the wire (`run.diff`): the controller fetches
   the peer's worktree diff (committed + dirty + untracked) for live and
   finished peer runs. Both registries are in memory — a **node restart**

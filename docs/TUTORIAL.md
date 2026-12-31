@@ -67,7 +67,12 @@ navigation; Back/Next move between steps:
    endpoint with an optional health check) and pair **remote Crosstrees
    nodes** (one-click for machines discovered on the LAN, a one-time
    pairing token for machines off-LAN, or manual identity entry).
-   Everything stays reachable later from the **Fleet** view.
+   Everything stays reachable later from the **Fleet** view. The other side
+   of discovery: this machine advertises itself as a controller too, so
+   other Crosstrees apps on the LAN can find it — and in a remote app,
+   **Connect to a project** in the sidebar lists controllers discovered on
+   the LAN as one-click join candidates (the pair token is still required).
+   See FLEET.md for the full trust model.
 4. **Set up notifications** — optional. Telegram is wired up: create a bot
    with **@BotFather**, paste its API token, then send **/start** to your bot
    to bind your chat. From then on key events — command approvals, review
