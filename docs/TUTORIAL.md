@@ -78,8 +78,10 @@ navigation; Back/Next move between steps:
    to bind your chat. From then on key events — command approvals, review
    gates, clarification questions, plan approvals — are pushed to the chat
    (approvals arrive with ✅/❌ buttons), and you can reply to steer work,
-   answer questions (`/answer`), or check status (`/status`). Other channels
-   (email, webhooks) are backlog. Continue past it; the step stays reachable
+   answer questions (`/answer`), or check status (`/status`). A **webhook**
+   section POSTs the same events as JSON to any endpoint you run (optional
+   shared secret, built-in test event; outbound-only — ADR 0031). Other
+   channels (email) are backlog. Continue past it; the step stays reachable
    from the checklist.
 5. **Grill the project** — next section.
 6. **Build work plan** — the final step: the coordinator decomposes the
