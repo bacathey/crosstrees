@@ -992,3 +992,28 @@ export function setLocalEngine(args: {
     port: args.port ?? null,
   });
 }
+
+/** The Telegram notification channel's state (ADR 0030). */
+export interface TelegramStatus {
+  enabled: boolean;
+  configured: boolean;
+  bound: boolean;
+  bot_username: string | null;
+  chat_id: string | null;
+  error: string | null;
+}
+
+/** The channel's current state (validates the stored token live). */
+export function fetchTelegramStatus(): Promise<TelegramStatus> {
+  return invoke<TelegramStatus>("telegram_status");
+}
+
+/** Validate a bot token, bind the operator's chat, enable the channel. */
+export function connectTelegram(token: string): Promise<TelegramStatus> {
+  return invoke<TelegramStatus>("telegram_connect", { token });
+}
+
+/** Disable the channel and clear all of its settings. */
+export function disconnectTelegram(): Promise<void> {
+  return invoke<void>("telegram_disconnect");
+}
