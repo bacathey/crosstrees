@@ -8,6 +8,7 @@ pub mod approver;
 pub mod fleet_host;
 pub mod manager;
 pub mod telegram;
+pub mod webhook;
 
 use std::sync::Arc;
 
@@ -438,6 +439,34 @@ async fn telegram_connect(
 #[tauri::command]
 async fn telegram_disconnect(manager: State<'_, RunManager>) -> Result<(), String> {
     manager.telegram_disconnect().await
+}
+
+/// The webhook notification channel's status.
+#[tauri::command]
+async fn webhook_status(manager: State<'_, RunManager>) -> Result<webhook::WebhookStatus, String> {
+    manager.webhook_status().await
+}
+
+/// Store the endpoint (and optional shared secret) and enable the channel.
+#[tauri::command]
+async fn webhook_connect(
+    manager: State<'_, RunManager>,
+    url: String,
+    secret: Option<String>,
+) -> Result<webhook::WebhookStatus, String> {
+    manager.webhook_connect(&url, secret.as_deref()).await
+}
+
+/// Disable the webhook channel and clear its settings.
+#[tauri::command]
+async fn webhook_disconnect(manager: State<'_, RunManager>) -> Result<(), String> {
+    manager.webhook_disconnect().await
+}
+
+/// Fire a synthetic test event at the endpoint (optional URL override).
+#[tauri::command]
+async fn webhook_test(manager: State<'_, RunManager>, url: Option<String>) -> Result<(), String> {
+    webhook::test_webhook(manager.store(), url.as_deref()).await
 }
 
 /// The kanban board: work orders of the active project.
@@ -1115,6 +1144,10 @@ pub fn run() {
             telegram_status,
             telegram_connect,
             telegram_disconnect,
+            webhook_status,
+            webhook_connect,
+            webhook_disconnect,
+            webhook_test,
             board,
             blockers,
             resolve_blocker,
@@ -1192,6 +1225,10 @@ pub fn run() {
             // operator's replies. Each runs on its own store handle.
             let tg_send_store = manager.store().clone();
             let tg_recv_store = manager.store().clone();
+            // The webhook notification channel: one loop POSTs the
+            // notification log to the operator's endpoint (watermark-based,
+            // same delivery semantics as Telegram). Outbound-only in v1.
+            let wh_send_store = manager.store().clone();
             // The fleet host (Phase 3) runs on its own store handle too:
             // accept, dispatch-under-lease, heartbeat, reclaim.
             let fleet_store = manager.store().clone();
@@ -1204,6 +1241,9 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(async move {
                 telegram::recv_loop(tg_recv_store).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                webhook::send_loop(wh_send_store).await;
             });
             // This machine's worker identity: the app *is* this machine's
             // worker (the local model is a given), so it owns the default

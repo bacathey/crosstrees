@@ -276,7 +276,7 @@ fn clip(s: &str, max: usize) -> String {
 /// Kinds that ring the operator's device; everything else arrives silently
 /// (the Hermes "important mode": approvals, questions and gates ring;
 /// progress chatter does not).
-fn is_important(kind: &str) -> bool {
+pub(crate) fn is_important(kind: &str) -> bool {
     matches!(
         kind,
         "command_approval" | "review_gate" | "design_review" | "clarification" | "plan_approval"

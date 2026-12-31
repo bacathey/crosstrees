@@ -2489,6 +2489,25 @@ impl RunManager {
         crate::telegram::disconnect(&self.store).await
     }
 
+    /// The webhook notification channel's status.
+    pub async fn webhook_status(&self) -> Result<crate::webhook::WebhookStatus, String> {
+        crate::webhook::status(&self.store).await
+    }
+
+    /// Store the webhook endpoint (and optional secret) and enable the channel.
+    pub async fn webhook_connect(
+        &self,
+        url: &str,
+        secret: Option<&str>,
+    ) -> Result<crate::webhook::WebhookStatus, String> {
+        crate::webhook::connect(&self.store, url, secret).await
+    }
+
+    /// Disable the webhook channel and clear all of its settings.
+    pub async fn webhook_disconnect(&self) -> Result<(), String> {
+        crate::webhook::disconnect(&self.store).await
+    }
+
     /// Unload models from the orchestrator endpoint (Ollama-style best-effort).
     pub async fn unload_models(&self) -> Result<(), String> {
         let orch = self
