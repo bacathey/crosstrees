@@ -62,6 +62,11 @@ navigation; Back/Next move between steps:
 2. **Confirm the work model** — by default work runs on the coordination
    model; pick **Use a different local model** to choose another model file
    for the actual work. The choice is saved with the project's run settings.
+   The same step also picks the **adversarial reviewer** (ADR 0033): the
+   model that reviews designs, sizing, the solution architecture and pull
+   requests. It defaults to the coordinator's model; choose a different
+   local model for genuinely adversarial (dissimilar) reviews. The board's
+   review buttons launch with this reviewer.
 3. **Setup additional workers** — optional. This machine is always the local
    worker; from here you can also register **cloud models** (a provider
    endpoint with an optional health check) and pair **remote Crosstrees

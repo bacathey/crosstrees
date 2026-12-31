@@ -10,7 +10,7 @@ import {
   estimateWorkOrder,
   fetchBoard,
   fetchEvidence,
-  fetchOrchestratorSettings,
+  fetchReviewerSettings,
   isMajorModule,
   launchDesignReview,
   reviewWorkOrder,
@@ -185,9 +185,9 @@ export default function WorkView({
   const [error, setError] = useState<string | null>(null);
   // Explicit allowance for same-model review (ADR 0006, small setups).
   const [allowSameModel, setAllowSameModel] = useState(false);
-  // The coordinator's connection reviews the work (dissimilar model by
-  // construction): provider + endpoint + key + model all come from it.
-  const [orchestrator, setOrchestrator] = useState<{
+  // The adversarial reviewer (ADR 0033): the chosen review model, or the
+  // coordinator's model — resolved by the backend.
+  const [reviewer, setReviewer] = useState<{
     provider: ProviderKind;
     baseUrl: string;
     apiKey: string;
@@ -216,13 +216,13 @@ export default function WorkView({
     void refresh();
     void (async () => {
       try {
-        const s = await fetchOrchestratorSettings();
-        if (s) {
-          setOrchestrator({
-            provider: s.provider,
-            baseUrl: s.base_url,
-            apiKey: s.api_key ?? "",
-            model: s.model,
+        const r = await fetchReviewerSettings();
+        if (r) {
+          setReviewer({
+            provider: r.provider,
+            baseUrl: r.base_url,
+            apiKey: r.api_key ?? "",
+            model: r.model,
           });
         }
       } catch {
@@ -277,14 +277,14 @@ export default function WorkView({
     }
   };
 
-  // Adversarial review (ADR 0006): the reviewer is the coordinator's
-  // configured model (dissimilar from the implementer by construction in most
-  // setups); the repository comes from the shared run settings.
+  // Adversarial review (ADR 0006): the reviewer is the configured adversarial
+  // choice (ADR 0033) — the chosen review model, or the coordinator's model;
+  // the repository comes from the shared run settings.
   const onReview = async (id: number, focus: string) => {
     setError(null);
-    if (orchestrator === null || orchestrator.model.trim() === "") {
+    if (reviewer === null || reviewer.model.trim() === "") {
       setError(
-        "No reviewer model — set the coordinator model in the Coordinator view first.",
+        "No reviewer model — choose the adversarial reviewer in project setup (or set the coordinator model) first.",
       );
       return;
     }
@@ -299,11 +299,11 @@ export default function WorkView({
       await reviewWorkOrder({
         workOrderId: id,
         focus,
-        provider: orchestrator.provider,
-        baseUrl: orchestrator.baseUrl,
+        provider: reviewer.provider,
+        baseUrl: reviewer.baseUrl,
         apiKey:
-          orchestrator.apiKey.trim() === "" ? null : orchestrator.apiKey.trim(),
-        model: orchestrator.model.trim(),
+          reviewer.apiKey.trim() === "" ? null : reviewer.apiKey.trim(),
+        model: reviewer.model.trim(),
         repoPath: s.repoPath,
         allowSameModel,
       });
@@ -315,24 +315,32 @@ export default function WorkView({
 
   // Design review (ADR 0027): major-module orders are reviewed *before*
   // implementation starts. The reviewer must be dissimilar from the design
-  // author (the coordinator model), so the reviewer model comes from the run
-  // console's settings, not the coordinator's.
+  // author (the coordinator model), so the reviewer comes from the
+  // adversarial-reviewer choice (ADR 0033); the repository comes from the
+  // shared run settings.
   const onDesignReview = async (id: number) => {
     setError(null);
+    if (reviewer === null || reviewer.model.trim() === "") {
+      setError(
+        "No reviewer model — choose the adversarial reviewer in project setup (or set the coordinator model) first.",
+      );
+      return;
+    }
     const s = loadRunSettings();
     if (s === null || s.repoPath.trim() === "") {
       setError(
-        "No run settings yet — open the console and configure the repository and endpoint first.",
+        "No run settings yet — open the console and configure the repository first.",
       );
       return;
     }
     try {
       await launchDesignReview({
         workOrderId: id,
-        provider: s.provider,
-        baseUrl: s.baseUrl,
-        apiKey: s.apiKey.trim() === "" ? null : s.apiKey.trim(),
-        model: s.model,
+        provider: reviewer.provider,
+        baseUrl: reviewer.baseUrl,
+        apiKey:
+          reviewer.apiKey.trim() === "" ? null : reviewer.apiKey.trim(),
+        model: reviewer.model.trim(),
         repoPath: s.repoPath,
         allowSameModel,
       });

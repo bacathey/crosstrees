@@ -767,6 +767,38 @@ async fn set_orchestrator_settings(
         .await
 }
 
+/// The resolved adversarial reviewer (ADR 0033): the separately chosen
+/// review model, or the coordinator's model. `None` when nothing is set.
+#[tauri::command]
+async fn reviewer_settings(
+    manager: State<'_, RunManager>,
+) -> Result<Option<manager::ReviewerSettings>, String> {
+    manager.reviewer_settings().await
+}
+
+/// Record the operator's adversarial-reviewer choice (ADR 0033). The
+/// `"coordinator"` sentinel (or an empty model) restores the default: the
+/// coordinator's model reviews.
+#[tauri::command]
+async fn set_adversarial_settings(
+    manager: State<'_, RunManager>,
+    provider: String,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    model_path: Option<String>,
+) -> Result<(), String> {
+    manager
+        .set_adversarial_settings(
+            &provider,
+            &base_url,
+            api_key.as_deref(),
+            &model,
+            model_path.as_deref(),
+        )
+        .await
+}
+
 /// Close a work order in review (evidence-gated).
 #[tauri::command]
 async fn close_work_order(
@@ -1211,6 +1243,8 @@ pub fn run() {
             approve_plan,
             get_orchestrator_settings,
             set_orchestrator_settings,
+            reviewer_settings,
+            set_adversarial_settings,
             orchestrator_chat,
             close_work_order,
             pull_requests,

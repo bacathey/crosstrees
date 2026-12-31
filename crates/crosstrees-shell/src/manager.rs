@@ -2214,6 +2214,123 @@ impl RunManager {
         Ok(())
     }
 
+    // ------------------------------------------- adversarial reviewer (ADR 0033)
+
+    /// The resolved adversarial reviewer: a separately configured review
+    /// model when the operator picked one, otherwise the coordinator's model.
+    /// `None` when neither exists — review surfaces must prompt the operator
+    /// to choose a model first.
+    pub async fn reviewer_settings(&self) -> Result<Option<ReviewerSettings>, String> {
+        let chosen = self
+            .store
+            .get_setting(ADVERSARIAL_MODEL_KEY)
+            .await
+            .map_err(fmt)?
+            .filter(|m| !m.is_empty() && m != COORDINATOR_REVIEWER);
+        if let Some(model) = chosen {
+            let provider = self
+                .store
+                .get_setting(ADVERSARIAL_PROVIDER_KEY)
+                .await
+                .map_err(fmt)?
+                .and_then(|s| ProviderKind::parse(&s))
+                .unwrap_or_default();
+            let base_url = self
+                .store
+                .get_setting(ADVERSARIAL_BASE_URL_KEY)
+                .await
+                .map_err(fmt)?
+                .unwrap_or_default();
+            let api_key = self
+                .store
+                .get_setting(ADVERSARIAL_API_KEY_KEY)
+                .await
+                .map_err(fmt)?
+                .filter(|k| !k.is_empty());
+            let model_path = self
+                .store
+                .get_setting(ADVERSARIAL_MODEL_PATH_KEY)
+                .await
+                .map_err(fmt)?
+                .filter(|p| !p.is_empty());
+            return Ok(Some(ReviewerSettings {
+                provider,
+                base_url,
+                api_key,
+                model,
+                model_path,
+                uses_coordinator: false,
+            }));
+        }
+        // No separate choice: the coordinator's model reviews.
+        match self.orchestrator_settings().await? {
+            Some(s) => Ok(Some(ReviewerSettings {
+                provider: s.provider,
+                base_url: s.base_url,
+                api_key: s.api_key,
+                model: s.model,
+                model_path: s.model_path,
+                uses_coordinator: true,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Record the operator's adversarial-reviewer choice (ADR 0033).
+    /// [`COORDINATOR_REVIEWER`] (or an empty model) clears any separate
+    /// choice so the coordinator's model reviews again; a real model is
+    /// stored with its endpoint details.
+    pub async fn set_adversarial_settings(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+        model: &str,
+        model_path: Option<&str>,
+    ) -> Result<(), String> {
+        if model.is_empty() || model == COORDINATOR_REVIEWER {
+            // Sentinel: clear the separate choice (and any stale details).
+            self.store
+                .set_setting(ADVERSARIAL_MODEL_KEY, COORDINATOR_REVIEWER)
+                .await
+                .map_err(fmt)?;
+            for key in [
+                ADVERSARIAL_PROVIDER_KEY,
+                ADVERSARIAL_BASE_URL_KEY,
+                ADVERSARIAL_API_KEY_KEY,
+                ADVERSARIAL_MODEL_PATH_KEY,
+            ] {
+                self.store.set_setting(key, "").await.map_err(fmt)?;
+            }
+            return Ok(());
+        }
+        let kind = ProviderKind::parse(provider)
+            .ok_or_else(|| format!("unknown provider {provider:?}"))?;
+        self.store
+            .set_setting(ADVERSARIAL_PROVIDER_KEY, kind.key())
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(ADVERSARIAL_BASE_URL_KEY, base_url)
+            .await
+            .map_err(fmt)?;
+        // An empty key clears the stored credential.
+        self.store
+            .set_setting(ADVERSARIAL_API_KEY_KEY, api_key.unwrap_or(""))
+            .await
+            .map_err(fmt)?;
+        self.store
+            .set_setting(ADVERSARIAL_MODEL_KEY, model)
+            .await
+            .map_err(fmt)?;
+        // A cloud model has no file; an absent path clears any stale one.
+        self.store
+            .set_setting(ADVERSARIAL_MODEL_PATH_KEY, model_path.unwrap_or(""))
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// One orchestrator chat turn: run the directive through the agent loop
     /// and return its final answer. The directive's side effects live on the
     /// control plane (plans, work orders, blockers, defects) — refresh the
@@ -3530,6 +3647,19 @@ pub const ORCH_MODEL_PATH_KEY: &str = "orchestrator_model_path";
 pub const LOCAL_ENGINE_KEY: &str = "local_engine";
 pub const LOCAL_ENGINE_PORT_KEY: &str = "local_engine_port";
 
+/// Settings keys for the adversarial-reviewer choice (ADR 0033). The
+/// sentinel [`COORDINATOR_REVIEWER`] (or an empty model) means the
+/// coordinator's own model doubles as the reviewer.
+pub const ADVERSARIAL_MODEL_KEY: &str = "adversarial_model";
+pub const ADVERSARIAL_PROVIDER_KEY: &str = "adversarial_provider";
+pub const ADVERSARIAL_BASE_URL_KEY: &str = "adversarial_base_url";
+pub const ADVERSARIAL_API_KEY_KEY: &str = "adversarial_api_key";
+pub const ADVERSARIAL_MODEL_PATH_KEY: &str = "adversarial_model_path";
+
+/// Sentinel value for [`ADVERSARIAL_MODEL_KEY`]: the adversarial reviewer is
+/// the coordinator's model itself (the small-setups default).
+pub const COORDINATOR_REVIEWER: &str = "coordinator";
+
 /// The operator's local-engine choice: which engine hosts local models, and
 /// on which port (ADR 0029). Defaults to crosstrees-hosted llama.cpp on the
 /// crosstrees-owned port — llama.cpp serves GGUF files directly, while
@@ -3549,6 +3679,26 @@ impl Default for LocalEngineChoice {
             port: Some(crosstrees_harness::LLAMA_CPP_DEFAULT_PORT),
         }
     }
+}
+
+/// The resolved adversarial reviewer (ADR 0033): a separately configured
+/// review model when the operator picked one, otherwise the coordinator's
+/// model. Review-launch surfaces (design review, sizing, architecture
+/// review, PR review) default their reviewer params to this.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReviewerSettings {
+    /// Provider dialect of the reviewer endpoint.
+    pub provider: ProviderKind,
+    /// Endpoint base URL (empty = provider default).
+    pub base_url: String,
+    /// Bearer token, when needed.
+    pub api_key: Option<String>,
+    /// Model identifier.
+    pub model: String,
+    /// Path to a local model file, when the model is a file on disk.
+    pub model_path: Option<String>,
+    /// True when the reviewer is the coordinator's model (no separate choice).
+    pub uses_coordinator: bool,
 }
 
 /// The orchestrator connection, as the operator configured it.
@@ -7041,6 +7191,68 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("empty"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn reviewer_settings_follow_adversarial_choice_then_coordinator() {
+        let (_store, manager) = bare_manager().await;
+
+        // Nothing configured anywhere: no reviewer exists yet.
+        assert!(manager.reviewer_settings().await.unwrap().is_none());
+
+        // The coordinator's model becomes the reviewer by default.
+        manager
+            .set_orchestrator_settings(
+                "openai",
+                "http://localhost:11434/v1",
+                None,
+                "coord-model",
+                None,
+            )
+            .await
+            .unwrap();
+        let r = manager.reviewer_settings().await.unwrap().unwrap();
+        assert!(r.uses_coordinator);
+        assert_eq!(r.model, "coord-model");
+
+        // A separate adversarial choice takes over.
+        manager
+            .set_adversarial_settings("anthropic", "", Some("sk-review"), "reviewer-model", None)
+            .await
+            .unwrap();
+        let r = manager.reviewer_settings().await.unwrap().unwrap();
+        assert!(!r.uses_coordinator);
+        assert_eq!(r.model, "reviewer-model");
+        assert_eq!(r.provider.key(), "anthropic");
+        assert_eq!(r.api_key.as_deref(), Some("sk-review"));
+
+        // The coordinator sentinel clears the separate choice again.
+        manager
+            .set_adversarial_settings("openai", "http://x/v1", None, COORDINATOR_REVIEWER, None)
+            .await
+            .unwrap();
+        let r = manager.reviewer_settings().await.unwrap().unwrap();
+        assert!(r.uses_coordinator);
+        assert_eq!(r.model, "coord-model");
+    }
+
+    #[tokio::test]
+    async fn adversarial_choice_stands_without_coordinator() {
+        let (_store, manager) = bare_manager().await;
+        // A reviewer choice exists but no coordinator model: the choice wins.
+        manager
+            .set_adversarial_settings("openai", "http://localhost:11434/v1", None, "rev", None)
+            .await
+            .unwrap();
+        let r = manager.reviewer_settings().await.unwrap().unwrap();
+        assert!(!r.uses_coordinator);
+        assert_eq!(r.model, "rev");
+        // Unknown providers are rejected at the door.
+        let err = manager
+            .set_adversarial_settings("gemini", "", None, "x", None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown provider"), "{err}");
     }
 
     #[tokio::test]

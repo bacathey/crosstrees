@@ -240,6 +240,15 @@ describe("WorkView", () => {
           resource_requirements: '{"major_module": true}',
         },
       ],
+      // The reviewer comes from the adversarial-reviewer choice (ADR 0033).
+      reviewer_settings: async () => ({
+        provider: "anthropic",
+        base_url: "",
+        api_key: null,
+        model: "claude-sonnet-4-5",
+        model_path: null,
+        uses_coordinator: true,
+      }),
     });
     localStorage.setItem(
       "crosstrees.run-settings",
@@ -263,7 +272,7 @@ describe("WorkView", () => {
         "launch_design_review",
         expect.objectContaining({
           workOrderId: 7,
-          model: "qwen2.5-coder:7b",
+          model: "claude-sonnet-4-5",
           repoPath: "/home/op/src/game",
           allowSameModel: false,
         }),
@@ -272,13 +281,15 @@ describe("WorkView", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("launches an adversarial review with the coordinator's settings", async () => {
+  it("launches an adversarial review with the chosen reviewer's settings", async () => {
     defaultRoute({
-      get_orchestrator_settings: async () => ({
+      reviewer_settings: async () => ({
         provider: "anthropic",
         base_url: "",
         api_key: null,
         model: "claude-sonnet-4-5",
+        model_path: null,
+        uses_coordinator: true,
       }),
     });
     localStorage.setItem(
@@ -313,11 +324,13 @@ describe("WorkView", () => {
 
   it("launches a test review with focus tests (ADR 0017)", async () => {
     defaultRoute({
-      get_orchestrator_settings: async () => ({
+      reviewer_settings: async () => ({
         provider: "anthropic",
         base_url: "",
         api_key: null,
         model: "claude-sonnet-4-5",
+        model_path: null,
+        uses_coordinator: true,
       }),
     });
     localStorage.setItem(

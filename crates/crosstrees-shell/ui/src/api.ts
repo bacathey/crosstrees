@@ -543,6 +543,40 @@ export function saveOrchestratorSettings(args: {
   });
 }
 
+/** The resolved adversarial reviewer (ADR 0033): the separately chosen
+ * review model, or the coordinator's model when no separate choice exists. */
+export interface ReviewerSettingsRow {
+  provider: ProviderKind;
+  base_url: string;
+  api_key: string | null;
+  model: string;
+  model_path: string | null;
+  /** True when the reviewer is the coordinator's model. */
+  uses_coordinator: boolean;
+}
+
+export function fetchReviewerSettings(): Promise<ReviewerSettingsRow | null> {
+  return invoke<ReviewerSettingsRow | null>("reviewer_settings");
+}
+
+/** Record the adversarial-reviewer choice (ADR 0033). The "coordinator"
+ * sentinel (or an empty model) restores the default. */
+export function saveAdversarialSettings(args: {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey: string | null;
+  model: string;
+  modelPath?: string | null;
+}): Promise<void> {
+  return invoke<void>("set_adversarial_settings", {
+    provider: args.provider,
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey,
+    model: args.model,
+    modelPath: args.modelPath ?? null,
+  });
+}
+
 export function sendDirective(directive: string): Promise<string> {
   return invoke<string>("orchestrator_chat", { directive });
 }
