@@ -7,6 +7,7 @@ pub mod blockers;
 pub mod firewall;
 pub mod policy;
 pub mod reevaluation;
+pub mod sizing;
 pub mod states;
 
 pub use blockers::{Blocker, BlockerKind};
@@ -17,6 +18,10 @@ pub use policy::{
     WorkerPick, WorkerProfile, ESTIMATE_CONFIDENCES,
 };
 pub use reevaluation::{baseline_verdict, ReevaluationVerdict};
+pub use sizing::{
+    consensus, spread_steps, valid_vote, Consensus, SizingVote, POKER_SCALE, TSHIRT_SCALE,
+    VOTER_ROLES,
+};
 pub use states::{
     require_closeout_evidence, require_closeout_for, require_design_review,
     require_review_gate_cleared, require_spike_closeout, require_test_evidence, transition,

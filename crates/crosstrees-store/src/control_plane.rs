@@ -72,6 +72,10 @@ pub struct WorkOrderDetail {
     pub milestone_id: Option<i64>,
     /// Pipeline kind (ADR 0008): `task` (default) or `spike` (exploration).
     pub kind: String,
+    /// Final T-shirt size (ADR 0033): xs/s/m/l/xl; NULL = never sized.
+    pub tshirt_size: Option<String>,
+    /// Final poker number (ADR 0033, Fibonacci); NULL = never sized.
+    pub poker_points: Option<i64>,
 }
 
 /// A pipeline milestone row (ADR 0008 §1): plans decompose into milestones;
@@ -93,6 +97,27 @@ pub struct MilestoneRow {
     pub created_at: String,
     /// Last-update stamp (UTC).
     pub updated_at: String,
+}
+
+/// One recorded sizing vote (ADR 0033): a `sizing_votes` row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SizingVoteRow {
+    /// Row id.
+    pub id: i64,
+    /// The sized work order.
+    pub work_order_id: i64,
+    /// `proposer` (coordinator model) or `adversarial` (reviewer model).
+    pub voter_role: String,
+    /// Model identifier that cast the vote (attribution only).
+    pub voter_model: String,
+    /// T-shirt label (`xs`…`xl`).
+    pub tshirt_size: String,
+    /// Poker number (Fibonacci).
+    pub poker_points: i64,
+    /// The voter's rationale.
+    pub rationale: String,
+    /// When the vote landed (UTC).
+    pub created_at: String,
 }
 
 /// Per-order timing facts for the burn-down (ADR 0012).
@@ -470,6 +495,8 @@ impl Store {
             estimate_confidence: None,
             milestone_id: None,
             kind: "task".into(),
+            tshirt_size: None,
+            poker_points: None,
         })
     }
 
@@ -478,7 +505,7 @@ impl Store {
         let row = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
              priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
-             milestone_id, kind \
+             milestone_id, kind, tshirt_size, poker_points \
              FROM work_orders WHERE id = ?",
         )
         .bind(id)
@@ -495,7 +522,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
              priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
-             milestone_id, kind \
+             milestone_id, kind, tshirt_size, poker_points \
              FROM work_orders \
              WHERE project_id = ? ORDER BY priority DESC, id",
         )
@@ -661,7 +688,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, project_id, plan_id, title, body, acceptance_criteria, status, \
              priority, depends_on, resource_requirements, estimated_hours, estimate_confidence, \
-             milestone_id, kind \
+             milestone_id, kind, tshirt_size, poker_points \
              FROM work_orders \
              WHERE project_id = ? AND status = 'approved' ORDER BY priority DESC, id",
         )
@@ -1146,6 +1173,161 @@ impl Store {
         Ok(n)
     }
 
+    // ------------------------------------------------ planning pipeline (ADR 0033)
+
+    /// Record one sizing vote (ADR 0033). Scale values are enforced by the
+    /// table's CHECK constraints; consensus/dispute is derived by
+    /// `crosstrees_core::sizing` from the votes, never stored. The newest
+    /// vote per role supersedes earlier ones.
+    pub async fn record_sizing_vote(
+        &self,
+        work_order_id: i64,
+        voter_role: &str,
+        voter_model: &str,
+        tshirt_size: &str,
+        poker_points: i64,
+        rationale: &str,
+    ) -> Result<SizingVoteRow, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO sizing_votes (work_order_id, voter_role, voter_model, tshirt_size, \
+             poker_points, rationale) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             RETURNING id, work_order_id, voter_role, voter_model, tshirt_size, poker_points, \
+             rationale, created_at",
+        )
+        .bind(work_order_id)
+        .bind(voter_role)
+        .bind(voter_model)
+        .bind(tshirt_size)
+        .bind(poker_points)
+        .bind(rationale)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(sizing_vote_from_row(&row))
+    }
+
+    /// All votes recorded for a work order, oldest first.
+    pub async fn sizing_votes_for(
+        &self,
+        work_order_id: i64,
+    ) -> Result<Vec<SizingVoteRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, work_order_id, voter_role, voter_model, tshirt_size, poker_points, \
+             rationale, created_at FROM sizing_votes \
+             WHERE work_order_id = ? ORDER BY id",
+        )
+        .bind(work_order_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(sizing_vote_from_row).collect())
+    }
+
+    /// Stamp the card's final size once consensus is reached (or after the
+    /// operator resolves a dispute). The votes stay on record either way.
+    pub async fn set_size(
+        &self,
+        work_order_id: i64,
+        tshirt_size: &str,
+        poker_points: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE work_orders SET tshirt_size = ?, poker_points = ?, updated_at = datetime('now') \
+             WHERE id = ?",
+        )
+        .bind(tshirt_size)
+        .bind(poker_points)
+        .bind(work_order_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    // --------------------------------------------- architecture review gate
+
+    /// Raise the plan-level architecture review gate (ADR 0033): a
+    /// checkpoint of kind `architecture_review` scoped to `plan_id`. The
+    /// solution architecture must be adversarially reviewed and approved
+    /// before the plan's work queues. Idempotent: an open gate for the plan
+    /// is kept rather than stacked.
+    pub async fn raise_architecture_gate(
+        &self,
+        plan_id: i64,
+        label: &str,
+    ) -> Result<BlockerRow, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, run_id, work_order_id, kind, payload, resolved_at FROM checkpoints \
+             WHERE plan_id = ? AND kind = 'architecture_review' AND resolved_at IS NULL \
+             ORDER BY id LIMIT 1",
+        )
+        .bind(plan_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = row.as_ref() {
+            return Ok(blocker_from_row(row));
+        }
+        let payload = serde_json::json!({ "detail": label, "plan_id": plan_id }).to_string();
+        let row = sqlx::query(
+            "INSERT INTO checkpoints (plan_id, kind, status, payload) \
+             VALUES (?, 'architecture_review', 'pending', ?) RETURNING id",
+        )
+        .bind(plan_id)
+        .bind(payload)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.get(0);
+        // Operator-actionable like every raised gate (migration 0009 log).
+        let _ = self
+            .record_notification("architecture_review", label, None, None, "checkpoint", id)
+            .await;
+        Ok(BlockerRow {
+            id,
+            kind: "architecture_review".to_string(),
+            work_order_id: None,
+            run_id: None,
+            detail: label.to_string(),
+            resolved: false,
+        })
+    }
+
+    /// How many architecture review gates for a plan have been decided
+    /// **approved** — the count the queue gate consumes.
+    pub async fn approved_architecture_reviews(&self, plan_id: i64) -> Result<usize, StoreError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) FROM checkpoints \
+             WHERE plan_id = ? AND kind = 'architecture_review' AND resolved_at IS NOT NULL \
+             AND json_extract(payload, '$.verdict') = 'approved'",
+        )
+        .bind(plan_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let n: i64 = row.get(0);
+        Ok(n.max(0) as usize)
+    }
+
+    /// Resolve every open architecture review gate for a plan with a verdict
+    /// (used by the operator override so no gate lingers). Returns the count.
+    pub async fn resolve_open_architecture_gates(
+        &self,
+        plan_id: i64,
+        verdict: &str,
+        note: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id FROM checkpoints WHERE plan_id = ? \
+             AND kind = 'architecture_review' AND resolved_at IS NULL",
+        )
+        .bind(plan_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut n = 0;
+        for row in &rows {
+            let id: i64 = row.get(0);
+            self.resolve_review_gate(id, verdict, note).await?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// All unresolved blockers, oldest first (bird's-eye view).
     pub async fn list_open_blockers(&self) -> Result<Vec<BlockerRow>, StoreError> {
         let rows = sqlx::query(
@@ -1393,6 +1575,21 @@ fn work_order_from_row(row: &sqlx::sqlite::SqliteRow) -> WorkOrderDetail {
         estimate_confidence: row.get("estimate_confidence"),
         milestone_id: row.get("milestone_id"),
         kind: row.get("kind"),
+        tshirt_size: row.get("tshirt_size"),
+        poker_points: row.get("poker_points"),
+    }
+}
+
+fn sizing_vote_from_row(row: &sqlx::sqlite::SqliteRow) -> SizingVoteRow {
+    SizingVoteRow {
+        id: row.get("id"),
+        work_order_id: row.get("work_order_id"),
+        voter_role: row.get("voter_role"),
+        voter_model: row.get("voter_model"),
+        tshirt_size: row.get("tshirt_size"),
+        poker_points: row.get("poker_points"),
+        rationale: row.get("rationale"),
+        created_at: row.get("created_at"),
     }
 }
 
@@ -2017,5 +2214,164 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.approved_design_reviews(wo.id).await.unwrap(), 1);
+    }
+
+    // ------------------------------------------ planning pipeline (ADR 0033)
+
+    #[tokio::test]
+    async fn sizing_votes_record_and_list_oldest_first() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        assert!(store.sizing_votes_for(wo.id).await.unwrap().is_empty());
+
+        let v1 = store
+            .record_sizing_vote(
+                wo.id,
+                "proposer",
+                "coordinator-model",
+                "m",
+                5,
+                "looks like a 5",
+            )
+            .await
+            .unwrap();
+        let v2 = store
+            .record_sizing_vote(
+                wo.id,
+                "adversarial",
+                "reviewer-model",
+                "l",
+                8,
+                "bigger than it looks",
+            )
+            .await
+            .unwrap();
+        let v3 = store
+            .record_sizing_vote(wo.id, "proposer", "coordinator-model", "m", 5, "reaffirmed")
+            .await
+            .unwrap();
+
+        // Oldest first; every vote stays on record (supersession happens in
+        // crosstrees_core::sizing::consensus, not here).
+        let votes = store.sizing_votes_for(wo.id).await.unwrap();
+        assert_eq!(votes.len(), 3);
+        assert!(v1.id < v2.id && v2.id < v3.id);
+        assert_eq!(votes[0].voter_role, "proposer");
+        assert_eq!(votes[1].voter_model, "reviewer-model");
+        assert_eq!(votes[2].tshirt_size, "m");
+        assert_eq!(votes[2].poker_points, 5);
+        assert_eq!(votes[0].rationale, "looks like a 5");
+        assert!(!votes[0].created_at.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sizing_votes_enforce_scale_constraints() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // Off-scale poker number, t-shirt label and voter role are all rejected.
+        assert!(store
+            .record_sizing_vote(wo.id, "proposer", "m1", "m", 4, "nope")
+            .await
+            .is_err());
+        assert!(store
+            .record_sizing_vote(wo.id, "proposer", "m1", "huge", 5, "nope")
+            .await
+            .is_err());
+        assert!(store
+            .record_sizing_vote(wo.id, "bystander", "m1", "m", 5, "nope")
+            .await
+            .is_err());
+        assert!(store.sizing_votes_for(wo.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn set_size_stamps_the_card() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let wo = store
+            .create_work_order_detail(pid, None, "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // A fresh card has never been sized.
+        let fresh = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(fresh.tshirt_size, None);
+        assert_eq!(fresh.poker_points, None);
+
+        store.set_size(wo.id, "l", 8).await.unwrap();
+        let sized = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(sized.tshirt_size.as_deref(), Some("l"));
+        assert_eq!(sized.poker_points, Some(8));
+    }
+
+    #[tokio::test]
+    async fn architecture_gate_is_idempotent_resolvable_and_notifies() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store).await;
+        let plan = store.create_plan(pid, "Phase 1").await.unwrap();
+
+        // Raising twice keeps one open gate, and the raise notifies the operator.
+        let g1 = store
+            .raise_architecture_gate(plan.id, "architecture review")
+            .await
+            .unwrap();
+        let g2 = store
+            .raise_architecture_gate(plan.id, "architecture review")
+            .await
+            .unwrap();
+        assert_eq!(g1.id, g2.id);
+        assert_eq!(g1.kind, "architecture_review");
+        assert_eq!(
+            store.approved_architecture_reviews(plan.id).await.unwrap(),
+            0
+        );
+        let notes = store.pending_notifications().await.unwrap();
+        assert!(notes.iter().any(|n| n.kind == "architecture_review"));
+
+        // A rejection does not clear the gate; resolve-open sweeps them with a
+        // verdict so nothing lingers.
+        store
+            .resolve_review_gate(g1.id, "rejected", Some("rework the seams"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.approved_architecture_reviews(plan.id).await.unwrap(),
+            0
+        );
+
+        let g3 = store
+            .raise_architecture_gate(plan.id, "re-review")
+            .await
+            .unwrap();
+        assert_ne!(g3.id, g1.id);
+        assert_eq!(
+            store
+                .resolve_open_architecture_gates(plan.id, "approved", Some("lgtm"))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store.approved_architecture_reviews(plan.id).await.unwrap(),
+            1
+        );
+
+        // Nothing open remains for the sweep to clear.
+        assert_eq!(
+            store
+                .resolve_open_architecture_gates(plan.id, "approved", None)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }
