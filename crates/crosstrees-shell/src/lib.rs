@@ -641,6 +641,33 @@ async fn launch_design_review(
         .await
 }
 
+/// Launch a sizing-poker run for a plan's unsized work orders (ADR 0033).
+/// The reviewer is the resolved adversarial-reviewer choice and the run gets
+/// a worktree of the active project's repo — the caller only names the plan.
+#[tauri::command]
+async fn launch_sizing_run(manager: State<'_, RunManager>, plan_id: i64) -> Result<i64, String> {
+    let reviewer = manager.reviewer_settings().await?.ok_or_else(|| {
+        "no adversarial reviewer configured — choose the reviewer (or the coordinator model) in project setup first".to_string()
+    })?;
+    let repo_path = manager.active_repo_path().await?;
+    manager
+        .launch_sizing_run(
+            plan_id,
+            WorkOrderRunParams {
+                provider: reviewer.provider,
+                base_url: reviewer.base_url,
+                api_key: reviewer.api_key,
+                model: reviewer.model,
+                repo_path,
+                token_budget: None,
+                // Sizing stays native: verdict lines are read from the final
+                // answer (ADR 0021 honesty posture).
+                cli_agent: None,
+            },
+        )
+        .await
+}
+
 /// The operator answers a clarification question (ADR 0013).
 #[tauri::command]
 async fn answer_clarification(
@@ -1230,6 +1257,7 @@ pub fn run() {
             override_resource_gate,
             override_design_gate,
             launch_design_review,
+            launch_sizing_run,
             answer_clarification,
             review_gate_decision,
             delivery_summary,

@@ -445,6 +445,15 @@ export function launchDesignReview(args: {
   });
 }
 
+/**
+ * Launch a sizing-poker run for a plan's unsized work orders (ADR 0033).
+ * The reviewer is the resolved adversarial-reviewer choice and the run uses
+ * the active project's repo — the caller only names the plan.
+ */
+export function launchSizingRun(planId: number): Promise<number> {
+  return invoke<number>("launch_sizing_run", { planId });
+}
+
 /** The operator answers a clarification question (ADR 0013). */
 export function answerClarification(blockerId: number, answer: string): Promise<void> {
   return invoke<void>("answer_clarification", { blockerId, answer });

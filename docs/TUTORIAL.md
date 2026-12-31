@@ -93,7 +93,11 @@ navigation; Back/Next move between steps:
 5. **Grill the project** — next section.
 6. **Build work plan** — the final step: the coordinator decomposes the
    grilled project into phases, features and ordered work items with
-   priorities and estimates. The step shows a live summary of the latest
+   priorities and estimates. Every card is sized by **planning poker**
+   (ADR 0033): the coordinator casts the proposer vote (T-shirt + poker
+   number with a rationale), an adversarial model votes separately, and the
+   pair settles each card — within one step the adversarial vote is adopted,
+   a wider spread flags the card for discussion. The step shows a live summary of the latest
    plan, its phases (with progress) and the work-order stats; a plan that is
    `in_review` offers an **Approve plan** button. Clarifying questions from
    the build-out land in the same chat. Completion unlocks once the plan has

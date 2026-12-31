@@ -25,6 +25,7 @@ use crosstrees_store::{control_plane::WorkOrderDetail, repo::RunEvent, Store};
 
 use crate::agent_loop::{run_agent, AgentConfig, Budgets, RunSpec};
 use crate::events::{AgentEvent, RunOutcome};
+use crate::planning::{settle_sizing, SizingOutcome};
 use crate::tools::{Tool, ToolContext, ToolError};
 
 /// The orchestrator's role.
@@ -40,8 +41,10 @@ with a confidence label and revise estimates as evidence arrives. During project
 setup the operator grills you: shape answers into markdown system docs with \
 write_system_doc (purpose, architecture, features, constraints — one doc per \
 concern under docs/system/), then build the work plan — phases as milestones, \
-features as small verifiable work orders with priorities, ordering and estimates; \
-when the build-out exposes lower-level ambiguity, ask a clarifying question or \
+features as small verifiable work orders with priorities, ordering and estimates. \
+Size every card with propose_sizing (T-shirt + poker with a rationale); an \
+adversarial model votes separately and the pair settles the size. \
+When the build-out exposes lower-level ambiguity, ask a clarifying question or \
 request the operator's direction instead of guessing. Reply concisely; prefer \
 tool calls over prose.";
 
@@ -83,7 +86,7 @@ impl Orchestrator {
     /// The control-plane tool set (no filesystem tools: the orchestrator
     /// steers, it does not edit code).
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        control_plane_tools(&self.store)
+        control_plane_tools(&self.store, &self.config.model)
     }
 
     /// Run one operator directive through the agent loop with the
@@ -281,6 +284,8 @@ impl Orchestrator {
 /// One control-plane tool: a named operation over the store.
 struct CpTool {
     store: Store,
+    /// The orchestrator model, used for voter attribution (ADR 0033).
+    model: String,
     spec: ToolSpec,
 }
 
@@ -745,6 +750,46 @@ impl Tool for CpTool {
                     .map_err(|e| ToolError::Invalid(format!("cannot write system doc: {e}")))?;
                 Ok(format!("wrote docs/system/{filename}"))
             }
+            "propose_sizing" => {
+                let work_order_id = i64_arg(args, "work_order_id")?;
+                let tshirt = str_arg(args, "tshirt_size")?;
+                let points = i64_arg(args, "poker_points")?;
+                let rationale = args.get("rationale").and_then(Value::as_str).unwrap_or("");
+                if !crosstrees_core::sizing::valid_vote(&tshirt, points) {
+                    return Err(ToolError::Invalid(format!(
+                        "off-scale vote {tshirt}/{points} — sizes are xs…xl and poker is 1,2,3,5,8,13,21"
+                    )));
+                }
+                self.store
+                    .record_sizing_vote(
+                        work_order_id,
+                        "proposer",
+                        &self.model,
+                        &tshirt,
+                        points,
+                        rationale,
+                    )
+                    .await
+                    .map_err(store_err)?;
+                let outcome = settle_sizing(&self.store, work_order_id)
+                    .await
+                    .map_err(store_err)?;
+                Ok(match outcome {
+                    SizingOutcome::Incomplete => format!(
+                        "proposer vote recorded for #{work_order_id} ({tshirt}/{points}); awaiting the adversarial vote"
+                    ),
+                    SizingOutcome::Adopted {
+                        tshirt_size,
+                        poker_points,
+                        ..
+                    } => {
+                        format!("#{work_order_id} sized {tshirt_size}/{poker_points} — consensus adopted")
+                    }
+                    SizingOutcome::Disputed { spread_steps } => {
+                        format!("#{work_order_id} sizing disputed (spread {spread_steps}) — flagged for discussion")
+                    }
+                })
+            }
             "list_system_docs" => {
                 let project = active(&self.store).await?;
                 let root = match project.repo_path {
@@ -773,7 +818,7 @@ impl Tool for CpTool {
 }
 
 /// Build the full control-plane tool set.
-fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
+fn control_plane_tools(store: &Store, model: &str) -> Vec<Arc<dyn Tool>> {
     let defs: Vec<(&str, &str, Value)> = vec![
         (
             "list_plans",
@@ -922,11 +967,22 @@ fn control_plane_tools(store: &Store) -> Vec<Arc<dyn Tool>> {
             "List the system docs that exist for the active project (docs/system/*.md).",
             json!({"type": "object", "properties": {}}),
         ),
+        (
+            "propose_sizing",
+            "Cast the proposer's planning-poker vote (ADR 0033) on a work order: T-shirt size (xs/s/m/l/xl) and poker number (1,2,3,5,8,13,21) with a rationale. An adversarial model votes separately; when both votes land within one step the adversarial vote is adopted, a wider spread flags the card for discussion.",
+            json!({"type": "object", "properties": {
+                "work_order_id": {"type": "integer"},
+                "tshirt_size": {"type": "string", "enum": ["xs", "s", "m", "l", "xl"]},
+                "poker_points": {"type": "integer", "enum": [1, 2, 3, 5, 8, 13, 21]},
+                "rationale": {"type": "string"},
+            }, "required": ["work_order_id", "tshirt_size", "poker_points"]}),
+        ),
     ];
     defs.into_iter()
         .map(|(name, description, parameters)| {
             Arc::new(CpTool {
                 store: store.clone(),
+                model: model.to_string(),
                 spec: ToolSpec {
                     name: name.to_string(),
                     description: description.to_string(),
@@ -1725,5 +1781,65 @@ mod tests {
         let lister = find_tool(&orch.tools(), "list_system_docs");
         let listing = lister.execute(&json!({}), &ctx()).await.unwrap();
         assert_eq!(listing.trim(), "[]");
+    }
+
+    #[tokio::test]
+    async fn propose_sizing_records_vote_and_settles() {
+        let (store, orch) = setup().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "t", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let tools = orch.tools();
+        let proposer = find_tool(&tools, "propose_sizing");
+
+        // Off-scale votes are refused outright.
+        let err = proposer
+            .execute(
+                &json!({"work_order_id": wo.id, "tshirt_size": "xxl", "poker_points": 5}),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("off-scale"), "{err}");
+
+        // First (proposer) vote: recorded, still waiting on the adversary.
+        let out = proposer
+            .execute(
+                &json!({
+                    "work_order_id": wo.id,
+                    "tshirt_size": "m",
+                    "poker_points": 5,
+                    "rationale": "well-understood, few seams"
+                }),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("awaiting the adversarial vote"), "{out}");
+        let votes = store.sizing_votes_for(wo.id).await.unwrap();
+        assert_eq!(votes.len(), 1);
+        assert_eq!(votes[0].voter_role, "proposer");
+        assert_eq!(
+            votes[0].voter_model, "default",
+            "votes carry the orchestrator model"
+        );
+
+        // Adversarial vote lands within one step: re-running settlement via a
+        // second proposal path is not available (same role overwrites), so
+        // settle directly and confirm adoption.
+        store
+            .record_sizing_vote(wo.id, "adversarial", "rev", "l", 8, "bigger")
+            .await
+            .unwrap();
+        let outcome = crate::planning::settle_sizing(&store, wo.id).await.unwrap();
+        assert!(matches!(
+            outcome,
+            crate::planning::SizingOutcome::Adopted { .. }
+        ));
+        let detail = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(detail.tshirt_size.as_deref(), Some("l"));
+        assert_eq!(detail.poker_points, Some(8));
     }
 }

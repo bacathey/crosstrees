@@ -13,8 +13,9 @@ use crate::approver::{ModelReviewApprover, StoreApprover};
 use crosstrees_agents_cli::{run_cli_agent, CliAgentSpec};
 use crosstrees_agents_native::policy::{ExecutionLevel, ExecutionPolicy};
 use crosstrees_agents_native::{
-    default_tools, landing, run_agent, AgentConfig, AgentEvent, Budgets, Orchestrator,
-    OrchestratorConfig, RunControl, RunOutcome, RunSpec, RunWorkspace,
+    default_tools, landing, parse_sizing_verdicts, run_agent, settle_sizing, AgentConfig,
+    AgentEvent, Budgets, Orchestrator, OrchestratorConfig, RunControl, RunOutcome, RunSpec,
+    RunWorkspace, SizingOutcome,
 };
 use crosstrees_core::{
     decide, states, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerProfile,
@@ -539,6 +540,74 @@ impl RunManager {
         Ok(run_id)
     }
 
+    /// Launch a sizing-poker run for a plan's unsized work orders
+    /// (ADR 0033): the adversarial model casts the second vote on every
+    /// card in the plan that has no final size yet; each card then settles
+    /// against its proposer vote (within one step the adversarial vote is
+    /// adopted, a wider spread flags the card for discussion).
+    ///
+    /// The run is anchored to the first unsized order (a run needs an order
+    /// id); sizing reads cards, not code, so the worktree is a fresh checkout
+    /// and the lifecycle stamp is a no-op (the anchor is never `running`).
+    pub async fn launch_sizing_run(
+        &self,
+        plan_id: i64,
+        params: WorkOrderRunParams,
+    ) -> Result<i64, String> {
+        validate_repo_path(&params.repo_path).await?;
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        if self.store.plan(plan_id).await.map_err(fmt)?.is_none() {
+            return Err(format!("no plan {plan_id}"));
+        }
+        let orders = self.store.list_work_orders(project.id).await.map_err(fmt)?;
+        let open_cards: Vec<WorkOrderDetail> = orders
+            .into_iter()
+            .filter(|o| o.plan_id == Some(plan_id) && o.tshirt_size.is_none())
+            .collect();
+        if open_cards.is_empty() {
+            return Err(format!(
+                "plan {plan_id} has no unsized work orders — nothing to size"
+            ));
+        }
+        let goal = sizing_goal(&open_cards);
+        let start = StartRunParams {
+            goal,
+            provider: params.provider,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            model: params.model.clone(),
+            repo_path: params.repo_path,
+            token_budget: params.token_budget,
+            // Sizing reads cards, not code: the verdict is read from the
+            // final answer, which a CLI tee cannot honestly provide.
+            cli_agent: None,
+        };
+        let run_id = self
+            .launch_run(start, open_cards[0].id, "sizing", None)
+            .await?;
+        self.store
+            .append_audit(
+                "operator",
+                "sizing_run_started",
+                &serde_json::json!({
+                    "run_id": run_id,
+                    "plan_id": plan_id,
+                    "anchor_work_order_id": open_cards[0].id,
+                    "card_count": open_cards.len(),
+                    "reviewer_model": params.model,
+                    "reviewer_provider": params.provider.key(),
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(run_id)
+    }
+
     /// Resolve the run's command execution policy from its project
     /// (ADR 0028). `ask` wires the operator-approval channel; `agent_review`
     /// wires the coordinator model, falling back to operator approval when
@@ -800,6 +869,16 @@ impl RunManager {
                                     "design review finished — decide the gate",
                                 )
                                 .await;
+                        } else if run_row.kind == "sizing" {
+                            // Planning-poker settlement (ADR 0033): every
+                            // `SIZE:` line in the final answer is the
+                            // adversarial model's vote; each affected card
+                            // settles against its proposer vote.
+                            let summary = match outcome {
+                                RunOutcome::FinalAnswer { content } => content.clone(),
+                                other => format!("run ended: {other:?}"),
+                            };
+                            let _ = stamp_sizing_votes(&store, run.id, &summary).await;
                         } else if run_row.kind == "implement" {
                             // Spike findings (ADR 0008 §1): for a spike work order the
                             // implementing run's final answer *is* the deliverable —
@@ -2331,6 +2410,21 @@ impl RunManager {
         Ok(())
     }
 
+    /// The active project's repo path — the home of plan-scoped runs that
+    /// still need a worktree (ADR 0033 sizing).
+    pub async fn active_repo_path(&self) -> Result<PathBuf, String> {
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        project
+            .repo_path
+            .map(PathBuf::from)
+            .ok_or_else(|| "the active project has no repository path".to_string())
+    }
+
     /// One orchestrator chat turn: run the directive through the agent loop
     /// and return its final answer. The directive's side effects live on the
     /// control plane (plans, work orders, blockers, defects) — refresh the
@@ -3419,6 +3513,88 @@ fn test_review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
         "{work}\n\nYou are a test reviewer, deliberately dissimilar from whoever implemented this. The changes under review are the commits on `{base_ref}` relative to the branch it diverged from the main branch (try `git log --oneline main..HEAD` and `git diff main...HEAD`; adapt the base branch name if the repo's main branch differs). If that comparison is empty, the implementer likely left the work uncommitted — report that as a finding instead of approving. Focus strictly on testing: (1) coverage — do the tests exercise every acceptance criterion and the changed code paths? (2) efficacy — would the tests actually fail if the implementation were wrong (assert meaningful behavior, not tautologies)? (3) gaps — name the missing cases: edge conditions, error paths, regressions this change could introduce. If the change ships without tests, that is a blocking gap. End your final answer with a verdict line: exactly `REVIEW: LGTM` when coverage, efficacy, and gaps are satisfactory, otherwise `REVIEW: CHANGES REQUESTED` followed by a numbered list of test gaps.",
         work = work_order_goal(wo),
     )
+}
+
+/// The sizing-poker goal (ADR 0033): every unsized card of the plan, the
+/// scale rules, and the exact `SIZE:` verdict protocol the drainer parses.
+fn sizing_goal(orders: &[WorkOrderDetail]) -> String {
+    let mut cards = String::new();
+    for o in orders {
+        cards.push_str(&format!("### Card #{}: {}\n{}\n", o.id, o.title, o.body));
+        if !o.acceptance_criteria.is_empty() {
+            let criteria: Vec<String> = o
+                .acceptance_criteria
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect();
+            cards.push_str(&format!("Acceptance criteria:\n{}\n", criteria.join("\n")));
+        }
+    }
+    format!(
+        "You are the adversarial voter in a planning-poker session (ADR 0033). A \
+         proposer has voted T-shirt size and poker points on the cards below; your \
+         job is to cast the second, deliberately dissimilar vote.\n\n{cards}\
+         Scale rules: T-shirt sizes are xs, s, m, l, xl; poker numbers are \
+         1, 2, 3, 5, 8, 13, 21. Vote for what the card *is*, not what you wish it \
+         were: weigh uncertainty, seams touched, testing burden, and integration \
+         risk.\n\nEnd with exactly one verdict line per card, in this exact \
+         format:\n\nSIZE: #<id> tshirt=<size> points=<number> — <one-line rationale>\
+         \n\nEvery card above needs a line. Off-scale values are ignored."
+    )
+}
+
+/// Stamp the adversarial votes of a finished sizing run (ADR 0033): each
+/// parseable `SIZE:` line is recorded as the `adversarial` vote and its card
+/// settles against the proposer vote. Unparseable lines are skipped, not
+/// guessed at; settlement itself records adoption/dispute notifications, so
+/// the run's tally is audited here.
+async fn stamp_sizing_votes(store: &Store, run_id: i64, summary: &str) -> Result<(), String> {
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let verdicts = parse_sizing_verdicts(summary);
+    let (mut adopted, mut disputed, mut incomplete) = (0, 0, 0);
+    let mut adopted_ids = Vec::new();
+    for v in &verdicts {
+        store
+            .record_sizing_vote(
+                v.work_order_id,
+                "adversarial",
+                &run.model,
+                &v.tshirt_size,
+                v.poker_points,
+                &v.rationale,
+            )
+            .await
+            .map_err(fmt)?;
+        match settle_sizing(store, v.work_order_id).await.map_err(fmt)? {
+            SizingOutcome::Adopted { .. } => {
+                adopted += 1;
+                adopted_ids.push(v.work_order_id);
+            }
+            SizingOutcome::Disputed { .. } => disputed += 1,
+            SizingOutcome::Incomplete => incomplete += 1,
+        }
+    }
+    store
+        .append_audit(
+            "reviewer",
+            "sizing_votes_stamped",
+            &serde_json::json!({
+                "run_id": run.id,
+                "reviewer_model": run.model,
+                "verdict_lines": verdicts.len(),
+                "adopted": adopted,
+                "disputed": disputed,
+                "incomplete": incomplete,
+                "adopted_ids": adopted_ids,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
 }
 
 /// Stamp the verdict of a finished review run (ADR 0006): LGTM attaches the
@@ -6751,6 +6927,140 @@ mod tests {
             .launch_design_review(wo.id, review_params(&repo, "claude-z"), false)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sizing_run_guards_plan_scoping_and_anchors_first_unsized() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+
+        // No active project: refused.
+        let err = manager
+            .launch_sizing_run(1, review_params(&repo, "rev"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("no active project"), "{err}");
+
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+        let other_plan = store.create_plan(project.id, "other").await.unwrap();
+
+        // Plan exists but has no unsized orders: refused.
+        let err = manager
+            .launch_sizing_run(plan.id, review_params(&repo, "rev"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("nothing to size"), "{err}");
+
+        // Two unsized cards in the plan, one unsized card in another plan.
+        let a = store
+            .create_work_order_detail(
+                project.id,
+                Some(plan.id),
+                "card a",
+                "body a",
+                &["ok".to_string()],
+                &[],
+                2,
+                "{}",
+            )
+            .await
+            .unwrap();
+        let b = store
+            .create_work_order_detail(project.id, Some(plan.id), "card b", "", &[], &[], 1, "{}")
+            .await
+            .unwrap();
+        store
+            .create_work_order_detail(
+                project.id,
+                Some(other_plan.id),
+                "elsewhere",
+                "",
+                &[],
+                &[],
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
+
+        // A sized card in the plan does not block the run (only unsized ones count).
+        store.set_size(a.id, "m", 5).await.unwrap();
+
+        let run_id = manager
+            .launch_sizing_run(plan.id, review_params(&repo, "rev-model"))
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "sizing");
+        assert_eq!(
+            run.work_order_id, b.id,
+            "anchored to the first unsized order"
+        );
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "sizing_run_started")
+            .expect("sizing run audited");
+        assert_eq!(entry.actor, "operator");
+    }
+
+    #[tokio::test]
+    async fn stamp_sizing_votes_settles_every_sized_line() {
+        let store = Store::open_in_memory().await.unwrap();
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, None, "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let run = store
+            .create_run_with_meta(wo.id, "openai", "rev-model", "sizing")
+            .await
+            .unwrap();
+
+        // The proposer voted first (as the orchestrator's tool would).
+        store
+            .record_sizing_vote(wo.id, "proposer", "coord", "s", 3, "small")
+            .await
+            .unwrap();
+
+        // The sizing run's final answer carries the adversarial verdict line;
+        // the off-scale line is skipped by the parser, not guessed at.
+        stamp_sizing_votes(&store, run.id, &format!(
+            "Done.\nSIZE: #{} tshirt=m points=5 — a bit bigger\nSIZE: #{} tshirt=m points=4 — off-scale",
+            wo.id,
+            wo.id
+        ))
+        .await
+        .unwrap();
+
+        let detail = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(
+            detail.tshirt_size.as_deref(),
+            Some("m"),
+            "adversarial vote adopted"
+        );
+        assert_eq!(detail.poker_points, Some(5));
+        let audit = store.list_audit(10).await.unwrap();
+        let entry = audit
+            .iter()
+            .find(|e| e.kind == "sizing_votes_stamped")
+            .expect("tally audited");
+        let payload: serde_json::Value = serde_json::from_str(&entry.payload).unwrap();
+        assert_eq!(payload["adopted"].as_i64(), Some(1), "{}", entry.payload);
+        assert_eq!(
+            payload["verdict_lines"].as_i64(),
+            Some(1),
+            "off-scale line skipped"
+        );
     }
 
     #[tokio::test]
