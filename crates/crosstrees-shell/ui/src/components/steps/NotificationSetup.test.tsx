@@ -78,4 +78,67 @@ describe("NotificationSetup", () => {
     // The step remains continuable regardless.
     fireEvent.click(screen.getByTestId("notification-continue"));
   });
+
+  it("offers the webhook form and saves an endpoint", async () => {
+    defaultRoute({
+      webhook_connect: async () => ({
+        enabled: true,
+        configured: true,
+        url: "https://example.com/hook",
+        secret_configured: true,
+        last_error: null,
+        last_delivered_id: null,
+      }),
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    expect(await screen.findByTestId("webhook-form")).toBeTruthy();
+    // Save stays disabled until a URL is typed.
+    expect((screen.getByTestId("webhook-save") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("webhook-url-input"), {
+      target: { value: "https://example.com/hook" },
+    });
+    fireEvent.change(screen.getByTestId("webhook-secret-input"), {
+      target: { value: "s3cret" },
+    });
+    fireEvent.click(screen.getByTestId("webhook-save"));
+    const card = await screen.findByTestId("webhook-status");
+    expect(card.textContent).toContain("https://example.com/hook");
+    expect(card.textContent).toContain("secret set");
+    expect(screen.getByTestId("webhook-test")).toBeTruthy();
+  });
+
+  it("shows an active webhook with its last delivery error and test button", async () => {
+    defaultRoute({
+      webhook_status: async () => ({
+        enabled: true,
+        configured: true,
+        url: "https://relay.example/hook",
+        secret_configured: false,
+        last_error: "endpoint returned 500",
+        last_delivered_id: 4,
+      }),
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    const card = await screen.findByTestId("webhook-status");
+    expect(card.textContent).toContain("relay.example");
+    expect(screen.getByTestId("webhook-last-error").textContent).toContain("500");
+    fireEvent.click(screen.getByTestId("webhook-test"));
+    // The default test route succeeds; nothing breaks and the card stays.
+    await waitFor(() => expect(screen.getByTestId("webhook-status")).toBeTruthy());
+  });
+
+  it("surfaces a webhook connect rejection without blocking the step", async () => {
+    defaultRoute({
+      webhook_connect: async () => {
+        throw new Error("webhook url must be an http:// or https:// address");
+      },
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.change(await screen.findByTestId("webhook-url-input"), {
+      target: { value: "gopher://nope" },
+    });
+    fireEvent.click(screen.getByTestId("webhook-save"));
+    expect(await screen.findByTestId("webhook-error")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("notification-continue"));
+  });
 });

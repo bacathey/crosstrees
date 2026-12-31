@@ -8,9 +8,14 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   connectTelegram,
+  connectWebhook,
   disconnectTelegram,
+  disconnectWebhook,
   fetchTelegramStatus,
+  fetchWebhookStatus,
+  testWebhook,
   type TelegramStatus,
+  type WebhookStatus,
 } from "../../api";
 
 export default function NotificationSetup({
@@ -23,6 +28,13 @@ export default function NotificationSetup({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Webhook channel state (second delivery channel; outbound-only in v1).
+  const [whStatus, setWhStatus] = useState<WebhookStatus | null>(null);
+  const [whUrl, setWhUrl] = useState("");
+  const [whSecret, setWhSecret] = useState("");
+  const [whBusy, setWhBusy] = useState(false);
+  const [whError, setWhError] = useState<string | null>(null);
+
   const refresh = useCallback(async () => {
     try {
       setStatus(await fetchTelegramStatus());
@@ -32,9 +44,19 @@ export default function NotificationSetup({
     }
   }, []);
 
+  const refreshWebhook = useCallback(async () => {
+    try {
+      setWhStatus(await fetchWebhookStatus());
+      setWhError(null);
+    } catch (e) {
+      setWhError(String(e));
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    void refreshWebhook();
+  }, [refresh, refreshWebhook]);
 
   // While configured but not yet bound, poll: the operator is expected to
   // send /start to the bot in Telegram at their own pace.
@@ -171,6 +193,19 @@ export default function NotificationSetup({
         </p>
       ) : null}
 
+      <WebhookSection
+        status={whStatus}
+        url={whUrl}
+        secret={whSecret}
+        busy={whBusy}
+        error={whError}
+        onUrlChange={setWhUrl}
+        onSecretChange={setWhSecret}
+        onBusy={setWhBusy}
+        onError={setWhError}
+        onStatus={setWhStatus}
+      />
+
       <button
         type="button"
         data-testid="notification-continue"
@@ -178,6 +213,147 @@ export default function NotificationSetup({
       >
         Continue
       </button>
+    </div>
+  );
+}
+
+// The webhook channel: POSTs key events to an operator-supplied endpoint
+// (home-automation bridges, ops inboxes, relays). Outbound-only in v1 —
+// steering stays on Telegram and in the app. Optional shared secret rides
+// as a bearer header.
+function WebhookSection({
+  status,
+  url,
+  secret,
+  busy,
+  error,
+  onUrlChange,
+  onSecretChange,
+  onBusy,
+  onError,
+  onStatus,
+}: {
+  status: WebhookStatus | null;
+  url: string;
+  secret: string;
+  busy: boolean;
+  error: string | null;
+  onUrlChange: (v: string) => void;
+  onSecretChange: (v: string) => void;
+  onBusy: (v: boolean) => void;
+  onError: (v: string | null) => void;
+  onStatus: (s: WebhookStatus | null) => void;
+}) {
+  const handleSave = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      onStatus(await connectWebhook(url.trim(), secret.trim() || null));
+      onSecretChange("");
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      await disconnectWebhook();
+      onStatus(null);
+      onUrlChange("");
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      await testWebhook(null);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const configured = status !== null && status.configured;
+  return (
+    <div className="webhook-setup" data-testid="webhook-setup">
+      <h4>Webhook</h4>
+      <p className="view-note">
+        Optional. POST key events to your own endpoint — a bridge, an ops
+        inbox, a relay you run. Deliveries are retried until they land; a
+        shared secret (sent as a bearer token) lets your endpoint reject
+        impostors.
+      </p>
+      {configured ? (
+        <div data-testid="webhook-status">
+          <p>
+            ✅ Webhook active → <strong>{status?.url}</strong>
+            {status?.secret_configured ? " (secret set)" : ""}
+          </p>
+          {status?.last_error ? (
+            <p className="view-note telegram-error" data-testid="webhook-last-error">
+              Last delivery failed: {status.last_error}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            data-testid="webhook-test"
+            disabled={busy}
+            onClick={handleTest}
+          >
+            Send test event
+          </button>
+          <button
+            type="button"
+            data-testid="webhook-disconnect"
+            disabled={busy}
+            onClick={handleDisconnect}
+          >
+            Disconnect
+          </button>
+        </div>
+      ) : (
+        <div data-testid="webhook-form">
+          <label htmlFor="webhook-url">Endpoint URL</label>
+          <input
+            id="webhook-url"
+            data-testid="webhook-url-input"
+            value={url}
+            placeholder="https://example.com/crosstrees"
+            onChange={(e) => onUrlChange(e.target.value)}
+          />
+          <label htmlFor="webhook-secret">Shared secret (optional)</label>
+          <input
+            id="webhook-secret"
+            type="password"
+            data-testid="webhook-secret-input"
+            value={secret}
+            onChange={(e) => onSecretChange(e.target.value)}
+          />
+          <button
+            type="button"
+            data-testid="webhook-save"
+            disabled={busy || url.trim() === ""}
+            onClick={handleSave}
+          >
+            {busy ? "Saving…" : "Save & enable"}
+          </button>
+        </div>
+      )}
+      {error !== null ? (
+        <p className="view-note telegram-error" data-testid="webhook-error">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

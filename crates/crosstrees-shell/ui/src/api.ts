@@ -1024,3 +1024,36 @@ export function connectTelegram(token: string): Promise<TelegramStatus> {
 export function disconnectTelegram(): Promise<void> {
   return invoke<void>("telegram_disconnect");
 }
+
+/** The webhook notification channel's state. */
+export interface WebhookStatus {
+  enabled: boolean;
+  configured: boolean;
+  url: string | null;
+  secret_configured: boolean;
+  last_error: string | null;
+  last_delivered_id: number | null;
+}
+
+/** The channel's current state. */
+export function fetchWebhookStatus(): Promise<WebhookStatus> {
+  return invoke<WebhookStatus>("webhook_status");
+}
+
+/** Store the endpoint (and optional shared secret) and enable the channel. */
+export function connectWebhook(
+  url: string,
+  secret?: string | null,
+): Promise<WebhookStatus> {
+  return invoke<WebhookStatus>("webhook_connect", { url, secret: secret ?? null });
+}
+
+/** Disable the channel and clear all of its settings. */
+export function disconnectWebhook(): Promise<void> {
+  return invoke<void>("webhook_disconnect");
+}
+
+/** Fire a synthetic test event at the endpoint (optional URL override). */
+export function testWebhook(url?: string | null): Promise<void> {
+  return invoke<void>("webhook_test", { url: url ?? null });
+}
