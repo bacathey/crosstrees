@@ -1799,6 +1799,148 @@ impl RunManager {
             .collect())
     }
 
+    /// The planning-pipeline stage strip (ADR 0033): five stages derived
+    /// from store state — system docs, decomposition, sizing, architecture
+    /// review, queued. No separate stage table: every stage is a fact the
+    /// dashboard re-derives at any time.
+    pub async fn planning_pipeline(&self) -> Result<PipelineState, String> {
+        let Some(project) = self.store.active_project().await.map_err(fmt)? else {
+            return Ok(PipelineState {
+                stages: empty_stages(),
+                unsized_orders: 0,
+                disputed_orders: Vec::new(),
+            });
+        };
+        // 1. System docs: markdown files under docs/system/ in the sandbox.
+        let doc_count = match &project.repo_path {
+            Some(r) => {
+                let dir = Path::new(r).join("docs").join("system");
+                let mut n = 0usize;
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        if e.path().extension().map(|x| x == "md").unwrap_or(false) {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            }
+            None => 0,
+        };
+        let plans = self.store.list_plans(project.id).await.map_err(fmt)?;
+        let orders = self.store.list_work_orders(project.id).await.map_err(fmt)?;
+        let milestones = self.store.list_milestones(project.id).await.map_err(fmt)?;
+        // 2. Decomposition: plans exist and something rides on them.
+        let decomposed = !plans.is_empty() && (!milestones.is_empty() || !orders.is_empty());
+        // 3. Sizing: every card carries a size; disputed cards wait for discussion.
+        let disputed = disputed_ids(&self.store, &orders).await?;
+        let open_cards = orders.iter().filter(|o| o.tshirt_size.is_none()).count();
+        let sized = !orders.is_empty() && open_cards == 0 && disputed.is_empty();
+        // 4. Architecture review: at least one plan's gate decided approved.
+        let mut approved = 0usize;
+        for p in &plans {
+            approved += self
+                .store
+                .approved_architecture_reviews(p.id)
+                .await
+                .map_err(fmt)?;
+        }
+        // 5. Queued: work has moved past planning into the pipeline.
+        let queued = orders
+            .iter()
+            .any(|o| o.status != "draft" && o.status != "planned");
+        Ok(PipelineState {
+            stages: vec![
+                PipelineStage {
+                    key: "system_docs".into(),
+                    label: "System docs".into(),
+                    done: doc_count > 0,
+                    detail: format!("{doc_count} system doc(s)"),
+                },
+                PipelineStage {
+                    key: "decomposition".into(),
+                    label: "Decomposition".into(),
+                    done: decomposed,
+                    detail: format!(
+                        "{} plan(s), {} milestone(s), {} card(s)",
+                        plans.len(),
+                        milestones.len(),
+                        orders.len()
+                    ),
+                },
+                PipelineStage {
+                    key: "sizing".into(),
+                    label: "Sizing".into(),
+                    done: sized,
+                    detail: if orders.is_empty() {
+                        "no cards yet".into()
+                    } else if !disputed.is_empty() {
+                        format!("{} disputed", disputed.len())
+                    } else {
+                        format!("{open_cards} unsized")
+                    },
+                },
+                PipelineStage {
+                    key: "architecture_review".into(),
+                    label: "Architecture review".into(),
+                    done: approved > 0,
+                    detail: format!("{approved} approved review(s)"),
+                },
+                PipelineStage {
+                    key: "queued".into(),
+                    label: "Queued".into(),
+                    done: queued,
+                    detail: if queued {
+                        "work is in the pipeline".into()
+                    } else {
+                        "nothing queued yet".into()
+                    },
+                },
+            ],
+            unsized_orders: open_cards,
+            disputed_orders: disputed,
+        })
+    }
+
+    /// The sprint/iteration view (ADR 0033): the active (first incomplete)
+    /// milestone's cards with size chips and dispute flags. Milestone
+    /// completion is derived; there is no stored sprint state.
+    pub async fn sprint_view(&self) -> Result<SprintView, String> {
+        let Some(project) = self.store.active_project().await.map_err(fmt)? else {
+            return Ok(SprintView {
+                milestone: None,
+                cards: Vec::new(),
+            });
+        };
+        let progress = self.milestones().await?;
+        let Some(active) = progress.iter().find(|m| !m.done).cloned() else {
+            // Every milestone done (or none exist): no active sprint.
+            return Ok(SprintView {
+                milestone: None,
+                cards: Vec::new(),
+            });
+        };
+        let orders = self.store.list_work_orders(project.id).await.map_err(fmt)?;
+        let disputed = disputed_ids(&self.store, &orders).await?;
+        let cards = orders
+            .iter()
+            .filter(|o| o.milestone_id == Some(active.id) && o.status != "cancelled")
+            .map(|o| SprintCard {
+                id: o.id,
+                title: o.title.clone(),
+                status: o.status.clone(),
+                priority: o.priority,
+                tshirt_size: o.tshirt_size.clone(),
+                poker_points: o.poker_points,
+                disputed: disputed.contains(&o.id),
+            })
+            .collect();
+        Ok(SprintView {
+            milestone: Some(active),
+            cards,
+        })
+    }
+
     /// The burn-down chart (ADR 0012): remaining estimated hours over time,
     /// derived entirely from persisted state — order creation stamps, the
     /// status history, and standing estimates. Unestimated open orders are
@@ -4039,6 +4181,110 @@ pub struct DeliverySummary {
     pub risk: String,
     /// The observable signals behind the risk level, with numbers.
     pub risk_signals: Vec<String>,
+}
+
+/// One planning-pipeline stage on the dashboard strip (ADR 0033).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PipelineStage {
+    /// Stable identifier (`system_docs`, `sizing`, ...).
+    pub key: String,
+    /// Operator-facing label.
+    pub label: String,
+    /// Derived: the stage's facts hold.
+    pub done: bool,
+    /// Human-readable current state.
+    pub detail: String,
+}
+
+/// The five tracked initialization stages (ADR 0033), derived from store state.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PipelineState {
+    /// The strip, in pipeline order.
+    pub stages: Vec<PipelineStage>,
+    /// Work orders that carry no final size yet.
+    pub unsized_orders: usize,
+    /// Work orders whose votes are disputed (awaiting discussion).
+    pub disputed_orders: Vec<i64>,
+}
+
+/// One card in the sprint view, with its size chip and dispute flag (ADR 0033).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SprintCard {
+    /// Work-order id.
+    pub id: i64,
+    /// Title.
+    pub title: String,
+    /// Lifecycle status.
+    pub status: String,
+    /// Scheduling priority (higher first).
+    pub priority: i64,
+    /// Final T-shirt size; None = unsized.
+    pub tshirt_size: Option<String>,
+    /// Final poker number; None = unsized.
+    pub poker_points: Option<i64>,
+    /// Votes spread beyond one step: discuss, don't dispatch.
+    pub disputed: bool,
+}
+
+/// The active milestone's cards (ADR 0033): the sprint/iteration view.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SprintView {
+    /// The active (first incomplete) milestone; None when there is no sprint.
+    pub milestone: Option<MilestoneProgress>,
+    /// Its cards, in scheduling order.
+    pub cards: Vec<SprintCard>,
+}
+
+/// The five stages with nothing done — the shape for a project with no data.
+fn empty_stages() -> Vec<PipelineStage> {
+    [
+        ("system_docs", "System docs", "no system docs yet"),
+        ("decomposition", "Decomposition", "nothing decomposed yet"),
+        ("sizing", "Sizing", "no cards yet"),
+        (
+            "architecture_review",
+            "Architecture review",
+            "no review yet",
+        ),
+        ("queued", "Queued", "nothing queued yet"),
+    ]
+    .into_iter()
+    .map(|(key, label, detail)| PipelineStage {
+        key: key.into(),
+        label: label.into(),
+        done: false,
+        detail: detail.into(),
+    })
+    .collect()
+}
+
+/// Which of the given (unsized) work orders have both votes recorded and a
+/// disputed consensus — the cards awaiting discussion (ADR 0033).
+async fn disputed_ids(store: &Store, orders: &[WorkOrderDetail]) -> Result<Vec<i64>, String> {
+    let mut out = Vec::new();
+    for o in orders {
+        if o.tshirt_size.is_some() {
+            continue;
+        }
+        let rows = store.sizing_votes_for(o.id).await.map_err(fmt)?;
+        let votes: Vec<crosstrees_core::sizing::SizingVote> = rows
+            .into_iter()
+            .map(|r| crosstrees_core::sizing::SizingVote {
+                voter_role: r.voter_role,
+                voter_model: r.voter_model,
+                tshirt_size: r.tshirt_size,
+                poker_points: r.poker_points,
+                rationale: r.rationale,
+            })
+            .collect();
+        if matches!(
+            crosstrees_core::sizing::consensus(&votes),
+            crosstrees_core::sizing::Consensus::Disputed { .. }
+        ) {
+            out.push(o.id);
+        }
+    }
+    Ok(out)
 }
 
 /// A milestone with its derived progress (ADR 0008 §1).
@@ -7343,6 +7589,129 @@ mod tests {
             payload["verdict_lines"].as_i64(),
             Some(1),
             "off-scale line skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn planning_pipeline_stages_derive_from_store_state() {
+        let (store, manager) = bare_manager().await;
+        // No project: the strip exists, nothing done, no sprint.
+        let state = manager.planning_pipeline().await.unwrap();
+        assert_eq!(state.stages.len(), 5);
+        assert!(state.stages.iter().all(|s| !s.done));
+        assert!(manager.sprint_view().await.unwrap().milestone.is_none());
+
+        // A project with a sandbox holding one system doc.
+        let dir = tempfile::TempDir::new().unwrap();
+        let sandbox = dir.path().join("sandbox");
+        tokio::fs::create_dir_all(sandbox.join("docs").join("system"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            sandbox.join("docs").join("system").join("purpose.md"),
+            "# purpose\n",
+        )
+        .await
+        .unwrap();
+        let project = store
+            .create_project_in_dir("p", sandbox.to_str().unwrap())
+            .await
+            .unwrap();
+
+        // Decomposition: plan + milestone + two cards, one sized, one disputed.
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+        store
+            .create_milestone(project.id, Some(plan.id), "M1", "")
+            .await
+            .unwrap();
+        let sized = store
+            .create_work_order_detail(
+                project.id,
+                Some(plan.id),
+                "sized card",
+                "",
+                &[],
+                &[],
+                2,
+                "{}",
+            )
+            .await
+            .unwrap();
+        store.set_size(sized.id, "m", 5).await.unwrap();
+        let disputed_card = store
+            .create_work_order_detail(
+                project.id,
+                Some(plan.id),
+                "disputed card",
+                "",
+                &[],
+                &[],
+                1,
+                "{}",
+            )
+            .await
+            .unwrap();
+        store
+            .record_sizing_vote(disputed_card.id, "proposer", "coord", "xs", 1, "tiny")
+            .await
+            .unwrap();
+        store
+            .record_sizing_vote(disputed_card.id, "adversarial", "rev", "xl", 21, "no way")
+            .await
+            .unwrap();
+
+        let state = manager.planning_pipeline().await.unwrap();
+        let by_key = |k: &str| state.stages.iter().find(|s| s.key == k).unwrap();
+        assert!(by_key("system_docs").done, "a doc exists");
+        assert!(by_key("decomposition").done, "plan + milestone + cards");
+        assert!(!by_key("sizing").done, "one card unsized (and disputed)");
+        assert_eq!(state.unsized_orders, 1);
+        assert_eq!(state.disputed_orders, vec![disputed_card.id]);
+        assert!(!by_key("queued").done, "nothing moved past planning");
+    }
+
+    #[tokio::test]
+    async fn sprint_view_lists_the_active_milestones_cards() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+        let m1 = store
+            .create_milestone(project.id, Some(plan.id), "M1", "")
+            .await
+            .unwrap();
+        let m2 = store
+            .create_milestone(project.id, Some(plan.id), "M2", "")
+            .await
+            .unwrap();
+        for (title, mid, size) in [
+            ("a", m1.id, Some(("m", 5))),
+            ("b", m1.id, None),
+            ("c", m2.id, Some(("s", 3))),
+        ] {
+            let wo = store
+                .create_work_order_detail(project.id, Some(plan.id), title, "", &[], &[], 0, "{}")
+                .await
+                .unwrap();
+            if let Some((t, p)) = size {
+                store.set_size(wo.id, t, p).await.unwrap();
+            }
+            store
+                .set_work_order_pipeline(wo.id, Some(mid), "task")
+                .await
+                .unwrap();
+        }
+
+        // M1 is the active sprint (first incomplete); M2's card is not shown.
+        let sprint = manager.sprint_view().await.unwrap();
+        let m = sprint.milestone.expect("active milestone");
+        assert_eq!(m.id, m1.id);
+        let titles: Vec<String> = sprint.cards.iter().map(|c| c.title.clone()).collect();
+        assert_eq!(titles, vec!["a", "b"]);
+        assert_eq!(sprint.cards[0].tshirt_size.as_deref(), Some("m"));
+        assert_eq!(sprint.cards[0].poker_points, Some(5));
+        assert_eq!(
+            sprint.cards[1].tshirt_size, None,
+            "unsized chip stays honest"
         );
     }
 

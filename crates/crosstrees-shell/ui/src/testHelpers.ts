@@ -205,6 +205,18 @@ export function defaultRoute(
     launch_sizing_run: async () => 79,
     launch_architecture_review: async () => 80,
     override_architecture_gate: async () => null,
+    planning_pipeline: async () => ({
+      stages: [
+        { key: "system_docs", label: "System docs", done: true, detail: "2 system doc(s)" },
+        { key: "decomposition", label: "Decomposition", done: true, detail: "1 plan(s), 1 milestone(s), 3 card(s)" },
+        { key: "sizing", label: "Sizing", done: false, detail: "1 unsized" },
+        { key: "architecture_review", label: "Architecture review", done: false, detail: "0 approved review(s)" },
+        { key: "queued", label: "Queued", done: false, detail: "nothing queued yet" },
+      ],
+      unsized_orders: 1,
+      disputed_orders: [],
+    }),
+    sprint_view: async () => ({ milestone: null, cards: [] }),
     close_work_order: async () => null,
     // pull requests (ADR 0023)
     pull_requests: async () => [],

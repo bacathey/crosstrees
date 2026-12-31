@@ -130,4 +130,73 @@ describe("DashboardView", () => {
     );
     expect((await screen.findByRole("status")).textContent).toContain("saved");
   });
+
+  it("renders the planning-pipeline stage strip (ADR 0033)", async () => {
+    render(<DashboardView onNavigate={() => {}} />);
+    const strip = await screen.findByTestId("planning-pipeline");
+    // The default route carries five stages, the first two done.
+    for (const key of [
+      "system_docs",
+      "decomposition",
+      "sizing",
+      "architecture_review",
+      "queued",
+    ]) {
+      expect(strip.querySelector(`[data-testid="stage-${key}"]`)).not.toBeNull();
+    }
+    const doneStage = screen.getByTestId("stage-system_docs");
+    expect(doneStage.textContent).toContain("✅");
+    expect(doneStage.textContent).toContain("System docs");
+    const openStage = screen.getByTestId("stage-sizing");
+    expect(openStage.textContent).toContain("⬜");
+    expect(openStage.textContent).toContain("1 unsized");
+  });
+
+  it("renders the active sprint's cards with size chips and dispute flags", async () => {
+    defaultRoute({
+      sprint_view: async () => ({
+        milestone: {
+          id: 3,
+          plan_id: 5,
+          title: "M2: hardening",
+          body: "",
+          total_orders: 2,
+          done_orders: 0,
+          done: false,
+        },
+        cards: [
+          {
+            id: 11,
+            title: "Sandbox enforcement",
+            status: "queued",
+            priority: 1,
+            tshirt_size: "m",
+            poker_points: 5,
+            disputed: true,
+          },
+          {
+            id: 12,
+            title: "Docs pass",
+            status: "planned",
+            priority: 2,
+            tshirt_size: null,
+            poker_points: null,
+            disputed: false,
+          },
+        ],
+      }),
+    });
+    render(<DashboardView onNavigate={() => {}} />);
+    const sprint = await screen.findByTestId("sprint");
+    expect(sprint.textContent).toContain("M2: hardening");
+    const card = screen.getByTestId("sprint-card-11");
+    expect(card.textContent).toContain("Sandbox enforcement");
+    expect(card.textContent).toContain("⚑");
+    expect(screen.getByTestId("size-chip-11").textContent).toBe("m/5");
+    const unsizedCard = screen.getByTestId("sprint-card-12");
+    expect(unsizedCard.textContent).toContain("unsized");
+    expect(
+      unsizedCard.querySelector('[data-testid="size-chip-12"]'),
+    ).toBeNull();
+  });
 });

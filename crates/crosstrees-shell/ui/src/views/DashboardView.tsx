@@ -9,13 +9,17 @@ import {
   fetchDelivery,
   fetchMilestones,
   fetchPlans,
+  fetchPlanningPipeline,
+  fetchSprintView,
   fetchTriggerSettings,
   saveTriggerSettings,
   type BlockerRow,
   type BurnDown,
   type DeliverySummary,
   type MilestoneProgress,
+  type PipelineState,
   type PlanRow,
+  type SprintView,
 } from "../api";
 import BurnDownChart from "./BurnDownChart";
 
@@ -30,6 +34,9 @@ export default function DashboardView({
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [blockers, setBlockers] = useState<BlockerRow[]>([]);
   const [plans, setPlans] = useState<PlanRow[]>([]);
+  // Planning pipeline (ADR 0033): stage strip + active sprint's cards.
+  const [pipeline, setPipeline] = useState<PipelineState | null>(null);
+  const [sprint, setSprint] = useState<SprintView | null>(null);
   // In-flight work (orders with a run that may hold live changes).
   const [inFlightCount, setInFlightCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +48,7 @@ export default function DashboardView({
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [deliverySummary, burn, milestoneRows, blockerRows, planRows, board] =
+      const [deliverySummary, burn, milestoneRows, blockerRows, planRows, board, pipelineState, sprintView] =
         await Promise.all([
           fetchDelivery(),
           fetchBurnDown(),
@@ -49,12 +56,16 @@ export default function DashboardView({
           fetchBlockers(),
           fetchPlans(),
           fetchBoard(),
+          fetchPlanningPipeline(),
+          fetchSprintView(),
         ]);
       setDelivery(deliverySummary ?? null);
       setBurnDown(burn ?? null);
       setMilestones(milestoneRows ?? []);
       setBlockers(blockerRows ?? []);
       setPlans(planRows ?? []);
+      setPipeline(pipelineState ?? null);
+      setSprint(sprintView ?? null);
       setInFlightCount(
         (board ?? []).filter((o) =>
           ["dispatched", "running", "review"].includes(o.status),
@@ -127,6 +138,45 @@ export default function DashboardView({
               <li key={m.id} data-testid={`milestone-${m.id}`}>
                 {m.done ? "✅" : "⬜"} <strong>#{m.id} {m.title}</strong> —{" "}
                 {m.done_orders}/{m.total_orders} orders done
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {pipeline !== null && (
+        <div data-testid="planning-pipeline">
+          <h3>Planning pipeline</h3>
+          <ul className="stage-strip">
+            {pipeline.stages.map((s) => (
+              <li
+                key={s.key}
+                data-testid={`stage-${s.key}`}
+                className={s.done ? "stage done" : "stage"}
+              >
+                {s.done ? "✅" : "⬜"} <strong>{s.label}</strong> — {s.detail}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {sprint !== null && sprint.milestone !== null && (
+        <div data-testid="sprint">
+          <h3>Sprint — {sprint.milestone.title}</h3>
+          <ul>
+            {sprint.cards.map((c) => (
+              <li key={c.id} data-testid={`sprint-card-${c.id}`}>
+                {c.disputed && <span title="sizing disputed">⚑ </span>}
+                <strong>#{c.id} {c.title}</strong>{" "}
+                {c.tshirt_size !== null ? (
+                  <span className="badge" data-testid={`size-chip-${c.id}`}>
+                    {c.tshirt_size}/{c.poker_points}
+                  </span>
+                ) : (
+                  <span className="badge">unsized</span>
+                )}{" "}
+                <span className="badge">{c.status}</span>
               </li>
             ))}
           </ul>

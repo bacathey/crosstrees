@@ -117,7 +117,11 @@ application documentation.
 When the conversation feels right, the wizard moves on to **Build work plan**:
 ask the coordinator to decompose the project, answer its clarifying questions,
 and approve the plan when it is ready. Completing that step opens the standard
-project **Dashboard** and menu. In a hurry? The
+project **Dashboard** and menu. The dashboard carries a **planning-pipeline
+stage strip** — system docs → decomposition → sizing → architecture review →
+queued — derived from the store, plus a **sprint view** listing the active
+milestone's cards with their size chips (disputed cards are flagged ⚑).
+In a hurry? The
 **skip setup — open the dashboard** link jumps ahead.
 
 ## 4. Draft a plan with the coordinator

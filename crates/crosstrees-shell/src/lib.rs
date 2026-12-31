@@ -699,6 +699,22 @@ async fn launch_architecture_review(
         .await
 }
 
+/// The planning-pipeline stage strip (ADR 0033): five stages derived from
+/// store state for the dashboard.
+#[tauri::command]
+async fn planning_pipeline(
+    manager: State<'_, RunManager>,
+) -> Result<manager::PipelineState, String> {
+    manager.planning_pipeline().await
+}
+
+/// The sprint/iteration view (ADR 0033): the active milestone's cards with
+/// size chips and dispute flags.
+#[tauri::command]
+async fn sprint_view(manager: State<'_, RunManager>) -> Result<manager::SprintView, String> {
+    manager.sprint_view().await
+}
+
 /// Operator override of the architecture-review hard gate (ADR 0033):
 /// approve a plan without a decided approved adversarial architecture
 /// review. Audited.
@@ -1302,6 +1318,8 @@ pub fn run() {
             launch_sizing_run,
             launch_architecture_review,
             override_architecture_gate,
+            planning_pipeline,
+            sprint_view,
             answer_clarification,
             review_gate_decision,
             delivery_summary,

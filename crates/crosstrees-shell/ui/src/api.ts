@@ -454,6 +454,48 @@ export function launchSizingRun(planId: number): Promise<number> {
   return invoke<number>("launch_sizing_run", { planId });
 }
 
+/** One planning-pipeline stage on the dashboard strip (ADR 0033). */
+export interface PipelineStage {
+  key: string;
+  label: string;
+  done: boolean;
+  detail: string;
+}
+
+/** The five tracked initialization stages (ADR 0033). */
+export interface PipelineState {
+  stages: PipelineStage[];
+  unsized_orders: number;
+  disputed_orders: number[];
+}
+
+/** One card in the sprint view (ADR 0033). */
+export interface SprintCard {
+  id: number;
+  title: string;
+  status: string;
+  priority: number;
+  tshirt_size: string | null;
+  poker_points: number | null;
+  disputed: boolean;
+}
+
+/** The active milestone's cards (ADR 0033). */
+export interface SprintView {
+  milestone: MilestoneProgress | null;
+  cards: SprintCard[];
+}
+
+/** The planning-pipeline stage strip (ADR 0033). */
+export function fetchPlanningPipeline(): Promise<PipelineState> {
+  return invoke<PipelineState>("planning_pipeline");
+}
+
+/** The sprint/iteration view (ADR 0033). */
+export function fetchSprintView(): Promise<SprintView> {
+  return invoke<SprintView>("sprint_view");
+}
+
 /**
  * Launch a plan-level architecture review run (ADR 0033). The reviewer is
  * the resolved adversarial-reviewer choice; `allowSameModel` explicitly
