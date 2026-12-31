@@ -608,6 +608,145 @@ impl RunManager {
         Ok(run_id)
     }
 
+    /// Launch a plan-level architecture review run (ADR 0033): the
+    /// adversarial model reviews the system docs + plan as a whole before
+    /// the plan may be approved. The reviewer must be dissimilar from the
+    /// plan's author — in v1, the configured orchestrator model; same-model
+    /// review requires the explicit small-setups allowance, audited.
+    pub async fn launch_architecture_review(
+        &self,
+        plan_id: i64,
+        params: WorkOrderRunParams,
+        allow_same_model: bool,
+    ) -> Result<i64, String> {
+        validate_repo_path(&params.repo_path).await?;
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        let plan = self
+            .store
+            .plan(plan_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no plan {plan_id}"))?;
+        let orders = self.store.list_work_orders(project.id).await.map_err(fmt)?;
+        let in_plan: Vec<&WorkOrderDetail> = orders
+            .iter()
+            .filter(|o| o.plan_id == Some(plan_id))
+            .collect();
+        if in_plan.is_empty() {
+            return Err(format!(
+                "plan {plan_id} has no work orders — decompose before the architecture review"
+            ));
+        }
+        let (author_provider, author_model) = match self.orchestrator_settings().await? {
+            Some(s) => (s.provider.key().to_string(), s.model),
+            None => (String::new(), String::new()),
+        };
+        let dissimilar = crosstrees_core::models_are_dissimilar(
+            &author_provider,
+            &author_model,
+            params.provider.key(),
+            &params.model,
+        );
+        if !dissimilar {
+            if !allow_same_model {
+                return Err(format!(
+                    "architecture review gate (ADR 0033): reviewer `{}` is not dissimilar from the plan author `{}` — pick a different provider or model family, or allow same-model review explicitly for small setups",
+                    params.model, author_model
+                ));
+            }
+            self.store
+                .append_audit(
+                    "operator",
+                    "architecture_review_same_model_override",
+                    &serde_json::json!({
+                        "plan_id": plan_id,
+                        "reviewer_model": params.model,
+                        "author_model": author_model,
+                    }),
+                )
+                .await
+                .map_err(fmt)?;
+        }
+        // The goal embeds the latest plan body and points the reviewer at the
+        // system docs in the worktree (docs/system/).
+        let body = self
+            .store
+            .list_plan_revisions(plan_id)
+            .await
+            .map_err(fmt)?
+            .pop()
+            .map(|r| r.body)
+            .unwrap_or_default();
+        let goal = architecture_review_goal(plan.id, &plan.title, &body);
+        let start = StartRunParams {
+            goal,
+            provider: params.provider,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            model: params.model.clone(),
+            repo_path: params.repo_path,
+            token_budget: params.token_budget,
+            // Architecture reviews stay native: the verdict is read from the
+            // event stream, which a CLI tee cannot honestly provide.
+            cli_agent: None,
+        };
+        let run_id = self
+            .launch_run(start, in_plan[0].id, "architecture_review", None)
+            .await?;
+        self.store
+            .append_audit(
+                "operator",
+                "architecture_review_run_started",
+                &serde_json::json!({
+                    "plan_id": plan_id,
+                    "run_id": run_id,
+                    "anchor_work_order_id": in_plan[0].id,
+                    "reviewer_model": params.model,
+                    "reviewer_provider": params.provider.key(),
+                    "author_model": author_model,
+                    "author_provider": author_provider,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(run_id)
+    }
+
+    /// Operator override of the architecture-review hard gate (ADR 0033):
+    /// approve a plan whose solution architecture has no decided approved
+    /// adversarial review anyway. Audited; any open architecture gate
+    /// resolves so nothing lingers on the bird's-eye view.
+    pub async fn override_architecture_gate(&self, plan_id: i64) -> Result<(), String> {
+        // Ensure a checkpoint exists, then resolve every open gate as an
+        // audited approval (the approval count is what unblocks the plan).
+        self.store
+            .raise_architecture_gate(plan_id, "operator override")
+            .await
+            .map_err(fmt)?;
+        self.store
+            .resolve_open_architecture_gates(
+                plan_id,
+                "approved",
+                Some("operator override (audited)"),
+            )
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                "architecture_gate_override",
+                &serde_json::json!({"plan_id": plan_id}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(())
+    }
+
     /// Resolve the run's command execution policy from its project
     /// (ADR 0028). `ask` wires the operator-approval channel; `agent_review`
     /// wires the coordinator model, falling back to operator approval when
@@ -869,6 +1008,15 @@ impl RunManager {
                                     "design review finished — decide the gate",
                                 )
                                 .await;
+                        } else if run_row.kind == "architecture_review" {
+                            // Plan-level adversarial review (ADR 0033): the
+                            // verdict rides on as evidence and the operator
+                            // gate is raised for a decision.
+                            let summary = match outcome {
+                                RunOutcome::FinalAnswer { content } => content.clone(),
+                                other => format!("run ended: {other:?}"),
+                            };
+                            let _ = stamp_architecture_review(&store, run.id, &summary).await;
                         } else if run_row.kind == "sizing" {
                             // Planning-poker settlement (ADR 0033): every
                             // `SIZE:` line in the final answer is the
@@ -2896,6 +3044,23 @@ pub(crate) async fn approve_plan_decision(store: &Store, plan_id: i64) -> Result
     let from = states::PlanStatus::parse(&plan.status)
         .ok_or_else(|| format!("unknown plan status {}", plan.status))?;
     states::transition_plan(from, states::PlanStatus::Approved).map_err(|e| e.to_string())?;
+    // Architecture-review hard gate (ADR 0033): the solution architecture
+    // gets its own adversarial review — the plan may not reach approval
+    // until a review is decided approved (or explicitly overridden, which
+    // resolves the gate and is audited).
+    if store
+        .approved_architecture_reviews(plan_id)
+        .await
+        .map_err(fmt)?
+        == 0
+    {
+        return Err(
+            "architecture review gate (ADR 0033): the plan has no approved adversarial \
+             architecture review — launch an architecture review and approve its gate, \
+             or override it explicitly (audited)"
+                .to_string(),
+        );
+    }
     store
         .set_plan_status(plan_id, states::PlanStatus::Approved.as_str())
         .await
@@ -2925,22 +3090,46 @@ pub(crate) async fn decide_review_gate(
         .await
         .map_err(fmt)?
         .ok_or_else(|| format!("no checkpoint {checkpoint_id}"))?;
-    if blocker.kind != "review_gate" && blocker.kind != "design_review" {
+    if blocker.kind != "review_gate"
+        && blocker.kind != "design_review"
+        && blocker.kind != "architecture_review"
+    {
         return Err(format!(
-            "checkpoint {checkpoint_id} is neither a review gate nor a design-review gate"
+            "checkpoint {checkpoint_id} is not a review, design-review or architecture-review gate"
         ));
     }
     if blocker.resolved {
         return Err(format!("checkpoint {checkpoint_id} already decided"));
     }
-    let Some(wo_id) = blocker.work_order_id else {
-        return Err("review gate has no work order".to_string());
-    };
     let verdict = if approve { "approved" } else { "rejected" };
     store
         .resolve_review_gate(checkpoint_id, verdict, note)
         .await
         .map_err(fmt)?;
+    // Plan-level gate (ADR 0033): no work order rides on it — the decision
+    // simply opens (or keeps shut) the plan's approval path. Audited and done.
+    if blocker.kind == "architecture_review" {
+        store
+            .append_audit(
+                "operator",
+                if approve {
+                    "architecture_review_gate_approved"
+                } else {
+                    "architecture_review_gate_rejected"
+                },
+                &serde_json::json!({
+                    "checkpoint_id": checkpoint_id,
+                    "verdict": verdict,
+                    "note": note,
+                }),
+            )
+            .await
+            .map_err(fmt)?;
+        return Ok(());
+    }
+    let Some(wo_id) = blocker.work_order_id else {
+        return Err("review gate has no work order".to_string());
+    };
     if !approve {
         let wo = store
             .work_order_detail(wo_id)
@@ -3515,6 +3704,34 @@ fn test_review_goal(wo: &WorkOrderDetail, base_ref: &str) -> String {
     )
 }
 
+/// The architecture-reviewer goal (ADR 0033): the solution as a whole —
+/// system docs plus the plan body — reviewed adversarially before the plan
+/// may be approved, ending with an exact verdict line the drainer can parse.
+fn architecture_review_goal(plan_id: i64, plan_title: &str, plan_body: &str) -> String {
+    let body = if plan_body.trim().is_empty() {
+        "(the plan body is empty — say so in your review)".to_string()
+    } else {
+        plan_body.to_string()
+    };
+    format!(
+        "You are an adversarial architecture reviewer, deliberately dissimilar from \
+         whoever authored this plan. The solution under review is the project's \
+         system documentation plus its work plan as a whole.\n\n\
+         The system docs live in `docs/system/` in this repository — read every \
+         markdown file there. The plan (\"{plan_title}\", plan #{plan_id}) reads:\n\n\
+         {body}\n\n\
+         Assess the *solution architecture*: is the decomposition coherent with \
+         the documented purpose, constraints and features? Are seams, data flows \
+         and failure modes addressed? Is anything fundamentally missing, over-\
+         scoped, or contradictory between the docs and the plan? Attack the \
+         architecture, not the prose.\n\n\
+         End with exactly one verdict line, either:\n\n\
+         REVIEW: LGTM — <one-line justification>\n\n\
+         or:\n\n\
+         CHANGES REQUESTED — <the blocking concerns, one per line>"
+    )
+}
+
 /// The sizing-poker goal (ADR 0033): every unsized card of the plan, the
 /// scale rules, and the exact `SIZE:` verdict protocol the drainer parses.
 fn sizing_goal(orders: &[WorkOrderDetail]) -> String {
@@ -3541,6 +3758,65 @@ fn sizing_goal(orders: &[WorkOrderDetail]) -> String {
          format:\n\nSIZE: #<id> tshirt=<size> points=<number> — <one-line rationale>\
          \n\nEvery card above needs a line. Off-scale values are ignored."
     )
+}
+
+/// Stamp the verdict of a finished architecture-review run (ADR 0033): the
+/// review rides on as evidence against the anchor work order and the
+/// plan-level operator gate is raised for a decision. Every outcome is
+/// audited — the operator owns the gate.
+async fn stamp_architecture_review(
+    store: &Store,
+    run_id: i64,
+    summary: &str,
+) -> Result<(), String> {
+    let run = store
+        .run(run_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no run {run_id}"))?;
+    let wo = store
+        .work_order_detail(run.work_order_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no work order {}", run.work_order_id))?;
+    let upper = summary.to_uppercase();
+    let verdict = if upper.contains("REVIEW: LGTM") {
+        "lgtm"
+    } else if upper.contains("CHANGES REQUESTED") {
+        "changes_requested"
+    } else {
+        "unclear"
+    };
+    store
+        .attach_evidence(
+            wo.id,
+            "architecture_review",
+            &format!("architecture review ({}) — {verdict}", run.model),
+            summary,
+        )
+        .await
+        .map_err(fmt)?;
+    if let Some(plan_id) = wo.plan_id {
+        store
+            .raise_architecture_gate(plan_id, "architecture review finished — decide the gate")
+            .await
+            .map_err(fmt)?;
+    }
+    store
+        .append_audit(
+            "reviewer",
+            "architecture_review_verdict",
+            &serde_json::json!({
+                "run_id": run.id,
+                "anchor_work_order_id": wo.id,
+                "plan_id": wo.plan_id,
+                "verdict": verdict,
+                "reviewer_model": run.model,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
 }
 
 /// Stamp the adversarial votes of a finished sizing run (ADR 0033): each
@@ -5136,6 +5412,11 @@ mod tests {
         assert!(err.contains("illegal transition"), "{err}");
 
         store.set_plan_status(plan.id, "in_review").await.unwrap();
+        // The architecture-review gate (ADR 0033) blocks approval until an
+        // adversarial review is decided approved — or explicitly overridden.
+        let err = manager.approve_plan(plan.id).await.unwrap_err();
+        assert!(err.contains("architecture review"), "{err}");
+        manager.override_architecture_gate(plan.id).await.unwrap();
         manager.approve_plan(plan.id).await.unwrap();
         let plan = store.plan(plan.id).await.unwrap().unwrap();
         assert_eq!(plan.status, "approved");
@@ -6666,7 +6947,9 @@ mod tests {
         // Before approval: the plan gate keeps the order out of the queue.
         assert!(manager.dispatch_ready().await.unwrap().is_empty());
 
-        // Approving the plan fires the dispatch pass: the order is assigned.
+        // Approving the plan fires the dispatch pass: the order is assigned
+        // (the architecture-review gate is overridden for this test).
+        manager.override_architecture_gate(plan.id).await.unwrap();
         manager.approve_plan(plan.id).await.unwrap();
         let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
         assert_eq!(wo.status, "dispatched");
@@ -7061,6 +7344,152 @@ mod tests {
             Some(1),
             "off-scale line skipped"
         );
+    }
+
+    #[tokio::test]
+    async fn architecture_review_launch_guards_and_governs_dissimilarity() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = test_repo(dir.path()).await;
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+
+        // Nothing to review before decomposition.
+        let err = manager
+            .launch_architecture_review(plan.id, review_params(&repo, "rev"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("decompose"), "{err}");
+
+        store
+            .create_work_order_detail(project.id, Some(plan.id), "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+
+        // No orchestrator configured: any real reviewer is dissimilar.
+        let run_id = manager
+            .launch_architecture_review(plan.id, review_params(&repo, "rev-model"), false)
+            .await
+            .unwrap();
+        let run = store.run(run_id).await.unwrap().unwrap();
+        assert_eq!(run.kind, "architecture_review");
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "architecture_review_run_started"),
+            "launch audited"
+        );
+
+        // Orchestrator configured: same-model review refused unless allowed.
+        manager
+            .set_orchestrator_settings("openai", "http://127.0.0.1:9/v1", None, "gpt-author", None)
+            .await
+            .unwrap();
+        let err = manager
+            .launch_architecture_review(plan.id, review_params(&repo, "gpt-reviewer"), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not dissimilar"), "{err}");
+        manager
+            .launch_architecture_review(plan.id, review_params(&repo, "gpt-reviewer"), true)
+            .await
+            .unwrap();
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "architecture_review_same_model_override"),
+            "same-model allowance audited"
+        );
+    }
+
+    #[tokio::test]
+    async fn architecture_review_gate_blocks_plan_approval_until_decided() {
+        let (store, manager) = bare_manager().await;
+        let project = store.create_active_project("p").await.unwrap();
+        let plan = store.create_plan(project.id, "the plan").await.unwrap();
+        store.add_plan_revision(plan.id, "the body").await.unwrap();
+        let wo = store
+            .create_work_order_detail(project.id, Some(plan.id), "card", "", &[], &[], 0, "{}")
+            .await
+            .unwrap();
+        let run = store
+            .create_run_with_meta(wo.id, "openai", "rev-model", "architecture_review")
+            .await
+            .unwrap();
+        store.set_plan_status(plan.id, "in_review").await.unwrap();
+
+        // The finished review stamps evidence and raises the operator gate.
+        stamp_architecture_review(&store, run.id, "REVIEW: LGTM — coherent seams")
+            .await
+            .unwrap();
+        let evidence = store.list_evidence(wo.id).await.unwrap();
+        assert!(
+            evidence.iter().any(|e| e.kind == "architecture_review"),
+            "review rides on as evidence"
+        );
+        let audit = store.list_audit(10).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "architecture_review_verdict"),
+            "verdict audited"
+        );
+
+        // A rejected gate leaves the plan unapprovable.
+        let open = store.list_open_blockers().await.unwrap();
+        let gate = open
+            .iter()
+            .find(|b| b.kind == "architecture_review")
+            .expect("gate raised")
+            .id;
+        manager
+            .review_gate_decision(gate, false, Some("rethink the seams"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.approved_architecture_reviews(plan.id).await.unwrap(),
+            0
+        );
+        let err = manager.approve_plan(plan.id).await.unwrap_err();
+        assert!(err.contains("architecture review"), "{err}");
+        let audit = store.list_audit(20).await.unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.kind == "architecture_review_gate_rejected"),
+            "rejection audited"
+        );
+
+        // A second review + approved decision opens the approval path.
+        stamp_architecture_review(&store, run.id, "REVIEW: LGTM — revised")
+            .await
+            .unwrap();
+        let open = store.list_open_blockers().await.unwrap();
+        let gate = open
+            .iter()
+            .find(|b| b.kind == "architecture_review")
+            .expect("gate re-raised")
+            .id;
+        manager
+            .review_gate_decision(gate, true, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.approved_architecture_reviews(plan.id).await.unwrap(),
+            1
+        );
+        manager.approve_plan(plan.id).await.unwrap();
+        let plan = store.plan(plan.id).await.unwrap().unwrap();
+        assert_eq!(plan.status, "approved");
     }
 
     #[tokio::test]

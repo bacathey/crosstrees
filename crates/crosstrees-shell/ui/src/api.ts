@@ -454,6 +454,30 @@ export function launchSizingRun(planId: number): Promise<number> {
   return invoke<number>("launch_sizing_run", { planId });
 }
 
+/**
+ * Launch a plan-level architecture review run (ADR 0033). The reviewer is
+ * the resolved adversarial-reviewer choice; `allowSameModel` explicitly
+ * permits self-review for small setups (audited).
+ */
+export function launchArchitectureReview(
+  planId: number,
+  allowSameModel: boolean,
+): Promise<number> {
+  return invoke<number>("launch_architecture_review", {
+    planId,
+    allowSameModel,
+  });
+}
+
+/**
+ * Operator override of the architecture-review hard gate (ADR 0033):
+ * approve a plan without a decided approved adversarial architecture
+ * review. Audited.
+ */
+export function overrideArchitectureGate(planId: number): Promise<void> {
+  return invoke<void>("override_architecture_gate", { planId });
+}
+
 /** The operator answers a clarification question (ADR 0013). */
 export function answerClarification(blockerId: number, answer: string): Promise<void> {
   return invoke<void>("answer_clarification", { blockerId, answer });

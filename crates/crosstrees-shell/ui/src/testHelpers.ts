@@ -203,6 +203,8 @@ export function defaultRoute(
     launch_review_run: async () => 77,
     launch_design_review: async () => 78,
     launch_sizing_run: async () => 79,
+    launch_architecture_review: async () => 80,
+    override_architecture_gate: async () => null,
     close_work_order: async () => null,
     // pull requests (ADR 0023)
     pull_requests: async () => [],

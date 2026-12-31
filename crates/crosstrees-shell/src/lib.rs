@@ -668,6 +668,48 @@ async fn launch_sizing_run(manager: State<'_, RunManager>, plan_id: i64) -> Resu
         .await
 }
 
+/// Launch a plan-level architecture review run (ADR 0033). The reviewer is
+/// the resolved adversarial-reviewer choice and must be dissimilar from the
+/// plan author unless `allow_same_model` explicitly permits self-review.
+#[tauri::command]
+async fn launch_architecture_review(
+    manager: State<'_, RunManager>,
+    plan_id: i64,
+    allow_same_model: bool,
+) -> Result<i64, String> {
+    let reviewer = manager.reviewer_settings().await?.ok_or_else(|| {
+        "no adversarial reviewer configured — choose the reviewer (or the coordinator model) in project setup first".to_string()
+    })?;
+    let repo_path = manager.active_repo_path().await?;
+    manager
+        .launch_architecture_review(
+            plan_id,
+            WorkOrderRunParams {
+                provider: reviewer.provider,
+                base_url: reviewer.base_url,
+                api_key: reviewer.api_key,
+                model: reviewer.model,
+                repo_path,
+                token_budget: None,
+                // Architecture reviews stay native (ADR 0021 honesty posture).
+                cli_agent: None,
+            },
+            allow_same_model,
+        )
+        .await
+}
+
+/// Operator override of the architecture-review hard gate (ADR 0033):
+/// approve a plan without a decided approved adversarial architecture
+/// review. Audited.
+#[tauri::command]
+async fn override_architecture_gate(
+    manager: State<'_, RunManager>,
+    plan_id: i64,
+) -> Result<(), String> {
+    manager.override_architecture_gate(plan_id).await
+}
+
 /// The operator answers a clarification question (ADR 0013).
 #[tauri::command]
 async fn answer_clarification(
@@ -1258,6 +1300,8 @@ pub fn run() {
             override_design_gate,
             launch_design_review,
             launch_sizing_run,
+            launch_architecture_review,
+            override_architecture_gate,
             answer_clarification,
             review_gate_decision,
             delivery_summary,

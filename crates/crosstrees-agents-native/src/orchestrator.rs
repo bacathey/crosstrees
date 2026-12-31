@@ -45,8 +45,9 @@ features as small verifiable work orders with priorities, ordering and estimates
 Size every card with propose_sizing (T-shirt + poker with a rationale); an \
 adversarial model votes separately and the pair settles the size. \
 When the build-out exposes lower-level ambiguity, ask a clarifying question or \
-request the operator's direction instead of guessing. Reply concisely; prefer \
-tool calls over prose.";
+request the operator's direction instead of guessing. A plan cannot be approved \
+until the operator has approved (or overridden) the architecture-review gate — \
+surface that instead of retrying. Reply concisely; prefer tool calls over prose.";
 
 /// Orchestrator configuration.
 #[derive(Debug, Clone)]
@@ -378,6 +379,23 @@ impl Tool for CpTool {
                 })?;
                 states::transition_plan(from, states::PlanStatus::Approved)
                     .map_err(|e| ToolError::Invalid(e.to_string()))?;
+                // Architecture-review hard gate (ADR 0033): the operator owns
+                // the decision — without an approved (or audited-overridden)
+                // adversarial architecture review the plan stays in review.
+                if self
+                    .store
+                    .approved_architecture_reviews(plan_id)
+                    .await
+                    .map_err(store_err)?
+                    == 0
+                {
+                    return Err(ToolError::Invalid(
+                        "architecture review gate (ADR 0033): the plan has no approved \
+                         adversarial architecture review — the operator must approve or \
+                         override the architecture-review gate before the plan may be approved"
+                            .into(),
+                    ));
+                }
                 self.store
                     .set_plan_status(plan_id, states::PlanStatus::Approved.as_str())
                     .await
