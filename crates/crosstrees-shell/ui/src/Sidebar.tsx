@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
   activateProject,
   createProject,
+  fetchDiscoveredControllers,
   fetchFleetNodes,
   fetchMilestones,
   fetchPeerStatus,
@@ -16,6 +17,7 @@ import {
   unloadModels,
   type FleetNodeSummary,
   type MilestoneProgress,
+  type DiscoveredNode,
   type PeerStatus,
   type ProjectRow,
 } from "./api";
@@ -58,6 +60,36 @@ export default function Sidebar({
   const [connectName, setConnectName] = useState("");
   const [connectToken, setConnectToken] = useState("");
   const [connectNodeId, setConnectNodeId] = useState("");
+  // Controllers found on the LAN via mDNS — one-click candidates that fill
+  // the form (a hint, not a credential: the pair token is still required).
+  const [lanControllers, setLanControllers] = useState<DiscoveredNode[]>([]);
+
+  // Fetch LAN controller candidates whenever the connect modal opens.
+  useEffect(() => {
+    if (!showConnect) return;
+    let live = true;
+    void (async () => {
+      try {
+        const found = await fetchDiscoveredControllers();
+        if (!live) return;
+        // The spawned crosstrees-node child can advertise the same identity
+        // as this app, so mDNS may surface duplicates — dedupe by node id.
+        const seen = new Set<string>();
+        setLanControllers(
+          (found ?? []).filter((n) => {
+            if (seen.has(n.node_id)) return false;
+            seen.add(n.node_id);
+            return true;
+          }),
+        );
+      } catch {
+        if (live) setLanControllers([]);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [showConnect]);
 
   // The selected project's milestones, its fleet participants, and the peer
   // join status. Cleared synchronously on selection change so nothing of the
@@ -374,6 +406,31 @@ export default function Sidebar({
         <div className="modal-overlay" data-testid="connect-modal-overlay">
           <div className="modal" data-testid="connect-modal">
             <h3>Connect to a remote project</h3>
+            {lanControllers.length > 0 && (
+              <div className="lan-candidates" data-testid="lan-controllers">
+                <p>Found on the local network:</p>
+                <ul>
+                  {lanControllers.map((n) => {
+                    const addr = n.addresses[0] ?? "127.0.0.1";
+                    return (
+                      <li key={n.node_id} data-testid={`lan-controller-${n.node_id}`}>
+                        <span>{n.label || n.instance}</span>
+                        <button
+                          type="button"
+                          data-testid={`lan-controller-use-${n.node_id}`}
+                          onClick={() => {
+                            setConnectUrl(`ws://${addr}:${n.port}`);
+                            setConnectNodeId(n.node_id);
+                          }}
+                        >
+                          Use
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();

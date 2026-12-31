@@ -220,6 +220,7 @@ export function defaultRoute(
     // fleet
     fleet_nodes: async () => [],
     fleet_discovered: async () => [],
+    peer_discovered_controllers: async () => [],
     fleet_listener_url: async () => "ws://127.0.0.1:8710",
     fleet_pair_tokens: async () => [],
     fleet_issue_pair_token: async () => ({

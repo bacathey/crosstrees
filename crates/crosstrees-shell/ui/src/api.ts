@@ -670,6 +670,13 @@ export function fetchFleetDiscovered(): Promise<DiscoveredNode[]> {
   return invoke<DiscoveredNode[]>("fleet_discovered");
 }
 
+/** Controllers discovered on the LAN — one-click candidates for joining
+ * a remote project (a hint, not a credential; a pair token is still
+ * required unless the controller has already allow-listed this node). */
+export function fetchDiscoveredControllers(): Promise<DiscoveredNode[]> {
+  return invoke<DiscoveredNode[]>("peer_discovered_controllers");
+}
+
 /** The WebSocket URL the fleet listener bound (what peers dial). */
 export function fetchFleetListenerUrl(): Promise<string> {
   return invoke<string>("fleet_listener_url");
