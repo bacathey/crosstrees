@@ -80,9 +80,11 @@ navigation; Back/Next move between steps:
    (approvals arrive with ✅/❌ buttons), and you can reply to steer work,
    answer questions (`/answer`), or check status (`/status`). A **webhook**
    section POSTs the same events as JSON to any endpoint you run (optional
-   shared secret, built-in test event; outbound-only — ADR 0031). Other
-   channels (email) are backlog. Continue past it; the step stays reachable
-   from the checklist.
+   shared secret, built-in test event; outbound-only — ADR 0031). An **email**
+   section delivers the same events through an SMTP relay — a local
+   postfix/msmtp or a remote service; relay connections are upgraded to TLS
+   and verified whenever the relay offers it (ADR 0032). Continue past it;
+   the step stays reachable from the checklist.
 5. **Grill the project** — next section.
 6. **Build work plan** — the final step: the coordinator decomposes the
    grilled project into phases, features and ordered work items with
