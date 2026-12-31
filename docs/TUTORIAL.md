@@ -68,11 +68,14 @@ navigation; Back/Next move between steps:
    nodes** (one-click for machines discovered on the LAN, a one-time
    pairing token for machines off-LAN, or manual identity entry).
    Everything stays reachable later from the **Fleet** view.
-4. **Set up notifications** — optional. Placeholder for now: channel
-   integrations (Telegram first, then email/webhooks) will push key events
-   — milestone completions, blockers, approval requests — to you while you
-   are away, with replies from the channel steering and unblocking work.
-   Continue past it; the step stays reachable from the checklist.
+4. **Set up notifications** — optional. Telegram is wired up: create a bot
+   with **@BotFather**, paste its API token, then send **/start** to your bot
+   to bind your chat. From then on key events — command approvals, review
+   gates, clarification questions, plan approvals — are pushed to the chat
+   (approvals arrive with ✅/❌ buttons), and you can reply to steer work,
+   answer questions (`/answer`), or check status (`/status`). Other channels
+   (email, webhooks) are backlog. Continue past it; the step stays reachable
+   from the checklist.
 5. **Grill the project** — next section.
 6. **Build work plan** — the final step: the coordinator decomposes the
    grilled project into phases, features and ordered work items with
