@@ -29,6 +29,9 @@ tokio.workspace = true
 futures.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true

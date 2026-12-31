@@ -5,6 +5,7 @@
 //! GUI-free and unit-tested without Tauri.
 
 pub mod approver;
+pub mod email;
 pub mod fleet_host;
 pub mod manager;
 pub mod telegram;
@@ -467,6 +468,39 @@ async fn webhook_disconnect(manager: State<'_, RunManager>) -> Result<(), String
 #[tauri::command]
 async fn webhook_test(manager: State<'_, RunManager>, url: Option<String>) -> Result<(), String> {
     webhook::test_webhook(manager.store(), url.as_deref()).await
+}
+
+/// The email notification channel's status (ADR 0032).
+#[tauri::command]
+async fn email_status(manager: State<'_, RunManager>) -> Result<email::EmailStatus, String> {
+    manager.email_status().await
+}
+
+/// Validate and store the relay configuration, then enable the channel.
+#[tauri::command]
+async fn email_connect(
+    manager: State<'_, RunManager>,
+    host: String,
+    from: String,
+    to: String,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<email::EmailStatus, String> {
+    manager
+        .email_connect(&host, &from, &to, username.as_deref(), password.as_deref())
+        .await
+}
+
+/// Disable the email channel and clear its settings.
+#[tauri::command]
+async fn email_disconnect(manager: State<'_, RunManager>) -> Result<(), String> {
+    manager.email_disconnect().await
+}
+
+/// Send a synthetic test message through the relay (optional host override).
+#[tauri::command]
+async fn email_test(manager: State<'_, RunManager>, host: Option<String>) -> Result<(), String> {
+    email::test_email(manager.store(), host.as_deref()).await
 }
 
 /// The kanban board: work orders of the active project.
@@ -1148,6 +1182,10 @@ pub fn run() {
             webhook_connect,
             webhook_disconnect,
             webhook_test,
+            email_status,
+            email_connect,
+            email_disconnect,
+            email_test,
             board,
             blockers,
             resolve_blocker,
@@ -1229,6 +1267,9 @@ pub fn run() {
             // notification log to the operator's endpoint (watermark-based,
             // same delivery semantics as Telegram). Outbound-only in v1.
             let wh_send_store = manager.store().clone();
+            // The email notification channel (ADR 0032): one loop emails
+            // the notification log through the operator's SMTP relay.
+            let email_store = manager.store().clone();
             // The fleet host (Phase 3) runs on its own store handle too:
             // accept, dispatch-under-lease, heartbeat, reclaim.
             let fleet_store = manager.store().clone();
@@ -1244,6 +1285,9 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(async move {
                 webhook::send_loop(wh_send_store).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                email::send_loop(email_store).await;
             });
             // This machine's worker identity: the app *is* this machine's
             // worker (the local model is a given), so it owns the default

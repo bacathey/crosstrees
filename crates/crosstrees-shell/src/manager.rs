@@ -2508,6 +2508,28 @@ impl RunManager {
         crate::webhook::disconnect(&self.store).await
     }
 
+    /// The email notification channel's status (ADR 0032).
+    pub async fn email_status(&self) -> Result<crate::email::EmailStatus, String> {
+        crate::email::status(&self.store).await
+    }
+
+    /// Validate and store the relay configuration, then enable the channel.
+    pub async fn email_connect(
+        &self,
+        host: &str,
+        from: &str,
+        to: &str,
+        username: Option<&str>,
+        password: Option<&str>,
+    ) -> Result<crate::email::EmailStatus, String> {
+        crate::email::connect(&self.store, host, from, to, username, password).await
+    }
+
+    /// Disable the email channel and clear all of its settings.
+    pub async fn email_disconnect(&self) -> Result<(), String> {
+        crate::email::disconnect(&self.store).await
+    }
+
     /// Unload models from the orchestrator endpoint (Ollama-style best-effort).
     pub async fn unload_models(&self) -> Result<(), String> {
         let orch = self
