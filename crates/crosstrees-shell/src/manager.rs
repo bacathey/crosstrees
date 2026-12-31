@@ -1200,32 +1200,7 @@ impl RunManager {
     /// Record the operator's decision on a pending command approval and
     /// acknowledge its notification.
     pub async fn resolve_command_approval(&self, id: i64, approve: bool) -> Result<(), String> {
-        let decided = self
-            .store
-            .resolve_command_approval(id, approve)
-            .await
-            .map_err(fmt)?;
-        let _ = self
-            .store
-            .acknowledge_notifications_for("command_approval", id)
-            .await;
-        self.store
-            .append_audit(
-                "operator",
-                if approve {
-                    "command_approved"
-                } else {
-                    "command_denied"
-                },
-                &serde_json::json!({
-                    "approval_id": id,
-                    "run_id": decided.run_id,
-                    "argv": decided.argv,
-                }),
-            )
-            .await
-            .map_err(fmt)?;
-        Ok(())
+        decide_command_approval(&self.store, id, approve).await
     }
 
     /// Switch the active project (ADR 0011: exactly one active at a time).
@@ -1265,38 +1240,7 @@ impl RunManager {
     /// resolves and the answer lands on the audit log. Work that was blocked
     /// on the question becomes dispatchable again.
     pub async fn answer_clarification(&self, blocker_id: i64, answer: &str) -> Result<(), String> {
-        if answer.trim().is_empty() {
-            return Err("answer is empty".into());
-        }
-        let b = self
-            .store
-            .blocker(blocker_id)
-            .await
-            .map_err(fmt)?
-            .ok_or_else(|| format!("no blocker {blocker_id}"))?;
-        if b.kind != "clarification" {
-            return Err(format!(
-                "blocker {blocker_id} is a {}, not a clarification",
-                b.kind
-            ));
-        }
-        if b.resolved {
-            return Err(format!("blocker {blocker_id} is already resolved"));
-        }
-        self.store.resolve_blocker(blocker_id).await.map_err(fmt)?;
-        self.store
-            .append_audit(
-                "operator",
-                "clarification_answered",
-                &serde_json::json!({
-                    "blocker_id": blocker_id,
-                    "work_order_id": b.work_order_id,
-                    "answer": answer,
-                }),
-            )
-            .await
-            .map_err(fmt)?;
-        Ok(())
+        answer_clarification_question(&self.store, blocker_id, answer).await
     }
 
     /// The evidence attached to a work order — the operator's window into
@@ -1765,33 +1709,7 @@ impl RunManager {
 
     /// Record the operator's approval of a plan in review; audited.
     pub async fn approve_plan(&self, plan_id: i64) -> Result<(), String> {
-        let plan = self
-            .store
-            .plan(plan_id)
-            .await
-            .map_err(fmt)?
-            .ok_or_else(|| format!("no plan {plan_id}"))?;
-        let from = states::PlanStatus::parse(&plan.status)
-            .ok_or_else(|| format!("unknown plan status {}", plan.status))?;
-        states::transition_plan(from, states::PlanStatus::Approved).map_err(|e| e.to_string())?;
-        self.store
-            .set_plan_status(plan_id, states::PlanStatus::Approved.as_str())
-            .await
-            .map_err(fmt)?;
-        self.store
-            .append_audit(
-                "operator",
-                "plan_approved",
-                &serde_json::json!({"plan_id": plan_id}),
-            )
-            .await
-            .map_err(fmt)?;
-
-        // Trigger (ARCHITECTURE §4): plan approval fires a dispatch pass.
-        // Best-effort — the approval itself must not fail because of the
-        // pass, and every decision it takes is audited with provenance.
-        let _ = self.dispatch_ready().await;
-        Ok(())
+        approve_plan_decision(&self.store, plan_id).await
     }
 
     /// Close a work order in review — the closeout gates (ARCHITECTURE §4,
@@ -2161,75 +2079,7 @@ impl RunManager {
         approve: bool,
         note: Option<&str>,
     ) -> Result<(), String> {
-        let blocker = self
-            .store
-            .blocker(checkpoint_id)
-            .await
-            .map_err(fmt)?
-            .ok_or_else(|| format!("no checkpoint {checkpoint_id}"))?;
-        if blocker.kind != "review_gate" && blocker.kind != "design_review" {
-            return Err(format!(
-                "checkpoint {checkpoint_id} is neither a review gate nor a design-review gate"
-            ));
-        }
-        if blocker.resolved {
-            return Err(format!("checkpoint {checkpoint_id} already decided"));
-        }
-        let Some(wo_id) = blocker.work_order_id else {
-            return Err("review gate has no work order".to_string());
-        };
-        let verdict = if approve { "approved" } else { "rejected" };
-        self.store
-            .resolve_review_gate(checkpoint_id, verdict, note)
-            .await
-            .map_err(fmt)?;
-        if !approve {
-            let wo = self
-                .store
-                .work_order_detail(wo_id)
-                .await
-                .map_err(fmt)?
-                .ok_or_else(|| format!("no work order {wo_id}"))?;
-            let from = states::WorkOrderStatus::parse(&wo.status)
-                .ok_or_else(|| format!("unknown status {}", wo.status))?;
-            // Changes requested: back into the rework loop. If the order is
-            // not in review (e.g. already closed another way), the gate
-            // decision still stands — no forced transition.
-            if from == states::WorkOrderStatus::Review {
-                states::transition(from, states::WorkOrderStatus::Running).map_err(fmt)?;
-                self.store
-                    .set_work_order_status(wo_id, states::WorkOrderStatus::Running.as_str())
-                    .await
-                    .map_err(fmt)?;
-            }
-        }
-        // ADR 0027: design-review gates carry their own audit flavor so the
-        // trail distinguishes design decisions from landing decisions.
-        let is_design = blocker.kind == "design_review";
-        self.store
-            .append_audit(
-                "operator",
-                if approve {
-                    if is_design {
-                        "design_review_gate_approved"
-                    } else {
-                        "review_gate_approved"
-                    }
-                } else if is_design {
-                    "design_review_gate_rejected"
-                } else {
-                    "review_gate_rejected"
-                },
-                &serde_json::json!({
-                    "checkpoint_id": checkpoint_id,
-                    "work_order_id": wo_id,
-                    "verdict": verdict,
-                    "note": note,
-                }),
-            )
-            .await
-            .map_err(fmt)?;
-        Ok(())
+        decide_review_gate(&self.store, checkpoint_id, approve, note).await
     }
 
     /// The orchestrator connection settings (settings-persisted).
@@ -2369,17 +2219,7 @@ impl RunManager {
     /// control plane (plans, work orders, blockers, defects) — refresh the
     /// board afterwards.
     pub async fn orchestrator_chat(&self, directive: &str) -> Result<String, String> {
-        let orch = orchestrator_from_store(&self.store).await.ok_or_else(|| {
-            "orchestrator not configured — save provider, endpoint and model first".to_string()
-        })?;
-        let (tx, _rx) = mpsc::unbounded_channel::<AgentEvent>();
-        let outcome = orch.handle_directive(directive, tx).await;
-        match outcome {
-            RunOutcome::FinalAnswer { content } => Ok(content),
-            other => Err(format!(
-                "orchestrator run ended without an answer: {other:?}"
-            )),
-        }
+        orchestrator_directive(&self.store, directive).await
     }
 
     /// Events of a run after `after_seq`, in order (spectate polling).
@@ -2631,6 +2471,24 @@ impl RunManager {
         Ok(resumed)
     }
 
+    /// The Telegram notification channel's status (ADR 0030).
+    pub async fn telegram_status(&self) -> Result<crate::telegram::TelegramStatus, String> {
+        crate::telegram::status(&self.store).await
+    }
+
+    /// Validate a bot token, bind the operator's chat, and enable the channel.
+    pub async fn telegram_connect(
+        &self,
+        token: &str,
+    ) -> Result<crate::telegram::TelegramStatus, String> {
+        crate::telegram::connect(&self.store, token).await
+    }
+
+    /// Disable the Telegram channel and clear all of its settings.
+    pub async fn telegram_disconnect(&self) -> Result<(), String> {
+        crate::telegram::disconnect(&self.store).await
+    }
+
     /// Unload models from the orchestrator endpoint (Ollama-style best-effort).
     pub async fn unload_models(&self) -> Result<(), String> {
         let orch = self
@@ -2693,6 +2551,209 @@ pub struct PeerStatus {
 
 fn fmt<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Operator decisions (store-level free functions): the exact logic behind the
+// Tauri commands, shared with the Telegram channel (ADR 0030) so a decision
+// taken from a chat bubble is validated and audited identically to one taken
+// in the app.
+// ---------------------------------------------------------------------------
+
+/// Record the operator's decision on a pending command approval and
+/// acknowledge its notification.
+pub(crate) async fn decide_command_approval(
+    store: &Store,
+    id: i64,
+    approve: bool,
+) -> Result<(), String> {
+    let decided = store
+        .resolve_command_approval(id, approve)
+        .await
+        .map_err(fmt)?;
+    let _ = store
+        .acknowledge_notifications_for("command_approval", id)
+        .await;
+    store
+        .append_audit(
+            "operator",
+            if approve {
+                "command_approved"
+            } else {
+                "command_denied"
+            },
+            &serde_json::json!({
+                "approval_id": id,
+                "run_id": decided.run_id,
+                "argv": decided.argv,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
+/// The operator answers a clarification question (ADR 0013): the blocker
+/// resolves and the answer lands on the audit log.
+pub(crate) async fn answer_clarification_question(
+    store: &Store,
+    blocker_id: i64,
+    answer: &str,
+) -> Result<(), String> {
+    if answer.trim().is_empty() {
+        return Err("answer is empty".into());
+    }
+    let b = store
+        .blocker(blocker_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no blocker {blocker_id}"))?;
+    if b.kind != "clarification" {
+        return Err(format!(
+            "blocker {blocker_id} is a {}, not a clarification",
+            b.kind
+        ));
+    }
+    if b.resolved {
+        return Err(format!("blocker {blocker_id} is already resolved"));
+    }
+    store.resolve_blocker(blocker_id).await.map_err(fmt)?;
+    store
+        .append_audit(
+            "operator",
+            "clarification_answered",
+            &serde_json::json!({
+                "blocker_id": blocker_id,
+                "work_order_id": b.work_order_id,
+                "answer": answer,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
+/// Record the operator's approval of a plan in review; audited. Plan approval
+/// fires a best-effort dispatch pass (ARCHITECTURE §4).
+pub(crate) async fn approve_plan_decision(store: &Store, plan_id: i64) -> Result<(), String> {
+    let plan = store
+        .plan(plan_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no plan {plan_id}"))?;
+    let from = states::PlanStatus::parse(&plan.status)
+        .ok_or_else(|| format!("unknown plan status {}", plan.status))?;
+    states::transition_plan(from, states::PlanStatus::Approved).map_err(|e| e.to_string())?;
+    store
+        .set_plan_status(plan_id, states::PlanStatus::Approved.as_str())
+        .await
+        .map_err(fmt)?;
+    store
+        .append_audit(
+            "operator",
+            "plan_approved",
+            &serde_json::json!({"plan_id": plan_id}),
+        )
+        .await
+        .map_err(fmt)?;
+    let _ = dispatch_pass(store).await;
+    Ok(())
+}
+
+/// Decide a pre-PR (or design) review gate. Approving resolves the gate and
+/// lets the order close; rejecting re-enters the rework loop. Audited.
+pub(crate) async fn decide_review_gate(
+    store: &Store,
+    checkpoint_id: i64,
+    approve: bool,
+    note: Option<&str>,
+) -> Result<(), String> {
+    let blocker = store
+        .blocker(checkpoint_id)
+        .await
+        .map_err(fmt)?
+        .ok_or_else(|| format!("no checkpoint {checkpoint_id}"))?;
+    if blocker.kind != "review_gate" && blocker.kind != "design_review" {
+        return Err(format!(
+            "checkpoint {checkpoint_id} is neither a review gate nor a design-review gate"
+        ));
+    }
+    if blocker.resolved {
+        return Err(format!("checkpoint {checkpoint_id} already decided"));
+    }
+    let Some(wo_id) = blocker.work_order_id else {
+        return Err("review gate has no work order".to_string());
+    };
+    let verdict = if approve { "approved" } else { "rejected" };
+    store
+        .resolve_review_gate(checkpoint_id, verdict, note)
+        .await
+        .map_err(fmt)?;
+    if !approve {
+        let wo = store
+            .work_order_detail(wo_id)
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| format!("no work order {wo_id}"))?;
+        let from = states::WorkOrderStatus::parse(&wo.status)
+            .ok_or_else(|| format!("unknown status {}", wo.status))?;
+        // Changes requested: back into the rework loop. If the order is
+        // not in review (e.g. already closed another way), the gate
+        // decision still stands — no forced transition.
+        if from == states::WorkOrderStatus::Review {
+            states::transition(from, states::WorkOrderStatus::Running).map_err(fmt)?;
+            store
+                .set_work_order_status(wo_id, states::WorkOrderStatus::Running.as_str())
+                .await
+                .map_err(fmt)?;
+        }
+    }
+    // ADR 0027: design-review gates carry their own audit flavor so the
+    // trail distinguishes design decisions from landing decisions.
+    let is_design = blocker.kind == "design_review";
+    store
+        .append_audit(
+            "operator",
+            if approve {
+                if is_design {
+                    "design_review_gate_approved"
+                } else {
+                    "review_gate_approved"
+                }
+            } else if is_design {
+                "design_review_gate_rejected"
+            } else {
+                "review_gate_rejected"
+            },
+            &serde_json::json!({
+                "checkpoint_id": checkpoint_id,
+                "work_order_id": wo_id,
+                "verdict": verdict,
+                "note": note,
+            }),
+        )
+        .await
+        .map_err(fmt)?;
+    Ok(())
+}
+
+/// One orchestrator chat turn: run the directive through the agent loop and
+/// return its final answer. Shared by the UI chat and the Telegram channel.
+pub(crate) async fn orchestrator_directive(
+    store: &Store,
+    directive: &str,
+) -> Result<String, String> {
+    let orch = orchestrator_from_store(store).await.ok_or_else(|| {
+        "orchestrator not configured — save provider, endpoint and model first".to_string()
+    })?;
+    let (tx, _rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let outcome = orch.handle_directive(directive, tx).await;
+    match outcome {
+        RunOutcome::FinalAnswer { content } => Ok(content),
+        other => Err(format!(
+            "orchestrator run ended without an answer: {other:?}"
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------

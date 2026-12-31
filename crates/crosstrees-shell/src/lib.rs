@@ -7,6 +7,7 @@
 pub mod approver;
 pub mod fleet_host;
 pub mod manager;
+pub mod telegram;
 
 use std::sync::Arc;
 
@@ -414,6 +415,29 @@ async fn resolve_command_approval(
     approve: bool,
 ) -> Result<(), String> {
     manager.resolve_command_approval(approval_id, approve).await
+}
+
+/// The Telegram notification channel's status (ADR 0030).
+#[tauri::command]
+async fn telegram_status(
+    manager: State<'_, RunManager>,
+) -> Result<telegram::TelegramStatus, String> {
+    manager.telegram_status().await
+}
+
+/// Validate a bot token and enable the Telegram channel.
+#[tauri::command]
+async fn telegram_connect(
+    manager: State<'_, RunManager>,
+    token: String,
+) -> Result<telegram::TelegramStatus, String> {
+    manager.telegram_connect(&token).await
+}
+
+/// Disable the Telegram channel and clear its settings.
+#[tauri::command]
+async fn telegram_disconnect(manager: State<'_, RunManager>) -> Result<(), String> {
+    manager.telegram_disconnect().await
 }
 
 /// The kanban board: work orders of the active project.
@@ -1078,6 +1102,9 @@ pub fn run() {
             set_execution_level,
             pending_command_approvals,
             resolve_command_approval,
+            telegram_status,
+            telegram_connect,
+            telegram_disconnect,
             board,
             blockers,
             resolve_blocker,
@@ -1149,12 +1176,23 @@ pub fn run() {
             // dispatch passes per the operator's trigger settings; it runs on
             // its own store handle so it outlives any single request.
             let trigger_store = manager.store().clone();
+            // The Telegram notification channel (ADR 0030): one loop pushes
+            // the notification log to the bound chat, one long-polls for the
+            // operator's replies. Each runs on its own store handle.
+            let tg_send_store = manager.store().clone();
+            let tg_recv_store = manager.store().clone();
             // The fleet host (Phase 3) runs on its own store handle too:
             // accept, dispatch-under-lease, heartbeat, reclaim.
             let fleet_store = manager.store().clone();
             app.manage(manager);
             tauri::async_runtime::spawn(async move {
                 manager::trigger_loop(trigger_store, manager::TRIGGER_TICK_SECS).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                telegram::send_loop(tg_send_store).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                telegram::recv_loop(tg_recv_store).await;
             });
             // This machine's worker identity: the app *is* this machine's
             // worker (the local model is a given), so it owns the default
