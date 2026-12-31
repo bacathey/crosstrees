@@ -1057,3 +1057,50 @@ export function disconnectWebhook(): Promise<void> {
 export function testWebhook(url?: string | null): Promise<void> {
   return invoke<void>("webhook_test", { url: url ?? null });
 }
+
+/** The email notification channel's state. */
+export interface EmailStatus {
+  enabled: boolean;
+  configured: boolean;
+  smtp_host: string | null;
+  from: string | null;
+  to: string | null;
+  auth_configured: boolean;
+  last_error: string | null;
+  last_delivered_id: number | null;
+}
+
+/** The channel's current state. */
+export function fetchEmailStatus(): Promise<EmailStatus> {
+  return invoke<EmailStatus>("email_status");
+}
+
+/**
+ * Validate and store the relay configuration, then enable the channel.
+ * `host` is `host` or `host:port` (port defaults to 25).
+ */
+export function connectEmail(
+  host: string,
+  from: string,
+  to: string,
+  username?: string | null,
+  password?: string | null,
+): Promise<EmailStatus> {
+  return invoke<EmailStatus>("email_connect", {
+    host,
+    from,
+    to,
+    username: username ?? null,
+    password: password ?? null,
+  });
+}
+
+/** Disable the channel and clear all of its settings. */
+export function disconnectEmail(): Promise<void> {
+  return invoke<void>("email_disconnect");
+}
+
+/** Send a synthetic test message (optional relay override). */
+export function testEmail(host?: string | null): Promise<void> {
+  return invoke<void>("email_test", { host: host ?? null });
+}

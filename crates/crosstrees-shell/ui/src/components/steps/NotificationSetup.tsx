@@ -7,13 +7,18 @@
 // channel, and the checklist keeps the step reachable.
 import { useCallback, useEffect, useState } from "react";
 import {
+  connectEmail,
   connectTelegram,
   connectWebhook,
+  disconnectEmail,
   disconnectTelegram,
   disconnectWebhook,
+  fetchEmailStatus,
   fetchTelegramStatus,
   fetchWebhookStatus,
+  testEmail,
   testWebhook,
+  type EmailStatus,
   type TelegramStatus,
   type WebhookStatus,
 } from "../../api";
@@ -35,6 +40,16 @@ export default function NotificationSetup({
   const [whBusy, setWhBusy] = useState(false);
   const [whError, setWhError] = useState<string | null>(null);
 
+  // Email channel state (third delivery channel; SMTP relay, ADR 0032).
+  const [emStatus, setEmStatus] = useState<EmailStatus | null>(null);
+  const [emHost, setEmHost] = useState("");
+  const [emFrom, setEmFrom] = useState("");
+  const [emTo, setEmTo] = useState("");
+  const [emUser, setEmUser] = useState("");
+  const [emPass, setEmPass] = useState("");
+  const [emBusy, setEmBusy] = useState(false);
+  const [emError, setEmError] = useState<string | null>(null);
+
   const refresh = useCallback(async () => {
     try {
       setStatus(await fetchTelegramStatus());
@@ -53,10 +68,20 @@ export default function NotificationSetup({
     }
   }, []);
 
+  const refreshEmail = useCallback(async () => {
+    try {
+      setEmStatus(await fetchEmailStatus());
+      setEmError(null);
+    } catch (e) {
+      setEmError(String(e));
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     void refreshWebhook();
-  }, [refresh, refreshWebhook]);
+    void refreshEmail();
+  }, [refresh, refreshWebhook, refreshEmail]);
 
   // While configured but not yet bound, poll: the operator is expected to
   // send /start to the bot in Telegram at their own pace.
@@ -206,6 +231,25 @@ export default function NotificationSetup({
         onStatus={setWhStatus}
       />
 
+      <EmailSection
+        status={emStatus}
+        host={emHost}
+        from={emFrom}
+        to={emTo}
+        username={emUser}
+        password={emPass}
+        busy={emBusy}
+        error={emError}
+        onHostChange={setEmHost}
+        onFromChange={setEmFrom}
+        onToChange={setEmTo}
+        onUsernameChange={setEmUser}
+        onPasswordChange={setEmPass}
+        onBusy={setEmBusy}
+        onError={setEmError}
+        onStatus={setEmStatus}
+      />
+
       <button
         type="button"
         data-testid="notification-continue"
@@ -351,6 +395,195 @@ function WebhookSection({
       )}
       {error !== null ? (
         <p className="view-note telegram-error" data-testid="webhook-error">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+// The email channel: delivers key events as plain-text mail through an SMTP
+// relay the operator runs or picks (ADR 0032). STARTTLS is always verified
+// against the system trust store; plaintext is accepted only on loopback
+// relays. Credentials, when set, ride AUTH PLAIN. Optional — like the other
+// channels, the step's Continue works with or without it.
+function EmailSection({
+  status,
+  host,
+  from,
+  to,
+  username,
+  password,
+  busy,
+  error,
+  onHostChange,
+  onFromChange,
+  onToChange,
+  onUsernameChange,
+  onPasswordChange,
+  onBusy,
+  onError,
+  onStatus,
+}: {
+  status: EmailStatus | null;
+  host: string;
+  from: string;
+  to: string;
+  username: string;
+  password: string;
+  busy: boolean;
+  error: string | null;
+  onHostChange: (v: string) => void;
+  onFromChange: (v: string) => void;
+  onToChange: (v: string) => void;
+  onUsernameChange: (v: string) => void;
+  onPasswordChange: (v: string) => void;
+  onBusy: (v: boolean) => void;
+  onError: (v: string | null) => void;
+  onStatus: (s: EmailStatus | null) => void;
+}) {
+  const handleSave = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      onStatus(
+        await connectEmail(
+          host.trim(),
+          from.trim(),
+          to.trim(),
+          username.trim() || null,
+          password || null,
+        ),
+      );
+      onPasswordChange("");
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      await disconnectEmail();
+      onStatus(null);
+      onHostChange("");
+      onFromChange("");
+      onToChange("");
+      onUsernameChange("");
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    onBusy(true);
+    onError(null);
+    try {
+      await testEmail(null);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const configured = status !== null && status.configured;
+  return (
+    <div className="webhook-setup" data-testid="email-setup">
+      <h4>Email (SMTP relay)</h4>
+      <p className="view-note">
+        Optional. Send key events to your inbox through an SMTP relay — a
+        local relay (postfix/msmtp) or a remote service. Relay connections
+        are upgraded to TLS and verified whenever the relay offers it.
+      </p>
+      {configured ? (
+        <div data-testid="email-status">
+          <p>
+            ✅ Email active → <strong>{status?.to}</strong> via{" "}
+            <strong>{status?.smtp_host}</strong>
+            {status?.auth_configured ? " (credentials set)" : ""}
+          </p>
+          {status?.last_error ? (
+            <p className="view-note telegram-error" data-testid="email-last-error">
+              Last delivery failed: {status.last_error}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            data-testid="email-test"
+            disabled={busy}
+            onClick={handleTest}
+          >
+            Send test message
+          </button>
+          <button
+            type="button"
+            data-testid="email-disconnect"
+            disabled={busy}
+            onClick={handleDisconnect}
+          >
+            Disconnect
+          </button>
+        </div>
+      ) : (
+        <div data-testid="email-form">
+          <label htmlFor="email-host">Relay host</label>
+          <input
+            id="email-host"
+            data-testid="email-host-input"
+            value={host}
+            placeholder="localhost or smtp.example.com:587"
+            onChange={(e) => onHostChange(e.target.value)}
+          />
+          <label htmlFor="email-from">From</label>
+          <input
+            id="email-from"
+            data-testid="email-from-input"
+            value={from}
+            placeholder="crosstrees@localhost"
+            onChange={(e) => onFromChange(e.target.value)}
+          />
+          <label htmlFor="email-to">To</label>
+          <input
+            id="email-to"
+            data-testid="email-to-input"
+            value={to}
+            placeholder="you@example.com"
+            onChange={(e) => onToChange(e.target.value)}
+          />
+          <label htmlFor="email-username">Username (optional)</label>
+          <input
+            id="email-username"
+            data-testid="email-username-input"
+            value={username}
+            onChange={(e) => onUsernameChange(e.target.value)}
+          />
+          <label htmlFor="email-password">Password (optional)</label>
+          <input
+            id="email-password"
+            type="password"
+            data-testid="email-password-input"
+            value={password}
+            onChange={(e) => onPasswordChange(e.target.value)}
+          />
+          <button
+            type="button"
+            data-testid="email-save"
+            disabled={
+              busy || host.trim() === "" || from.trim() === "" || to.trim() === ""
+            }
+            onClick={handleSave}
+          >
+            {busy ? "Saving…" : "Save & enable"}
+          </button>
+        </div>
+      )}
+      {error !== null ? (
+        <p className="view-note telegram-error" data-testid="email-error">
           {error}
         </p>
       ) : null}

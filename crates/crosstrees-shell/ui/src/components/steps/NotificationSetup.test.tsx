@@ -141,4 +141,81 @@ describe("NotificationSetup", () => {
     expect(await screen.findByTestId("webhook-error")).toBeTruthy();
     fireEvent.click(screen.getByTestId("notification-continue"));
   });
+
+  it("offers the email form and saves a relay configuration", async () => {
+    defaultRoute({
+      email_connect: async () => ({
+        enabled: true,
+        configured: true,
+        smtp_host: "localhost:2525",
+        from: "ct@local",
+        to: "op@local",
+        auth_configured: false,
+        last_error: null,
+        last_delivered_id: null,
+      }),
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    expect(await screen.findByTestId("email-form")).toBeTruthy();
+    // Save stays disabled until the three required fields are filled.
+    expect((screen.getByTestId("email-save") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("email-host-input"), {
+      target: { value: "localhost:2525" },
+    });
+    fireEvent.change(screen.getByTestId("email-from-input"), {
+      target: { value: "ct@local" },
+    });
+    fireEvent.change(screen.getByTestId("email-to-input"), {
+      target: { value: "op@local" },
+    });
+    fireEvent.click(screen.getByTestId("email-save"));
+    const card = await screen.findByTestId("email-status");
+    expect(card.textContent).toContain("op@local");
+    expect(card.textContent).toContain("localhost:2525");
+    expect(screen.getByTestId("email-test")).toBeTruthy();
+  });
+
+  it("shows an active email channel with its last delivery error", async () => {
+    defaultRoute({
+      email_status: async () => ({
+        enabled: true,
+        configured: true,
+        smtp_host: "smtp.example.com:587",
+        from: "ct@example.com",
+        to: "op@example.com",
+        auth_configured: true,
+        last_error: "TLS handshake: certificate failed verification",
+        last_delivered_id: 12,
+      }),
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    const card = await screen.findByTestId("email-status");
+    expect(card.textContent).toContain("credentials set");
+    expect(screen.getByTestId("email-last-error").textContent).toContain(
+      "certificate failed verification",
+    );
+    fireEvent.click(screen.getByTestId("email-test"));
+    await waitFor(() => expect(screen.getByTestId("email-status")).toBeTruthy());
+  });
+
+  it("surfaces an email connect rejection without blocking the step", async () => {
+    defaultRoute({
+      email_connect: async () => {
+        throw new Error("from address must look like an email address");
+      },
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.change(await screen.findByTestId("email-host-input"), {
+      target: { value: "localhost" },
+    });
+    fireEvent.change(screen.getByTestId("email-from-input"), {
+      target: { value: "not-an-email" },
+    });
+    fireEvent.change(screen.getByTestId("email-to-input"), {
+      target: { value: "op@local" },
+    });
+    fireEvent.click(screen.getByTestId("email-save"));
+    expect(await screen.findByTestId("email-error")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("notification-continue"));
+  });
 });
