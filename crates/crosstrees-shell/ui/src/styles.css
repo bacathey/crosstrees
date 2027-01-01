@@ -697,6 +697,14 @@ h1 {
   margin: 0 0 0.75rem;
 }
 
+/* The model identity line under a step's heading (grilling, planning). */
+.model-note {
+  font-size: 0.83rem;
+  margin-top: -0.5rem;
+}
+
+.model-note strong { color: #e6edf3; }
+
 /* A quiet text-style button (escape hatches, secondary affordances). */
 .link-button {
   background: transparent;

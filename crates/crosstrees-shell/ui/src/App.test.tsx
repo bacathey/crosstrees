@@ -135,6 +135,16 @@ describe("App", () => {
           hasContent = true;
           releaseChat = resolve;
         }),
+      // A separately chosen adversarial reviewer: the planning step shows
+      // which model reviews the plan.
+      reviewer_settings: async () => ({
+        provider: "openai",
+        base_url: "http://127.0.0.1:8931/v1",
+        api_key: null,
+        model: "review-model",
+        model_path: "/models/review-model.gguf",
+        uses_coordinator: false,
+      }),
     });
     render(<App />);
     expect(
@@ -146,7 +156,11 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
     fireEvent.click(await screen.findByTestId("notification-continue"));
-    fireEvent.change(await screen.findByTestId("chat-input"), {
+    // The grilling page names the model it runs against.
+    expect(
+      (await screen.findByTestId("grilling-model")).textContent,
+    ).toContain("test-model");
+    fireEvent.change(screen.getByTestId("chat-input"), {
       target: { value: "a game engine with ECS" },
     });
     fireEvent.click(screen.getByTestId("chat-send"));
@@ -159,6 +173,13 @@ describe("App", () => {
     releaseChat("here is the plan skeleton");
     expect(await screen.findByTestId("workplan-step")).toBeTruthy();
     expect(await screen.findByText(/Step 6 of 6/)).toBeTruthy();
+    // The planning page names the planning model and the review model.
+    expect(
+      (screen.getByTestId("workplan-model")).textContent,
+    ).toContain("test-model");
+    expect(
+      (screen.getByTestId("workplan-review-model")).textContent,
+    ).toContain("review-model");
     // The build-out produced a plan with a phase: completion unlocks.
     fireEvent.click(await screen.findByTestId("workplan-complete"));
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();

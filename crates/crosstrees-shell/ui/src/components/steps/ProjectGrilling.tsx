@@ -22,6 +22,8 @@ export default function ProjectGrilling({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
+  // The coordinator model the grilling runs against, for the page header.
+  const [modelLabel, setModelLabel] = useState<string | null>(null);
   // The live status line while the coordinator works (engine start, model
   // load, generation) — visible feedback instead of a frozen spinner.
   const statusText = useCoordinatorStatus(busy);
@@ -33,6 +35,7 @@ export default function ProjectGrilling({
         const s = await fetchOrchestratorSettings();
         if (s !== null && s.model.trim() !== "") {
           setConfigured(true);
+          setModelLabel(s.model.trim());
         }
       } catch {
         // Ignore
@@ -82,6 +85,11 @@ export default function ProjectGrilling({
         shape your answers into the project's application docs. When the conversation
         feels right, continue to building the work plan.
       </p>
+      {modelLabel !== null && (
+        <p className="view-note model-note" data-testid="grilling-model">
+          Coordinator model: <strong>{modelLabel}</strong>
+        </p>
+      )}
 
       {error !== null && (
         <p role="alert" className="error">

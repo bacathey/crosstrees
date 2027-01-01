@@ -11,6 +11,7 @@ import {
   fetchMilestones,
   fetchOrchestratorSettings,
   fetchPlans,
+  fetchReviewerSettings,
   sendDirective,
   type MilestoneProgress,
   type PlanRow,
@@ -29,6 +30,10 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
+  // The models this step runs against: the coordinator (planning) and, when
+  // a separate adversarial reviewer is chosen, the plan-review model.
+  const [modelLabel, setModelLabel] = useState<string | null>(null);
+  const [reviewModel, setReviewModel] = useState<string | null>(null);
   // Control-plane state the step renders and gates on.
   const [plan, setPlan] = useState<PlanRow | null>(null);
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
@@ -59,6 +64,13 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
         const s = await fetchOrchestratorSettings();
         if (s !== null && s.model.trim() !== "") {
           setConfigured(true);
+          setModelLabel(s.model.trim());
+        }
+        // A separately chosen adversarial reviewer gets its own line; when
+        // the review runs on the coordinator's model the line is redundant.
+        const r = await fetchReviewerSettings();
+        if (r !== null && !r.uses_coordinator && r.model.trim() !== "") {
+          setReviewModel(r.model.trim());
         }
       } catch {
         // Ignore
@@ -131,6 +143,16 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
         Questions along the way appear here as clarifications — answer them to steer
         the plan.
       </p>
+      {modelLabel !== null && (
+        <p className="view-note model-note" data-testid="workplan-model">
+          Coordinator model: <strong>{modelLabel}</strong>
+        </p>
+      )}
+      {reviewModel !== null && (
+        <p className="view-note model-note" data-testid="workplan-review-model">
+          Plan review model: <strong>{reviewModel}</strong>
+        </p>
+      )}
 
       <div data-testid="workplan-summary">
         {plan === null ? (
