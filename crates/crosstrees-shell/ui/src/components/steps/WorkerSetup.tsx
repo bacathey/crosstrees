@@ -1,4 +1,4 @@
-// Step 3: Setup additional workers — the place to add the machines and
+// Step 3: Set up additional workers — the place to add the machines and
 // endpoints that execute project work beyond this machine (always the local
 // worker). Three kinds of worker show up in the roster: this machine
 // (local), cloud model endpoints (the cloud worker registry), and remote
@@ -240,7 +240,7 @@ export default function WorkerSetup() {
   return (
     <div className="worker-setup-step">
       <p className="view-note">
-        <strong>Setup additional workers.</strong> Work executes on this
+        <strong>Set up additional workers.</strong> Work executes on this
         machine and any workers you add here. Everything is optional —
         Next proceeds either way.
       </p>

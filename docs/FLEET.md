@@ -149,7 +149,7 @@ An order the peer refuses rolls back to the pool (audited
 ### Parking the local worker
 
 Once at least one remote Crosstrees node is paired, the worker roster on the
-**Setup additional workers** page offers **Disable** for **This machine**. While disabled, `run_work_order` refuses local execution —
+**Set up additional workers** page offers **Disable** for **This machine**. While disabled, `run_work_order` refuses local execution —
 work tasks go to the connected peers instead, so this machine's models stay
 free for coordination and review runs (those never route through the work
 executor and are unaffected). The toggle is audited as

@@ -1,15 +1,13 @@
-// Step 2: Confirm the work model — the model that executes work tasks — and
-// the adversarial reviewer (ADR 0033) that checks designs, sizes,
-// architecture and PRs. Choices persist in the run settings / settings the
-// surfaces consume, so dispatched work runs on the confirmed models. Local
-// models are named by their file (filename minus extension), shown beside
-// its path.
+// Step 2: Choose the local worker model — the model that executes work
+// tasks. The choice persists in the run settings, so dispatched work runs
+// on the confirmed model. (The adversarial reviewer moved to step 1: it is
+// the coordinator's counterpart, chosen alongside the coordination model.)
+// Local models are named by their file (filename minus extension), shown
+// beside its path.
 import { useEffect, useRef, useState } from "react";
 import {
   fetchOrchestratorSettings,
-  fetchReviewerSettings,
   getLocalEngine,
-  saveAdversarialSettings,
   type EngineKindKey,
 } from "../../api";
 import { loadRunSettings, saveRunSettings } from "../../runSettings";
@@ -40,12 +38,6 @@ export default function WorkModelSetup({
   const [choice, setChoice] = useState<"same" | "different">("same");
   const [source, setSource] = useState<"file" | "cloud">("file");
   const [localPath, setLocalPath] = useState<string>("");
-  // The adversarial reviewer (ADR 0033): the coordinator's model by default,
-  // or a separately chosen one marked for review work.
-  const [reviewerChoice, setReviewerChoice] = useState<"same" | "local">(
-    "same",
-  );
-  const [reviewerPath, setReviewerPath] = useState<string>("");
   // The local engine that hosts different-model work (ADR 0029).
   const [enginePort, setEnginePort] = useState<number | null>(8931);
   const [engineKind, setEngineKind] = useState<EngineKindKey>("llama_cpp");
@@ -73,15 +65,6 @@ export default function WorkModelSetup({
         if (engine.port !== null) setEnginePort(engine.port);
       } catch {
         // Ignore: the crosstrees-owned default port stands.
-      }
-      try {
-        const r = await fetchReviewerSettings();
-        if (r !== null && !r.uses_coordinator) {
-          setReviewerChoice("local");
-          if (r.model_path !== null) setReviewerPath(r.model_path);
-        }
-      } catch {
-        // Ignore: the coordinator default stands.
       }
     })();
   }, []);
@@ -117,32 +100,6 @@ export default function WorkModelSetup({
         cliArgs: prev?.cliArgs ?? "",
       });
     }
-    // The adversarial reviewer choice (ADR 0033) persists in settings the
-    // review-launch surfaces consume; "same" is the coordinator sentinel.
-    // Saved in the background so the wizard never stalls on it.
-    void (async () => {
-      try {
-        if (reviewerChoice === "local" && reviewerPath !== "") {
-          await saveAdversarialSettings({
-            provider:
-              coordinator?.provider === "anthropic" ? "anthropic" : "openai",
-            baseUrl: engineBaseUrl(enginePort),
-            apiKey: null,
-            model: modelNameFromPath(reviewerPath),
-            modelPath: reviewerPath,
-          });
-        } else {
-          await saveAdversarialSettings({
-            provider: "openai",
-            baseUrl: "",
-            apiKey: null,
-            model: "coordinator",
-          });
-        }
-      } catch {
-        // Ignore: the default (coordinator reviews) stands.
-      }
-    })();
   };
 
   // A custom engine serves models by name on an operator-supplied URL, and
@@ -152,12 +109,10 @@ export default function WorkModelSetup({
   // The cloud source is a UI stub for now: selecting it parks Next.
   const cloudSelected = choice === "different" && source === "cloud";
   const localNeedsFile = choice === "different" && source === "file" && localPath === "";
-  const reviewerNeedsFile = reviewerChoice === "local" && reviewerPath === "";
   const blocked =
     localNeedsFile ||
     cloudSelected ||
-    (choice === "different" && localBlocked) ||
-    reviewerNeedsFile;
+    (choice === "different" && localBlocked);
 
   // The step reports its gate to the footer: Next stays parked (with an
   // explanation) until a complete, persistable choice exists. The persist
@@ -172,19 +127,18 @@ export default function WorkModelSetup({
         ? "Choose a model file to continue."
         : cloudSelected
           ? "Cloud work endpoints are coming soon — choose a local model file, or keep the coordinator's model."
-          : reviewerNeedsFile
-            ? "Choose a reviewer model file, or keep the coordinator's model."
-            : undefined,
+          : undefined,
       onAdvance: () => persistRef.current(),
     });
-  }, [blocked, localNeedsFile, cloudSelected, reviewerNeedsFile, onControl]);
+  }, [blocked, localNeedsFile, cloudSelected, onControl]);
   useEffect(() => () => onControl?.(null), [onControl]);
 
   return (
     <div className="work-model-step">
       <p className="view-note">
-        <strong>Work execution model.</strong> Choose the model that will execute work
-        tasks. You can use the same model as the coordinator, or a different model.
+        <strong>Local worker model.</strong> Choose the model that will execute
+        work tasks. You can use the same model as the coordinator, or a
+        different model.
       </p>
 
       <div className="work-model-options">
@@ -273,60 +227,6 @@ export default function WorkModelSetup({
                   </span>
                 </div>
               )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <p className="view-note">
-        <strong>Adversarial reviewer.</strong> Designs, estimates, the solution
-        architecture and pull requests are reviewed adversarially by a different model
-        when one is available.
-      </p>
-
-      <div className="work-model-options">
-        <label className="radio-option radio-choice">
-          <input
-            type="radio"
-            name="adversarial-reviewer"
-            checked={reviewerChoice === "same"}
-            onChange={() => setReviewerChoice("same")}
-          />
-          <div className="radio-content">
-            <strong>Use the coordinator's model</strong>
-            <span>
-              {coordinator !== null && coordinator.model !== ""
-                ? coordinator.model
-                : "Coordinator model"}
-            </span>
-          </div>
-        </label>
-
-        <div className="radio-option radio-embed-card">
-          <label className="radio-choice">
-            <input
-              type="radio"
-              name="adversarial-reviewer"
-              checked={reviewerChoice === "local"}
-              disabled={localBlocked}
-              onChange={() => setReviewerChoice("local")}
-            />
-            <div className="radio-content">
-              <strong>Use a different model for review</strong>
-              <span>
-                {localBlocked
-                  ? "Custom engines serve models by name — the reviewer stays the coordinator's model."
-                  : "Pick a model file from disk — crosstrees hosts it. Cloud reviewer endpoints are configured in the run console."}
-              </span>
-            </div>
-          </label>
-          {reviewerChoice === "local" && (
-            <div className="radio-embed">
-              <LocalModelPicker
-                path={reviewerPath}
-                onChange={setReviewerPath}
-                testBaseUrl={engineBaseUrl(enginePort)}
-              />
             </div>
           )}
         </div>

@@ -27,6 +27,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// The step reports its gate to the wizard's footer navigation; tests capture
+// the latest report to assert on ready/hint and to run the persist side
+// effect the same way the footer Next does.
+function renderWithControl() {
+  const state: { control: StepControl | null } = { control: null };
+  render(<ModelSetup onControl={(c) => (state.control = c)} />);
+  return state;
+}
+
 describe("ModelSetup", () => {
   it("presents a configured model as a clean, descriptive card", async () => {
     defaultRoute({ get_orchestrator_settings: async () => SETTINGS });
@@ -342,6 +351,88 @@ describe("ModelSetup", () => {
         "set_orchestrator_settings",
         expect.objectContaining({ baseUrl: "http://127.0.0.1:8000/v1" }),
       ),
+    );
+  });
+
+  // The adversarial reviewer (ADR 0033) is chosen on this step, alongside
+  // the coordination model: the reviewer persists in settings the
+  // review-launch surfaces consume when the footer advances.
+
+  it("persists the coordinator reviewer sentinel when the footer advances (ADR 0033)", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => SETTINGS,
+    });
+    const state = renderWithControl();
+    await screen.findByTestId("coordinator-model-card");
+    await waitFor(() => expect(state.control?.ready).toBe(true));
+    // The footer Next runs the step's persist side effect on advance.
+    state.control?.onAdvance?.();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_adversarial_settings",
+        expect.objectContaining({ model: "coordinator" }),
+      ),
+    );
+  });
+
+  it("a separate reviewer model needs a file before the footer advances", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => SETTINGS,
+    });
+    const state = renderWithControl();
+    fireEvent.click(await screen.findByTestId("reviewer-radio"));
+    // The picker appears and Next stays parked until a file is chosen.
+    expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
+    await waitFor(() => expect(state.control?.ready).toBe(false));
+    expect(state.control?.hint).toContain("reviewer model file");
+    // Choosing a file readies the step again.
+    openMock.mockResolvedValue("/models/reviewer.gguf");
+    fireEvent.click(screen.getByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    await waitFor(() => expect(state.control?.ready).toBe(true));
+  });
+
+  it("the reviewer card gets the same Test treatment", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => SETTINGS,
+      get_local_engine: async () => ({ kind: "ollama", port: 11434 }),
+    });
+    openMock.mockResolvedValue("/models/reviewer.gguf");
+    renderWithControl();
+    fireEvent.click(await screen.findByTestId("reviewer-radio"));
+    fireEvent.click(await screen.findByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    expect(screen.getByTestId("test-local-model")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("probe_model_endpoint", {
+        baseUrl: "http://127.0.0.1:11434/v1",
+        apiKey: null,
+        model: "reviewer",
+      }),
+    );
+    await screen.findByTestId("local-model-tested");
+  });
+
+  it("preselects a saved separate reviewer (ADR 0033)", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => SETTINGS,
+      reviewer_settings: async () => ({
+        provider: "openai" as const,
+        base_url: "http://127.0.0.1:8931/v1",
+        api_key: null,
+        model: "llama-3.2-1b",
+        model_path: "/home/op/models/llama-3.2-1b.gguf",
+        uses_coordinator: false,
+      }),
+    });
+    renderWithControl();
+    const radio = await screen.findByTestId("reviewer-radio");
+    await waitFor(() =>
+      expect((radio as HTMLInputElement).checked).toBe(true),
+    );
+    expect(screen.getByTestId("local-model-selected").textContent).toContain(
+      "llama-3.2-1b.gguf",
     );
   });
 });

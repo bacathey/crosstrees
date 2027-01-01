@@ -18,8 +18,8 @@ import WorkPlanSetup from "./steps/WorkPlanSetup";
 
 const STEPS: { id: SetupStep; title: string }[] = [
   { id: "coordinator-model", title: "Choose coordination model" },
-  { id: "work-model", title: "Confirm work model" },
-  { id: "workers", title: "Setup additional workers" },
+  { id: "work-model", title: "Choose local worker model" },
+  { id: "workers", title: "Set up additional workers" },
   { id: "notifications", title: "Set up notifications" },
   { id: "grilling", title: "Project grilling" },
   { id: "work-plan", title: "Build work plan" },

@@ -91,40 +91,6 @@ describe("WorkModelSetup", () => {
     expect(document.body.textContent).toContain("run console");
   });
 
-  it("persists the coordinator reviewer sentinel when the footer advances (ADR 0033)", async () => {
-    defaultRoute({
-      get_orchestrator_settings: async () => ({
-        provider: "openai",
-        base_url: "http://localhost:11434/v1",
-        api_key: null,
-        model: "qwen2.5-coder:7b",
-        model_path: null,
-      }),
-    });
-    const state = renderWithControl();
-    await waitFor(() => expect(state.control?.ready).toBe(true));
-    // The footer Next runs the step's persist side effect on advance.
-    state.control?.onAdvance?.();
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        "set_adversarial_settings",
-        expect.objectContaining({ model: "coordinator" }),
-      ),
-    );
-  });
-
-  it("a separate reviewer model needs a file before the footer advances", async () => {
-    const state = renderWithControl();
-    const radio = await screen.findByLabelText(
-      /Use a different model for review/i,
-    );
-    fireEvent.click(radio);
-    // The picker appears and Next stays parked until a file is chosen.
-    expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
-    await waitFor(() => expect(state.control?.ready).toBe(false));
-    expect(state.control?.hint).toContain("reviewer model file");
-  });
-
   it("the different-model card tests a picked file against the local engine", async () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
@@ -151,33 +117,16 @@ describe("WorkModelSetup", () => {
     );
   });
 
-  it("the reviewer card gets the same Test treatment", async () => {
-    defaultRoute({
-      get_local_engine: async () => ({ kind: "ollama", port: 11434 }),
-    });
-    openMock.mockResolvedValue("/models/reviewer.gguf");
-    render(<WorkModelSetup />);
-    const radio = await screen.findByLabelText(
-      /Use a different model for review/i,
-    );
-    fireEvent.click(radio);
-    fireEvent.click(await screen.findByTestId("browse-model-file"));
-    await screen.findByTestId("local-model-selected");
-    expect(screen.getByTestId("test-local-model")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("test-local-model"));
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("probe_model_endpoint", {
-        baseUrl: "http://127.0.0.1:11434/v1",
-        apiKey: null,
-        model: "reviewer",
-      }),
-    );
-    await screen.findByTestId("local-model-tested");
-  });
-
   it("a failed test does not block advancing (gating stays file-only)", async () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
+      get_orchestrator_settings: async () => ({
+        provider: "openai",
+        base_url: "http://127.0.0.1:8931/v1",
+        api_key: null,
+        model: "qwen2.5-coder:7b",
+        model_path: null,
+      }),
       probe_model_endpoint: async () => ({
         interface: "openai-compat",
         healthy: false,
@@ -198,35 +147,14 @@ describe("WorkModelSetup", () => {
     // footer stays ready to advance.
     expect(screen.queryByTestId("local-model-tested")).toBeNull();
     await waitFor(() => expect(state.control?.ready).toBe(true));
+    // Advancing persists the picked file as the run model (named by stem).
     state.control?.onAdvance?.();
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        "set_adversarial_settings",
-        expect.anything(),
-      ),
-    );
-  });
-
-  it("preselects a saved separate reviewer (ADR 0033)", async () => {
-    defaultRoute({
-      reviewer_settings: async () => ({
-        provider: "openai",
-        base_url: "http://127.0.0.1:8931/v1",
-        api_key: null,
-        model: "llama-3.2-1b",
-        model_path: "/home/op/models/llama-3.2-1b.gguf",
-        uses_coordinator: false,
-      }),
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("crosstrees.run-settings") ?? "null",
+      );
+      expect(saved?.model).toBe("qwen3-coder");
+      expect(saved?.modelPath).toBe("/models/qwen3-coder.gguf");
     });
-    render(<WorkModelSetup />);
-    const radio = await screen.findByLabelText(
-      /Use a different model for review/i,
-    );
-    await waitFor(() =>
-      expect((radio as HTMLInputElement).checked).toBe(true),
-    );
-    expect(screen.getByTestId("local-model-selected").textContent).toContain(
-      "llama-3.2-1b.gguf",
-    );
   });
 });

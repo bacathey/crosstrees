@@ -53,13 +53,13 @@ export default function SetupChecklist({
           },
           {
             id: "work-model",
-            title: "Confirm work model",
+            title: "Choose local worker model",
             description: "Choose the model for executing work tasks (can be the same as coordinator)",
             complete: completedSteps.has("work-model"),
           },
           {
             id: "workers",
-            title: "Setup additional workers",
+            title: "Set up additional workers",
             description: "Add cloud models or remote machines to execute work",
             complete: completedSteps.has("workers") || hasWorkers,
           },
@@ -94,13 +94,13 @@ export default function SetupChecklist({
           },
           {
             id: "work-model",
-            title: "Confirm work model",
+            title: "Choose local worker model",
             description: "Choose the model for executing work tasks (can be the same as coordinator)",
             complete: false,
           },
           {
             id: "workers",
-            title: "Setup additional workers",
+            title: "Set up additional workers",
             description: "Add cloud models or remote machines to execute work",
             complete: false,
           },

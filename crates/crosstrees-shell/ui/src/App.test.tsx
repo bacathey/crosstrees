@@ -260,8 +260,7 @@ describe("App", () => {
     // Confirm the work model (same as the coordinator's): the choice is
     // persisted where the run console reads it when the footer advances.
     // Wait for the step's async coordinator-model load to land first, or
-    // the persist stores nothing. (The coordinator model is named twice on
-    // this step: work model and adversarial reviewer sections.)
+    // the persist stores nothing.
     expect((await screen.findAllByText("gpt-4o")).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByTestId("wizard-next"));
     const runSettings = JSON.parse(

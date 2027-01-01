@@ -60,7 +60,12 @@ navigation; Back/Next move between steps:
      chip, path, probe verdict — together with its **Test connection** and
      **Change model** buttons, so the actions sit with the model they act
      on.
-2. **Confirm the work model** — by default work runs on the coordination
+   - The same step also picks the **adversarial reviewer** (ADR 0033): the
+     model that reviews designs, sizing, the solution architecture and pull
+     requests. It defaults to the coordinator's model; choose a different
+     local model for genuinely adversarial (dissimilar) reviews. The board's
+     review buttons launch with this reviewer.
+2. **Choose local worker model** — by default work runs on the coordination
    model; pick **Use a different model** to choose another model (a local
    file crosstrees hosts, or — when that lands — a cloud endpoint). For a
    local file, the **Test** button probes the local engine, auto-detects
@@ -69,12 +74,7 @@ navigation; Back/Next move between steps:
    llama.cpp / LM Studio) naming the runtime that serves it. The same chip
    appears on the coordination-model card once an engine is serving it.
    The choice is saved with the project's run settings.
-   The same step also picks the **adversarial reviewer** (ADR 0033): the
-   model that reviews designs, sizing, the solution architecture and pull
-   requests. It defaults to the coordinator's model; choose a different
-   local model for genuinely adversarial (dissimilar) reviews. The board's
-   review buttons launch with this reviewer.
-3. **Setup additional workers** — optional. This machine is always the local
+3. **Set up additional workers** — optional. This machine is always the local
    worker; from here you can also register **cloud models** (a provider
    endpoint with an optional health check) and pair **remote Crosstrees
    nodes** (one-click for machines discovered on the LAN, a one-time
