@@ -221,7 +221,7 @@ export default function NotificationSetup({
               </button>
             </div>
           ) : (
-            <div className="telegram-setup" data-testid="telegram-setup">
+            <div className="telegram-setup channel-form" data-testid="telegram-setup">
               <p className="view-note">
                 Create a bot with <strong>@BotFather</strong>, paste its token
                 below, then send <strong>/start</strong> to your bot to bind
@@ -405,7 +405,7 @@ function WebhookSection({
           </button>
         </div>
       ) : (
-        <div data-testid="webhook-form">
+        <div className="channel-form" data-testid="webhook-form">
           <p className="view-note">
             POST key events to an endpoint you run — deliveries retry until
             they land; an optional shared secret rides as a bearer token.
@@ -567,7 +567,7 @@ function EmailSection({
           </button>
         </div>
       ) : (
-        <div data-testid="email-form">
+        <div className="channel-form" data-testid="email-form">
           <p className="view-note">
             Deliver key events through an SMTP relay — local or remote; TLS is
             verified whenever the relay offers it.

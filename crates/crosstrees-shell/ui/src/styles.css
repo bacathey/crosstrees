@@ -1597,6 +1597,38 @@ h1 {
   border-radius: 6px;
 }
 
+/* Channel forms (Telegram token, webhook endpoint, email relay): one
+   field per row — the label sits tight against its input and the fields
+   breathe apart — the same calm vertical rhythm as the setup forms. */
+.channel-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+  margin: 0.5rem 0;
+  max-width: 28rem;
+}
+
+.channel-form label {
+  font-size: 0.85rem;
+  color: #8b949e;
+  /* the label belongs to the input below it, not to the next field */
+  margin-bottom: -0.55rem;
+}
+
+.channel-form input {
+  width: 100%;
+}
+
+.channel-form .view-note {
+  margin: 0;
+}
+
+.channel-form button {
+  align-self: flex-start;
+  margin-top: 0.25rem;
+}
+
 /* Trailing per-row actions (Remove, Disable/Enable) sit flush right so
    roster rows read: status · name · badge · model · [action]. */
 .worker-item .worker-actions {
