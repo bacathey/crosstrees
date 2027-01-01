@@ -1,10 +1,10 @@
-// Step 4 (optional): notifications. Telegram is the first delivery channel
-// (ADR 0030): the operator creates a bot with @BotFather, pastes its token
-// here, and sends /start to the bot to bind their chat. From then on key
+// Step 4 (optional): notifications. The operator picks one of the delivery
+// channels — Telegram (ADR 0030, bidirectional), webhook (ADR 0031,
+// outbound-only) or email (ADR 0032, SMTP relay) — and only that channel's
+// details are shown, keeping the step to a chooser plus one panel. Key
 // events (approvals, review gates, clarification questions, plan approvals)
-// are pushed to the chat, and the operator can steer and unblock work by
-// replying. The step stays optional — Continue works with or without a
-// channel, and the checklist keeps the step reachable.
+// are pushed to whatever is connected. The step stays optional — Continue
+// works with or without a channel, and the checklist keeps it reachable.
 import { useCallback, useEffect, useState } from "react";
 import {
   connectEmail,
@@ -23,11 +23,17 @@ import {
   type WebhookStatus,
 } from "../../api";
 
+type Channel = "telegram" | "webhook" | "email";
+
 export default function NotificationSetup({
   onComplete,
 }: {
   onComplete: () => void;
 }) {
+  // No channel is preselected: the step opens on the chooser, and a channel's
+  // details appear only once it is picked.
+  const [channel, setChannel] = useState<Channel | null>(null);
+
   const [status, setStatus] = useState<TelegramStatus | null>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -124,131 +130,171 @@ export default function NotificationSetup({
     }
   };
 
+  // The chooser line under each channel card: what that channel is doing
+  // right now, so the operator never has to open a panel to see it.
+  const telegramState =
+    status === null
+      ? "not set up"
+      : status.bound
+        ? "connected"
+        : status.configured
+          ? "awaiting /start"
+          : "not set up";
+  const webhookState = whStatus !== null && whStatus.configured ? "active" : "not set up";
+  const emailState = emStatus !== null && emStatus.configured ? "active" : "not set up";
+
   return (
     <div className="notification-setup" data-testid="notification-setup">
       <p className="view-note">
-        Optional. Connect Telegram so Crosstrees can reach you while you are
-        away — approvals, review gates and questions arrive in your chat, and
-        you can reply to steer or unblock work.
+        Optional. Pick a channel — approvals, review gates and questions are
+        pushed there while you are away.
       </p>
 
-      {status !== null && status.bound ? (
-        <div className="telegram-status telegram-bound" data-testid="telegram-status">
-          <p>
-            ✅ Telegram connected
-            {status.bot_username !== null ? (
-              <>
-                {" "}
-                as <strong>@{status.bot_username}</strong>
-              </>
-            ) : null}
-            . Key events will be pushed to your chat.
-          </p>
+      <div className="channel-picker" data-testid="channel-picker">
+        {(
+          [
+            ["telegram", "✈️", "Telegram", telegramState],
+            ["webhook", "🔗", "Webhook", webhookState],
+            ["email", "✉️", "Email", emailState],
+          ] as [Channel, string, string, string][]
+        ).map(([id, icon, label, state]) => (
           <button
+            key={id}
             type="button"
-            data-testid="telegram-disconnect"
-            disabled={busy}
-            onClick={handleDisconnect}
+            className={`channel-card${channel === id ? " active" : ""}`}
+            data-testid={`channel-${id}`}
+            aria-pressed={channel === id}
+            onClick={() => setChannel(id)}
           >
-            Disconnect
+            <span className="channel-card-icon">{icon}</span>
+            <span className="channel-card-label">{label}</span>
+            <span className="view-note channel-card-state" data-testid={`channel-state-${id}`}>
+              {state}
+            </span>
           </button>
-        </div>
-      ) : status !== null && status.configured ? (
-        <div className="telegram-status telegram-awaiting" data-testid="telegram-status">
-          <p>
-            {status.bot_username !== null ? (
-              <>
-                Send <strong>/start</strong> to{" "}
-                <strong>@{status.bot_username}</strong> in Telegram to bind
+        ))}
+      </div>
+
+      {channel === "telegram" && (
+        <section className="channel-panel" data-testid="telegram-panel">
+          {status !== null && status.bound ? (
+            <div className="telegram-status telegram-bound" data-testid="telegram-status">
+              <p>
+                ✅ Telegram connected
+                {status.bot_username !== null ? (
+                  <>
+                    {" "}
+                    as <strong>@{status.bot_username}</strong>
+                  </>
+                ) : null}
+                . Key events will be pushed to your chat.
+              </p>
+              <button
+                type="button"
+                data-testid="telegram-disconnect"
+                disabled={busy}
+                onClick={handleDisconnect}
+              >
+                Disconnect
+              </button>
+            </div>
+          ) : status !== null && status.configured ? (
+            <div className="telegram-status telegram-awaiting" data-testid="telegram-status">
+              <p>
+                {status.bot_username !== null ? (
+                  <>
+                    Send <strong>/start</strong> to{" "}
+                    <strong>@{status.bot_username}</strong> in Telegram to bind
+                    your chat.
+                  </>
+                ) : (
+                  <>Send /start to your bot in Telegram to bind your chat.</>
+                )}
+              </p>
+              <button
+                type="button"
+                data-testid="telegram-disconnect"
+                disabled={busy}
+                onClick={handleDisconnect}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="telegram-setup" data-testid="telegram-setup">
+              <p className="view-note">
+                Create a bot with <strong>@BotFather</strong>, paste its token
+                below, then send <strong>/start</strong> to your bot to bind
                 your chat.
-              </>
-            ) : (
-              <>Send /start to your bot in Telegram to bind your chat.</>
-            )}
-          </p>
-          <button
-            type="button"
-            data-testid="telegram-disconnect"
-            disabled={busy}
-            onClick={handleDisconnect}
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <div className="telegram-setup" data-testid="telegram-setup">
-          <ol className="view-note">
-            <li>
-              Create a bot with <strong>@BotFather</strong> on Telegram and
-              copy its API token.
-            </li>
-            <li>Paste the token below and press Connect.</li>
-            <li>
-              Send <strong>/start</strong> to your bot to finish binding.
-            </li>
-          </ol>
-          <label htmlFor="telegram-token">Bot token</label>
-          <input
-            id="telegram-token"
-            type="password"
-            data-testid="telegram-token-input"
-            value={token}
-            placeholder="123456789:ABC…"
-            onChange={(e) => setToken(e.target.value)}
-          />
-          <button
-            type="button"
-            data-testid="telegram-connect"
-            disabled={busy || token.trim() === ""}
-            onClick={handleConnect}
-          >
-            {busy ? "Connecting…" : "Connect"}
-          </button>
-        </div>
+              </p>
+              <label htmlFor="telegram-token">Bot token</label>
+              <input
+                id="telegram-token"
+                type="password"
+                data-testid="telegram-token-input"
+                value={token}
+                placeholder="123456789:ABC…"
+                onChange={(e) => setToken(e.target.value)}
+              />
+              <button
+                type="button"
+                data-testid="telegram-connect"
+                disabled={busy || token.trim() === ""}
+                onClick={handleConnect}
+              >
+                {busy ? "Connecting…" : "Connect"}
+              </button>
+            </div>
+          )}
+
+          {error !== null ? (
+            <p className="view-note telegram-error" data-testid="telegram-error">
+              {error}
+            </p>
+          ) : null}
+          {status !== null && status.error !== null ? (
+            <p className="view-note telegram-error" data-testid="telegram-error">
+              {status.error}
+            </p>
+          ) : null}
+        </section>
       )}
 
-      {error !== null ? (
-        <p className="view-note telegram-error" data-testid="telegram-error">
-          {error}
-        </p>
-      ) : null}
-      {status !== null && status.error !== null ? (
-        <p className="view-note telegram-error" data-testid="telegram-error">
-          {status.error}
-        </p>
-      ) : null}
+      {channel === "webhook" && (
+        <WebhookSection
+          status={whStatus}
+          url={whUrl}
+          secret={whSecret}
+          busy={whBusy}
+          error={whError}
+          onUrlChange={setWhUrl}
+          onSecretChange={setWhSecret}
+          onBusy={setWhBusy}
+          onError={setWhError}
+          onStatus={setWhStatus}
+        />
+      )}
 
-      <WebhookSection
-        status={whStatus}
-        url={whUrl}
-        secret={whSecret}
-        busy={whBusy}
-        error={whError}
-        onUrlChange={setWhUrl}
-        onSecretChange={setWhSecret}
-        onBusy={setWhBusy}
-        onError={setWhError}
-        onStatus={setWhStatus}
-      />
-
-      <EmailSection
-        status={emStatus}
-        host={emHost}
-        from={emFrom}
-        to={emTo}
-        username={emUser}
-        password={emPass}
-        busy={emBusy}
-        error={emError}
-        onHostChange={setEmHost}
-        onFromChange={setEmFrom}
-        onToChange={setEmTo}
-        onUsernameChange={setEmUser}
-        onPasswordChange={setEmPass}
-        onBusy={setEmBusy}
-        onError={setEmError}
-        onStatus={setEmStatus}
-      />
+      {channel === "email" && (
+        <EmailSection
+          status={emStatus}
+          host={emHost}
+          from={emFrom}
+          to={emTo}
+          username={emUser}
+          password={emPass}
+          busy={emBusy}
+          error={emError}
+          onHostChange={setEmHost}
+          onFromChange={setEmFrom}
+          onToChange={setEmTo}
+          onUsernameChange={setEmUser}
+          onPasswordChange={setEmPass}
+          onBusy={setEmBusy}
+          onError={setEmError}
+          onStatus={setEmStatus}
+        />
+      )}
 
       <button
         type="button"
@@ -329,14 +375,7 @@ function WebhookSection({
 
   const configured = status !== null && status.configured;
   return (
-    <div className="webhook-setup" data-testid="webhook-setup">
-      <h4>Webhook</h4>
-      <p className="view-note">
-        Optional. POST key events to your own endpoint — a bridge, an ops
-        inbox, a relay you run. Deliveries are retried until they land; a
-        shared secret (sent as a bearer token) lets your endpoint reject
-        impostors.
-      </p>
+    <section className="channel-panel" data-testid="webhook-setup">
       {configured ? (
         <div data-testid="webhook-status">
           <p>
@@ -367,6 +406,10 @@ function WebhookSection({
         </div>
       ) : (
         <div data-testid="webhook-form">
+          <p className="view-note">
+            POST key events to an endpoint you run — deliveries retry until
+            they land; an optional shared secret rides as a bearer token.
+          </p>
           <label htmlFor="webhook-url">Endpoint URL</label>
           <input
             id="webhook-url"
@@ -398,7 +441,7 @@ function WebhookSection({
           {error}
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }
 // The email channel: delivers key events as plain-text mail through an SMTP
@@ -493,13 +536,7 @@ function EmailSection({
 
   const configured = status !== null && status.configured;
   return (
-    <div className="webhook-setup" data-testid="email-setup">
-      <h4>Email (SMTP relay)</h4>
-      <p className="view-note">
-        Optional. Send key events to your inbox through an SMTP relay — a
-        local relay (postfix/msmtp) or a remote service. Relay connections
-        are upgraded to TLS and verified whenever the relay offers it.
-      </p>
+    <section className="channel-panel" data-testid="email-setup">
       {configured ? (
         <div data-testid="email-status">
           <p>
@@ -531,6 +568,10 @@ function EmailSection({
         </div>
       ) : (
         <div data-testid="email-form">
+          <p className="view-note">
+            Deliver key events through an SMTP relay — local or remote; TLS is
+            verified whenever the relay offers it.
+          </p>
           <label htmlFor="email-host">Relay host</label>
           <input
             id="email-host"
@@ -587,6 +628,6 @@ function EmailSection({
           {error}
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }

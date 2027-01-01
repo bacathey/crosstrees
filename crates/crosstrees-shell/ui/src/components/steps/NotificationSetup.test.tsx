@@ -11,8 +11,51 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("NotificationSetup", () => {
+  it("opens on the channel chooser and shows details only after a pick", async () => {
+    render(<NotificationSetup onComplete={() => {}} />);
+    expect(await screen.findByTestId("channel-picker")).toBeTruthy();
+    expect(screen.getByTestId("channel-telegram")).toBeTruthy();
+    expect(screen.getByTestId("channel-webhook")).toBeTruthy();
+    expect(screen.getByTestId("channel-email")).toBeTruthy();
+    // No channel is preselected: no details are shown yet.
+    expect(screen.queryByTestId("telegram-setup")).toBeNull();
+    expect(screen.queryByTestId("webhook-setup")).toBeNull();
+    expect(screen.queryByTestId("email-setup")).toBeNull();
+    fireEvent.click(screen.getByTestId("channel-email"));
+    expect(await screen.findByTestId("email-form")).toBeTruthy();
+    expect(screen.queryByTestId("webhook-setup")).toBeNull();
+    // Switching channels swaps the panel, never stacks panels.
+    fireEvent.click(screen.getByTestId("channel-webhook"));
+    expect(await screen.findByTestId("webhook-form")).toBeTruthy();
+    expect(screen.queryByTestId("email-setup")).toBeNull();
+  });
+
+  it("summarizes each channel's state on its chooser card", async () => {
+    defaultRoute({
+      telegram_status: async () => ({
+        enabled: true,
+        configured: true,
+        bound: true,
+        bot_username: "my_ct_bot",
+        chat_id: "-100",
+        error: null,
+      }),
+    });
+    render(<NotificationSetup onComplete={() => {}} />);
+    expect((await screen.findByTestId("channel-state-telegram")).textContent).toBe(
+      "connected",
+    );
+    expect(screen.getByTestId("channel-state-webhook").textContent).toBe(
+      "not set up",
+    );
+    expect(screen.getByTestId("channel-state-email").textContent).toBe(
+      "not set up",
+    );
+  });
+
   it("shows the BotFather setup instructions when no channel is configured", async () => {
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-telegram"));
     expect(await screen.findByTestId("telegram-setup")).toBeTruthy();
     expect(screen.getByText(/@BotFather/)).toBeTruthy();
     expect(screen.getByTestId("telegram-token-input")).toBeTruthy();
@@ -41,6 +84,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-telegram"));
     const card = await screen.findByTestId("telegram-status");
     expect(card.textContent).toContain("@my_ct_bot");
     expect(screen.getByTestId("telegram-disconnect")).toBeTruthy();
@@ -58,6 +102,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-telegram"));
     const card = await screen.findByTestId("telegram-status");
     expect(card.textContent).toContain("/start");
     expect(card.textContent).toContain("@my_ct_bot");
@@ -70,6 +115,7 @@ describe("NotificationSetup", () => {
       },
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-telegram"));
     fireEvent.change(await screen.findByTestId("telegram-token-input"), {
       target: { value: "bad-token" },
     });
@@ -91,6 +137,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-webhook"));
     expect(await screen.findByTestId("webhook-form")).toBeTruthy();
     // Save stays disabled until a URL is typed.
     expect((screen.getByTestId("webhook-save") as HTMLButtonElement).disabled).toBe(true);
@@ -119,6 +166,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-webhook"));
     const card = await screen.findByTestId("webhook-status");
     expect(card.textContent).toContain("relay.example");
     expect(screen.getByTestId("webhook-last-error").textContent).toContain("500");
@@ -134,6 +182,7 @@ describe("NotificationSetup", () => {
       },
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-webhook"));
     fireEvent.change(await screen.findByTestId("webhook-url-input"), {
       target: { value: "gopher://nope" },
     });
@@ -156,6 +205,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-email"));
     expect(await screen.findByTestId("email-form")).toBeTruthy();
     // Save stays disabled until the three required fields are filled.
     expect((screen.getByTestId("email-save") as HTMLButtonElement).disabled).toBe(true);
@@ -189,6 +239,7 @@ describe("NotificationSetup", () => {
       }),
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-email"));
     const card = await screen.findByTestId("email-status");
     expect(card.textContent).toContain("credentials set");
     expect(screen.getByTestId("email-last-error").textContent).toContain(
@@ -205,6 +256,7 @@ describe("NotificationSetup", () => {
       },
     });
     render(<NotificationSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("channel-email"));
     fireEvent.change(await screen.findByTestId("email-host-input"), {
       target: { value: "localhost" },
     });
