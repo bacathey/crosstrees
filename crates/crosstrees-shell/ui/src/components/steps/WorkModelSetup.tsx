@@ -34,9 +34,10 @@ export default function WorkModelSetup({
     model: string;
     modelPath: string | null;
   } | null>(null);
-  // "same" runs work on the coordinator's model; "local" picks a different
-  // model file on disk.
-  const [choice, setChoice] = useState<"same" | "local">("same");
+  // "same" runs work on the coordinator's model; "different" picks another
+  // model — a local file crosstrees hosts, or (stubbed) a cloud endpoint.
+  const [choice, setChoice] = useState<"same" | "different">("same");
+  const [source, setSource] = useState<"file" | "cloud">("file");
   const [localPath, setLocalPath] = useState<string>("");
   // The adversarial reviewer (ADR 0033): the coordinator's model by default,
   // or a separately chosen one marked for review work.
@@ -88,7 +89,7 @@ export default function WorkModelSetup({
     // Persist the choice where the run console reads it, keeping the
     // repository path and executor selection intact.
     const prev = loadRunSettings();
-    if (choice === "local" && localPath !== "" && coordinator !== null) {
+    if (choice === "different" && source === "file" && localPath !== "" && coordinator !== null) {
       saveRunSettings({
         provider: coordinator.provider === "anthropic" ? "anthropic" : "openai",
         baseUrl: engineBaseUrl(enginePort),
@@ -146,14 +147,16 @@ export default function WorkModelSetup({
   // this step has no field for that URL — so a different local model needs a
   // first-class engine (ADR 0029).
   const localBlocked = engineKind === "custom";
-  const localNeedsFile = choice === "local" && localPath === "";
+  // The cloud source is a UI stub for now: selecting it parks Continue.
+  const cloudSelected = choice === "different" && source === "cloud";
+  const localNeedsFile = choice === "different" && source === "file" && localPath === "";
   const reviewerNeedsFile = reviewerChoice === "local" && reviewerPath === "";
 
   return (
     <div className="work-model-step">
       <p className="view-note">
         <strong>Work execution model.</strong> Choose the model that will execute work
-        tasks. You can use the same model as the coordinator, or a different local model.
+        tasks. You can use the same model as the coordinator, or a different model.
       </p>
 
       <div className="work-model-options">
@@ -179,27 +182,65 @@ export default function WorkModelSetup({
           </div>
         </label>
 
-        <div className="radio-option">
+        <div className="radio-option radio-embed-card">
           <label className="radio-choice">
             <input
               type="radio"
               name="work-model"
-              checked={choice === "local"}
+              data-testid="work-model-radio"
+              checked={choice === "different"}
               disabled={localBlocked}
-              onChange={() => setChoice("local")}
+              onChange={() => setChoice("different")}
             />
             <div className="radio-content">
-              <strong>Use a different local model</strong>
+              <strong>Use a different model</strong>
               <span>
                 {localBlocked
                   ? "Custom engines serve models by name — configure the work endpoint in the run console instead."
-                  : "Pick a model file from disk — crosstrees hosts it. Cloud work endpoints are configured in the run console."}
+                  : "Pick a model file from disk — crosstrees hosts it — or choose a cloud endpoint."}
               </span>
             </div>
           </label>
-          {choice === "local" && (
+          {choice === "different" && (
             <div className="radio-embed">
-              <LocalModelPicker path={localPath} onChange={setLocalPath} />
+              <div
+                className="model-source-toggle"
+                role="radiogroup"
+                aria-label="Work model source"
+              >
+                <label>
+                  <input
+                    type="radio"
+                    name="work-model-source"
+                    data-testid="work-model-source-file"
+                    checked={source === "file"}
+                    onChange={() => setSource("file")}
+                  />
+                  Local file
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="work-model-source"
+                    data-testid="work-model-source-cloud"
+                    checked={source === "cloud"}
+                    onChange={() => setSource("cloud")}
+                  />
+                  Cloud
+                </label>
+              </div>
+              {source === "file" ? (
+                <LocalModelPicker path={localPath} onChange={setLocalPath} />
+              ) : (
+                <div className="cloud-model-stub" data-testid="work-model-cloud-stub">
+                  <strong>Cloud endpoints — coming soon</strong>
+                  <span>
+                    Running work on a cloud model (OpenAI, Anthropic, …) will be
+                    selectable here. Until then, crosstrees can host a local model
+                    file, or you can keep the coordinator's cloud model.
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -229,7 +270,7 @@ export default function WorkModelSetup({
           </div>
         </label>
 
-        <div className="radio-option">
+        <div className="radio-option radio-embed-card">
           <label className="radio-choice">
             <input
               type="radio"
@@ -263,7 +304,8 @@ export default function WorkModelSetup({
           onClick={handleContinue}
           disabled={
             localNeedsFile ||
-            (choice === "local" && localBlocked) ||
+            cloudSelected ||
+            (choice === "different" && localBlocked) ||
             reviewerNeedsFile
           }
         >
@@ -271,6 +313,12 @@ export default function WorkModelSetup({
         </button>
         {localNeedsFile && (
           <span className="view-note">Choose a model file to continue.</span>
+        )}
+        {cloudSelected && (
+          <span className="view-note">
+            Cloud work endpoints are coming soon — choose a local model file, or
+            keep the coordinator's model.
+          </span>
         )}
         {reviewerNeedsFile && (
           <span className="view-note">

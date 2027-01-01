@@ -1298,10 +1298,56 @@ h1 {
   cursor: pointer;
 }
 
+/* A card that also embeds a picker below its radio line stacks the label
+   and the embed vertically — a row layout squeezes the label into a
+   one-word-per-line column beside the embed. */
+.radio-embed-card {
+  flex-direction: column;
+}
+
 .radio-embed {
   margin-top: 0.6rem;
   padding-left: 1.7rem;
   width: 100%;
+  box-sizing: border-box;
+}
+
+/* The local-file vs cloud choice inside the different-model card. */
+.model-source-toggle {
+  display: flex;
+  gap: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.model-source-toggle label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: #e6edf3;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* The cloud-endpoint placeholder inside the different-model card: visibly
+   stubbed (dashed border) so it never reads as a working control. */
+.cloud-model-stub {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.6rem 0.75rem;
+  background: #0d1117;
+  border: 1px dashed #30363d;
+  border-radius: 6px;
+}
+
+.cloud-model-stub strong {
+  color: #e6edf3;
+  font-size: 0.9rem;
+}
+
+.cloud-model-stub span {
+  color: #8b949e;
+  font-size: 0.85rem;
 }
 
 /* Local model file selection: the model's name (file stem) shown
