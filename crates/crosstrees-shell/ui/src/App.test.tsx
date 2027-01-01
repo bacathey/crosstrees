@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // testHelpers must be imported before the app under test: it registers the
 // @tauri-apps/api/core invoke mock that every command flows through.
@@ -8,8 +8,16 @@ import { defaultRoute, invokeMock } from "./testHelpers";
 import type { ProjectRow } from "./api";
 import App from "./App";
 
+// The native file dialog is stubbed so the setup wizard can "pick" a model
+// file (the coordination model is a local model file).
+const openMock = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: (...args: unknown[]) => openMock(...args),
+}));
+
 beforeEach(() => {
   invokeMock.mockReset();
+  openMock.mockReset();
   localStorage.clear();
   defaultRoute();
 });
@@ -226,11 +234,11 @@ describe("App", () => {
     expect(screen.getByTestId("wizard-back")).toBeTruthy();
     expect((screen.getByTestId("wizard-back") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Step 1 of 6/)).toBeTruthy();
-    // Choose the cloud path and save a model: the wizard advances.
-    fireEvent.click(screen.getByTestId("setup-cloud-model"));
-    fireEvent.change(screen.getByTestId("cloud-model-name"), {
-      target: { value: "gpt-4o" },
-    });
+    // Pick a local model file and save it: the wizard advances. The model
+    // is named by the file's stem.
+    openMock.mockResolvedValue("/models/gpt-4o.gguf");
+    fireEvent.click(screen.getByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
     fireEvent.click(screen.getByTestId("save-model-config"));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
@@ -266,8 +274,11 @@ describe("App", () => {
     // The checklist is navigation: clicking a step jumps to it.
     fireEvent.click(screen.getByTestId("checklist-coordinator-model"));
     expect(await screen.findByText(/Step 1 of 6/)).toBeTruthy();
-    // The completed step shows its configured model.
-    expect(await screen.findByText(/gpt-4o/)).toBeTruthy();
+    // The completed step shows its configured model (scoped to the card —
+    // the model's file path also contains the name).
+    expect(
+      (await screen.findByTestId("coordinator-model-card")).textContent,
+    ).toContain("gpt-4o");
   });
 
   it("skip setup reveals the standard dashboard", async () => {

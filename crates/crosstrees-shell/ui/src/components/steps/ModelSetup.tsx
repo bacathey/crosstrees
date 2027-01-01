@@ -1,11 +1,11 @@
 // Step 1: Choose the coordination model. The coordinator's model handles
 // planning, steering and project management; work can later be delegated to
-// other models (step 2). Local models are served by a local engine (ADR
-// 0029): the operator picks the engine (Ollama / llama.cpp / LM Studio /
-// custom endpoint), crosstrees can start the ones it knows, and the model
-// is named by its file (filename minus extension). A Test button probes the
-// endpoint, auto-detects the harness interface, and reports which engine
-// serves the model.
+// other models (step 2). The coordinator model is a **local** one: a model
+// file on disk that crosstrees hosts on a local engine (ADR 0029) — the
+// same picker the work-model step uses (OS file dialog, Hugging Face
+// discovery, Test button). The configured card groups everything about the
+// model — name, engine chip, path, probe verdict — with the Test connection
+// and Change model actions beside it.
 import { useEffect, useState } from "react";
 import {
   detectEngineForModel,
@@ -16,11 +16,11 @@ import {
   setLocalEngine,
   type EngineKindKey,
 } from "../../api";
+import { modelNameFromPath } from "../../modelName";
 import { ENGINE_LABELS, probeSummary } from "../../probe";
 import EngineSelector from "../EngineSelector";
-import ModelProviderFields, {
-  type ProviderFieldsValue,
-} from "../ModelProviderFields";
+import LocalModelPicker from "../LocalModelPicker";
+import { type ProviderFieldsValue } from "../ModelProviderFields";
 
 /** The base URL a local engine serves on. */
 function engineBaseUrl(kind: EngineKindKey, port: number | null): string {
@@ -42,17 +42,14 @@ export default function ModelSetup({
   });
   const [configured, setConfigured] = useState(false);
   const [showModelSetup, setShowModelSetup] = useState(false);
-  const [setupMode, setSetupMode] = useState<"local" | "cloud">("local");
   const [error, setError] = useState<string | null>(null);
   // The local engine choice (ADR 0029): which engine hosts local models,
   // and the port it serves on.
   const [engineKind, setEngineKind] = useState<EngineKindKey | null>(null);
   const [enginePort, setEnginePort] = useState<number | null>(null);
-  // Probe verdicts: `summary` for display, plus the detected interface so
-  // the provider selection can be auto-adjusted.
+  // The configured card's probe verdict, and the engine serving the model
+  // (rendered as a chip).
   const [cardProbe, setCardProbe] = useState<string | null>(null);
-  const [formProbe, setFormProbe] = useState<string | null>(null);
-  // Which engine serves a local model (rendered as a chip on the card).
   const [engineKey, setEngineKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -125,62 +122,49 @@ export default function ModelSetup({
   const onSave = async () => {
     setError(null);
     // A custom engine has no default URL: saving without one would store an
-    // unusable endpoint. The Test button already refuses; Save must too.
-    if (
-      setupMode === "local" &&
-      engineKind === "custom" &&
-      value.baseUrl.trim() === ""
-    ) {
+    // unusable endpoint.
+    if (engineKind === "custom" && value.baseUrl.trim() === "") {
       setError(
         "Enter the custom engine's endpoint URL, or pick a first-class engine.",
       );
       return;
     }
+    if (value.modelPath.trim() === "") {
+      setError("Choose a model file first.");
+      return;
+    }
     try {
+      // Best-effort interface detection: first-class engines are
+      // OpenAI-compatible; a custom endpoint might speak Anthropic. A
+      // failing probe leaves the OpenAI-compatible default — the picker's
+      // Test button is where verdicts are reported.
+      let provider: "openai" | "anthropic" = "openai";
+      try {
+        const probe = await probeModelEndpoint({
+          baseUrl: localUrl(),
+          apiKey: null,
+          model: value.model.trim(),
+        });
+        if (probe.healthy) {
+          provider = probe.interface === "anthropic" ? "anthropic" : "openai";
+        }
+      } catch {
+        /* the OpenAI-compatible default stands */
+      }
       // Local models are served by the chosen engine (ADR 0029); the model
       // name is the file's stem and the path travels beside it.
-      const finalBaseUrl = isLocal ? localUrl() : value.baseUrl;
       await saveOrchestratorSettings({
-        provider: value.provider,
-        baseUrl: finalBaseUrl,
-        apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
+        provider,
+        baseUrl: localUrl(),
+        apiKey: null,
         model: value.model.trim(),
-        modelPath: isLocal ? value.modelPath.trim() : null,
+        modelPath: value.modelPath.trim(),
       });
       setConfigured(true);
       setShowModelSetup(false);
       onComplete();
     } catch (e) {
       setError(String(e));
-    }
-  };
-
-  // Test the endpoint behind the current form values. The probe
-  // auto-determines the harness interface; when it disagrees with the
-  // provider selection, the selection is adjusted to match. A successful
-  // probe also reports which engine serves the model.
-  const onTest = async (): Promise<string | null> => {
-    setError(null);
-    try {
-      const baseUrl = isLocal ? localUrl() : value.baseUrl.trim();
-      const model = value.model.trim();
-      const probe = await probeModelEndpoint({
-        baseUrl,
-        apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
-        model,
-      });
-      const detected: "openai" | "anthropic" =
-        probe.interface === "anthropic" ? "anthropic" : "openai";
-      patch({ provider: detected });
-      const foundEngine =
-        probe.healthy && model !== ""
-          ? await detectEngineForModel({ model }).catch(() => null)
-          : null;
-      if (foundEngine !== null) setEngineKey(foundEngine);
-      return probeSummary(probe, model, foundEngine);
-    } catch (e) {
-      setError(String(e));
-      return null;
     }
   };
 
@@ -205,11 +189,9 @@ export default function ModelSetup({
     }
   };
 
-  // "Change model" re-opens the form, prefilled with the current settings
-  // and in the mode (local file vs cloud) that matches them.
+  // "Change model" re-opens the local-model form, prefilled with the
+  // current settings.
   const onChangeModel = () => {
-    setSetupMode(isLocal ? "local" : "cloud");
-    setFormProbe(null);
     setShowModelSetup(true);
   };
 
@@ -221,156 +203,43 @@ export default function ModelSetup({
           project management tasks requiring AI. Project task work can be delegated to
           other models to take advantage of differing model capabilities.
         </p>
-        <div className="worker-item" data-testid="coordinator-model-card">
-          <span className="worker-status">🟢</span>{" "}
-          <span className="worker-name">
-            <strong>{value.model}</strong>
-          </span>{" "}
-          <span className="badge" data-testid="coordinator-model-kind">
-            {isLocal
-              ? engineKey !== null && ENGINE_LABELS[engineKey] !== undefined
-                ? ENGINE_LABELS[engineKey]
-                : "local"
-              : value.provider}
-          </span>{" "}
-          <span className="view-note">
-            {isLocal
-              ? "hosted by crosstrees"
-              : value.provider === "anthropic"
-                ? "Anthropic Messages API"
-                : "OpenAI-compatible endpoint"}
-          </span>
-        </div>
-        {isLocal && (
-          <p className="model-path-note" title={value.modelPath}>
-            {value.modelPath}
-          </p>
-        )}
-        {!isLocal && (
-          <p className="model-path-note" title={value.baseUrl}>
-            {value.baseUrl}
-          </p>
-        )}
-        {cardProbe !== null && (
-          <p
-            className={cardProbe.startsWith("✗") ? "error" : "success-message"}
-            data-testid="coordinator-probe"
-          >
-            {cardProbe}
-          </p>
-        )}
-        {error !== null && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-        <div className="step-actions">
-          <button type="button" className="primary-button" onClick={onComplete}>
-            Continue →
-          </button>{" "}
-          <button
-            type="button"
-            data-testid="test-coordinator-model"
-            onClick={() => void onTestConfigured()}
-          >
-            Test connection
-          </button>{" "}
-          <button
-            type="button"
-            className="link-button"
-            data-testid="change-model"
-            onClick={onChangeModel}
-          >
-            Change model
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="model-setup-step">
-      <p className="view-note">
-        <strong>First, configure the coordinator model.</strong> This model handles planning,
-        steering, and project management. You can use a local model file or a cloud provider.
-      </p>
-
-      {!showModelSetup && !configured ? (
-        <div className="model-setup-choices">
-          <button
-            type="button"
-            className="model-choice-button"
-            data-testid="setup-local-model"
-            onClick={() => {
-              setSetupMode("local");
-              setShowModelSetup(true);
-            }}
-          >
-            <strong>Use a local model</strong>
-            <span>Pick a model file from disk (crosstrees will host it)</span>
-          </button>
-          <button
-            type="button"
-            className="model-choice-button"
-            data-testid="setup-cloud-model"
-            onClick={() => {
-              setSetupMode("cloud");
-              setShowModelSetup(true);
-            }}
-          >
-            <strong>Use a cloud provider</strong>
-            <span>OpenAI, Anthropic, or custom endpoint</span>
-          </button>
-        </div>
-      ) : (
-        <form
-          className="model-setup-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void onSave();
-          }}
-        >
-          <h3>
-            {isLocal || setupMode === "local" ? "Local Model" : "Cloud Provider"}
-          </h3>
-
-          {setupMode === "local" && (
-            <>
-              <p className="view-note" style={{ fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-                The engine that serves local models:
-              </p>
-              <EngineSelector
-                selected={engineKind}
-                modelPath={value.modelPath}
-                onSelect={onEngineSelect}
-              />
-              {engineKind === "custom" && (
-                <label>
-                  Endpoint URL
-                  <input
-                    aria-label="Local endpoint URL"
-                    data-testid="custom-endpoint-url"
-                    value={value.baseUrl}
-                    onChange={(e) => patch({ baseUrl: e.target.value })}
-                    placeholder="http://127.0.0.1:8000/v1"
-                  />
-                </label>
-              )}
-            </>
+        <div className="model-card-group" data-testid="coordinator-model-group">
+          <div className="worker-item" data-testid="coordinator-model-card">
+            <span className="worker-status">🟢</span>{" "}
+            <span className="worker-name">
+              <strong>{value.model}</strong>
+            </span>{" "}
+            <span className="badge" data-testid="coordinator-model-kind">
+              {isLocal
+                ? engineKey !== null && ENGINE_LABELS[engineKey] !== undefined
+                  ? ENGINE_LABELS[engineKey]
+                  : "local"
+                : value.provider}
+            </span>{" "}
+            <span className="view-note">
+              {isLocal
+                ? "hosted by crosstrees"
+                : value.provider === "anthropic"
+                  ? "Anthropic Messages API"
+                  : "OpenAI-compatible endpoint"}
+            </span>
+          </div>
+          {isLocal && (
+            <p className="model-path-note" title={value.modelPath}>
+              {value.modelPath}
+            </p>
           )}
-
-          <ModelProviderFields
-            mode={setupMode}
-            value={value}
-            onChange={patch}
-          />
-
-          {formProbe !== null && (
+          {!isLocal && (
+            <p className="model-path-note" title={value.baseUrl}>
+              {value.baseUrl}
+            </p>
+          )}
+          {cardProbe !== null && (
             <p
-              className={formProbe.startsWith("✗") ? "error" : "success-message"}
-              data-testid="model-probe"
+              className={cardProbe.startsWith("✗") ? "error" : "success-message"}
+              data-testid="coordinator-probe"
             >
-              {formProbe}
+              {cardProbe}
             </p>
           )}
           {error !== null && (
@@ -378,41 +247,100 @@ export default function ModelSetup({
               {error}
             </p>
           )}
+          <div className="model-card-actions">
+            <button
+              type="button"
+              data-testid="test-coordinator-model"
+              onClick={() => void onTestConfigured()}
+            >
+              Test connection
+            </button>{" "}
+            <button type="button" data-testid="change-model" onClick={onChangeModel}>
+              Change model
+            </button>
+          </div>
+        </div>
+        <div className="step-actions">
+          <button type="button" className="primary-button" onClick={onComplete}>
+            Continue →
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-          <div className="setup-actions">
+  // The local-model form: the engine that serves the model, and the model
+  // file itself — the same picker the work-model step uses.
+  const testUrl = localUrl();
+  return (
+    <div className="model-setup-step">
+      <p className="view-note">
+        <strong>First, configure the coordinator model.</strong> This model handles
+        planning, steering and project management. It is a local model file: pick one
+        from disk and crosstrees hosts it on a local engine.
+      </p>
+
+      <form
+        className="model-setup-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onSave();
+        }}
+      >
+        <h3>Local model</h3>
+
+        <p className="view-note" style={{ fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
+          The engine that serves local models:
+        </p>
+        <EngineSelector
+          selected={engineKind}
+          modelPath={value.modelPath}
+          onSelect={onEngineSelect}
+        />
+        {engineKind === "custom" && (
+          <label>
+            Endpoint URL
+            <input
+              aria-label="Local endpoint URL"
+              data-testid="custom-endpoint-url"
+              value={value.baseUrl}
+              onChange={(e) => patch({ baseUrl: e.target.value })}
+              placeholder="http://127.0.0.1:8000/v1"
+            />
+          </label>
+        )}
+
+        <LocalModelPicker
+          path={value.modelPath}
+          onChange={(p) => patch({ modelPath: p, model: modelNameFromPath(p) })}
+          testBaseUrl={testUrl === "" ? null : testUrl}
+        />
+
+        {error !== null && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+
+        <div className="setup-actions">
+          {configured && (
             <button
               type="button"
               className="back-button"
               onClick={() => setShowModelSetup(false)}
             >
               Back
-            </button>{" "}
-            <button
-              type="button"
-              data-testid="test-model-endpoint"
-              disabled={
-                (setupMode === "cloud" &&
-                  (value.baseUrl.trim() === "" || value.model.trim() === "")) ||
-                (setupMode === "local" &&
-                  engineKind === "custom" &&
-                  (value.baseUrl.trim() === "" || value.model.trim() === ""))
-              }
-              onClick={() => {
-                void onTest().then(setFormProbe);
-              }}
-            >
-              Test connection
-            </button>{" "}
-            <button
-              type="submit"
-              data-testid="save-model-config"
-              disabled={value.model.trim() === ""}
-            >
-              Save & Continue
             </button>
-          </div>
-        </form>
-      )}
+          )}{" "}
+          <button
+            type="submit"
+            data-testid="save-model-config"
+            disabled={value.modelPath.trim() === ""}
+          >
+            Save & Continue
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

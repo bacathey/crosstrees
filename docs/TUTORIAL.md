@@ -43,22 +43,23 @@ guided flow, one step at a time. The checklist on the right is clickable
 navigation; Back/Next move between steps:
 
 1. **Choose the coordination model** — the model that handles planning,
-   steering and project management. Pick **Use a local model** (choose a
-   model file on disk — crosstrees hosts it) or **Use a cloud provider**:
-   - **Engine** (local): pick the engine that serves the model — Ollama,
+   steering and project management. It is a **local** model file: browse
+   for it on disk (or use the Hugging Face search to find one) and
+   crosstrees hosts it on a local engine. The model is named by the file
+   itself — the filename minus its extension — with the file's path shown
+   beneath it.
+   - **Engine**: pick the engine that serves the model — Ollama,
      llama.cpp, LM Studio, or a custom OpenAI-compatible endpoint. Engines
      that are installed show their version; running engines show a running
      badge; crosstrees can Start the ones it can host. The default is
      crosstrees-hosted llama.cpp.
-   - **Provider** (cloud): `openai` for any OpenAI-compatible server or
-     `anthropic` for Claude, with its Base URL and (only when needed) API
-     key.
-   - **Model**: for a local file the model is named by the file itself —
-     the filename minus its extension — and the file's path is shown
-     beneath it; for cloud providers, type the model name (e.g. a Claude
-     model name).
-   - **Test connection** probes the endpoint, auto-detects the harness
-     interface, and reports which engine serves the model.
+   - **Test** (in the picker) probes the engine, auto-detects the harness
+     interface, and reports which engine serves the model; a positive test
+     marks the model with a ✓ and an engine chip.
+   - The configured card groups everything about the model — name, engine
+     chip, path, probe verdict — together with its **Test connection** and
+     **Change model** buttons, so the actions sit with the model they act
+     on.
 2. **Confirm the work model** — by default work runs on the coordination
    model; pick **Use a different model** to choose another model (a local
    file crosstrees hosts, or — when that lands — a cloud endpoint). For a

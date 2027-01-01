@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultRoute, invokeMock } from "../../testHelpers";
 import ModelSetup from "./ModelSetup";
+
+// The native file dialog is stubbed so tests can "pick" a model file.
+const openMock = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: (...args: unknown[]) => openMock(...args),
+}));
 
 const SETTINGS = {
   provider: "openai" as const,
@@ -15,6 +21,7 @@ const SETTINGS = {
 
 beforeEach(() => {
   invokeMock.mockReset();
+  openMock.mockReset();
   defaultRoute();
 });
 afterEach(cleanup);
@@ -92,31 +99,76 @@ describe("ModelSetup", () => {
     );
   });
 
-  it("the probe auto-adjusts the provider when the endpoint speaks Anthropic", async () => {
+  it("the coordinator setup is local-only", async () => {
+    render(<ModelSetup onComplete={() => {}} />);
+    // No cloud/local choice buttons: the local picker is the entry point.
+    expect(screen.queryByTestId("setup-cloud-model")).toBeNull();
+    expect(screen.queryByTestId("setup-local-model")).toBeNull();
+    expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
+    expect(screen.getByTestId("hf-search-toggle")).toBeTruthy();
+    expect(document.body.textContent).toContain("local model file");
+  });
+
+  it("choosing a file names the model by its stem and saves it as local", async () => {
+    openMock.mockResolvedValue("/models/qwen3-coder.gguf");
+    let completed = false;
+    render(<ModelSetup onComplete={() => (completed = true)} />);
+    fireEvent.click(await screen.findByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    fireEvent.click(screen.getByTestId("save-model-config"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_orchestrator_settings",
+        expect.objectContaining({
+          model: "qwen3-coder",
+          modelPath: "/models/qwen3-coder.gguf",
+          baseUrl: "http://127.0.0.1:8931/v1",
+          apiKey: null,
+        }),
+      ),
+    );
+    expect(completed).toBe(true);
+  });
+
+  it("save probes best-effort and stores the detected interface", async () => {
     defaultRoute({
       probe_model_endpoint: async () => ({
         interface: "anthropic",
         healthy: true,
         detail: "1 model",
         model_found: true,
-        models: [{ id: "claude-sonnet", display_name: null }],
+        models: [],
       }),
     });
+    openMock.mockResolvedValue("/models/qwen3-coder.gguf");
     render(<ModelSetup onComplete={() => {}} />);
-    fireEvent.click(await screen.findByTestId("setup-cloud-model"));
-    fireEvent.change(screen.getByLabelText(/base url/i), {
-      target: { value: "https://api.anthropic.com/v1" },
-    });
-    fireEvent.change(screen.getByLabelText(/^Model$/i), {
-      target: { value: "claude-sonnet" },
-    });
-    fireEvent.click(screen.getByTestId("test-model-endpoint"));
-    const verdict = await screen.findByTestId("model-probe");
-    expect(verdict.textContent).toContain("Anthropic interface detected");
+    fireEvent.click(await screen.findByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    fireEvent.click(screen.getByTestId("save-model-config"));
     await waitFor(() =>
-      expect(
-        (screen.getByLabelText(/^Cloud provider$/i) as HTMLSelectElement).value,
-      ).toBe("anthropic"),
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_orchestrator_settings",
+        expect.objectContaining({ provider: "anthropic" }),
+      ),
+    );
+  });
+
+  it("a failing probe at save time leaves the OpenAI-compatible default", async () => {
+    defaultRoute({
+      probe_model_endpoint: async () => {
+        throw new Error("connection refused");
+      },
+    });
+    openMock.mockResolvedValue("/models/qwen3-coder.gguf");
+    render(<ModelSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    fireEvent.click(screen.getByTestId("save-model-config"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_orchestrator_settings",
+        expect.objectContaining({ provider: "openai" }),
+      ),
     );
   });
 
@@ -156,7 +208,6 @@ describe("ModelSetup", () => {
       ],
     });
     render(<ModelSetup onComplete={() => {}} />);
-    fireEvent.click(await screen.findByTestId("setup-local-model"));
     const selector = await screen.findByTestId("engine-selector");
     expect(selector.textContent).toContain("Ollama");
     expect(selector.textContent).toContain("0.14.5");
@@ -176,7 +227,7 @@ describe("ModelSetup", () => {
     );
   });
 
-  it("an unhealthy endpoint is reported, not saved away silently", async () => {
+  it("the form's Test runs through the picker and reports a verdict", async () => {
     defaultRoute({
       probe_model_endpoint: async () => ({
         interface: "openai-compat",
@@ -186,17 +237,15 @@ describe("ModelSetup", () => {
         models: [],
       }),
     });
+    openMock.mockResolvedValue("/models/qwen3-coder.gguf");
     render(<ModelSetup onComplete={() => {}} />);
-    fireEvent.click(await screen.findByTestId("setup-cloud-model"));
-    fireEvent.change(screen.getByLabelText(/base url/i), {
-      target: { value: "http://127.0.0.1:9/v1" },
-    });
-    fireEvent.change(screen.getByLabelText(/^Model$/i), {
-      target: { value: "m" },
-    });
-    fireEvent.click(screen.getByTestId("test-model-endpoint"));
-    const verdict = await screen.findByTestId("model-probe");
-    expect(verdict.textContent).toContain("✗");
+    fireEvent.click(await screen.findByTestId("browse-model-file"));
+    await screen.findByTestId("local-model-selected");
+    // The picker's Test button is the form's Test: an unhealthy endpoint is
+    // reported as a ✗ verdict, not saved away silently.
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    const verdict = await screen.findByTestId("local-model-probe");
+    await waitFor(() => expect(verdict.textContent).toContain("✗"));
     expect(verdict.textContent).toContain("connection refused");
   });
 
