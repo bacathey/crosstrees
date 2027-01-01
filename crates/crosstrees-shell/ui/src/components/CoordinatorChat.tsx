@@ -4,7 +4,9 @@
 // left-aligned text under a quiet speaker caption, and all model feedback
 // lives in one place — the composer footer carries the model chip(s) and
 // the live status line (engine start, model load, generation) instead of
-// scattered notes above the log. The transcript itself is the shared setup
+// scattered notes above the log. The transcript is deliberately subdued
+// (boxless, muted tones) so the composer reads as the active element. The
+// transcript itself is the shared setup
 // conversation (setupChat), so consecutive chat steps show one window.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useSetupChat } from "../setupChat";

@@ -823,6 +823,8 @@ h1 {
   gap: 0.75rem;
 }
 
+/* The transcript is subdued: no box, no border — a quiet history that
+   recedes so the composer below reads as the place to act. */
 .chat-log {
   display: flex;
   flex-direction: column;
@@ -830,35 +832,36 @@ h1 {
   min-height: 8rem;
   max-height: 48vh;
   overflow-y: auto;
-  background: #161b22;
-  border: 1px solid #30363d;
-  border-radius: 8px;
-  padding: 0.75rem;
+  background: transparent;
+  border: none;
+  padding: 0.25rem 0.5rem;
 }
 
 /* Assistant-chat organization: your messages are right-aligned bubbles,
    the coordinator's replies are plain text under a quiet speaker caption,
    and model feedback (status line + model chips) lives in the composer
-   footer rather than scattered above the log. */
+   footer rather than scattered above the log. Muted tones keep the
+   history subordinate to the input. */
 .chat-msg {
   margin: 0;
   line-height: 1.45;
+  font-size: 0.92rem;
   max-width: 85%;
   white-space: pre-wrap;
 }
 
 .chat-you {
   align-self: flex-end;
-  background: #1f2a3a;
-  border: 1px solid #30363d;
+  background: #1a2029;
+  border: 1px solid #262c36;
   border-radius: 12px 12px 4px 12px;
   padding: 0.5rem 0.75rem;
-  color: #e6edf3;
+  color: #aeb9c5;
 }
 
 .chat-coordinator {
   align-self: flex-start;
-  color: #e6edf3;
+  color: #98a3ae;
 }
 
 .chat-coordinator p {
@@ -881,8 +884,10 @@ h1 {
 
 .chat-status { color: #8b949e; font-style: italic; }
 
-/* The composer: one box holding the input; the footer row carries the
-   live status, the model chips and Send together. */
+/* The composer: one box holding the input — the active element of the
+   page, so it carries the visual weight (border, lift, focus ring) the
+   transcript gave up. The footer row carries the live status, the model
+   chips and Send together. */
 .chat-form {
   display: flex;
   flex-direction: column;
@@ -891,15 +896,21 @@ h1 {
 
 .chat-composer {
   background: #161b22;
-  border: 1px solid #30363d;
-  border-radius: 8px;
-  padding: 0.5rem;
+  border: 1px solid #3d444d;
+  border-radius: 10px;
+  padding: 0.75rem;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+
+.chat-composer:focus-within {
+  border-color: #388bfd;
 }
 
 .chat-composer textarea {
   resize: vertical;
   background: transparent;
   border: none;
+  font-size: 0.95rem;
 }
 
 .chat-composer textarea:focus {
