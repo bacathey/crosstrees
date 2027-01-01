@@ -64,8 +64,10 @@ navigation; Back/Next move between steps:
    file crosstrees hosts, or — when that lands — a cloud endpoint). For a
    local file, the **Test** button probes the local engine, auto-detects
    the harness interface and reports which engine serves the model; a
-   positive test marks the model with a ✓ before you continue. The choice
-   is saved with the project's run settings.
+   positive test marks the model with a ✓ and an engine chip (Ollama /
+   llama.cpp / LM Studio) naming the runtime that serves it. The same chip
+   appears on the coordination-model card once an engine is serving it.
+   The choice is saved with the project's run settings.
    The same step also picks the **adversarial reviewer** (ADR 0033): the
    model that reviews designs, sizing, the solution architecture and pull
    requests. It defaults to the coordinator's model; choose a different

@@ -31,6 +31,23 @@ describe("ModelSetup", () => {
     expect(document.body.textContent).toContain("/models/qwen3-coder.gguf");
   });
 
+  it("the configured local model carries an engine chip when one serves it", async () => {
+    defaultRoute({
+      get_orchestrator_settings: async () => SETTINGS,
+      detect_engine_for_model: async () => "ollama",
+    });
+    render(<ModelSetup onComplete={() => {}} />);
+    await screen.findByTestId("coordinator-model-card");
+    await waitFor(() =>
+      expect(screen.getByTestId("coordinator-model-kind").textContent).toBe(
+        "Ollama",
+      ),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("detect_engine_for_model", {
+      model: "qwen3-coder",
+    });
+  });
+
   it("Change model re-opens the form prefilled with the current settings", async () => {
     defaultRoute({ get_orchestrator_settings: async () => SETTINGS });
     render(<ModelSetup onComplete={() => {}} />);

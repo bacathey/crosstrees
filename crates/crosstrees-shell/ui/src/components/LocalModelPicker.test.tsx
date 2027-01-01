@@ -183,10 +183,12 @@ describe("LocalModelPicker — Test button", () => {
         model: "qwen3-coder",
       }),
     );
-    // Tested display: checkmark, local badge, hosting note, verdict line.
+    // Tested display: checkmark, engine chip, hosting note, verdict line.
     const tested = await screen.findByTestId("local-model-tested");
     expect(tested.textContent).toContain("✓");
-    expect(screen.getByTestId("local-model-badge").textContent).toBe("local");
+    expect(screen.getByTestId("local-model-badge").textContent).toBe(
+      "llama.cpp",
+    );
     expect(screen.getByTestId("local-model-selected").textContent).toContain(
       "hosted by crosstrees",
     );
@@ -197,6 +199,22 @@ describe("LocalModelPicker — Test button", () => {
     expect(screen.getByTestId("test-local-model").textContent).toBe(
       "Test again",
     );
+  });
+
+  it("the engine chip falls back to \"local\" when no engine is detected", async () => {
+    defaultRoute({
+      detect_engine_for_model: async () => null,
+    });
+    render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    await screen.findByTestId("local-model-tested");
+    expect(screen.getByTestId("local-model-badge").textContent).toBe("local");
   });
 
   it("a failed probe reports the verdict as an error without marking tested", async () => {

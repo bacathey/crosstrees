@@ -16,7 +16,7 @@ import {
   setLocalEngine,
   type EngineKindKey,
 } from "../../api";
-import { probeSummary } from "../../probe";
+import { ENGINE_LABELS, probeSummary } from "../../probe";
 import EngineSelector from "../EngineSelector";
 import ModelProviderFields, {
   type ProviderFieldsValue,
@@ -52,6 +52,8 @@ export default function ModelSetup({
   // the provider selection can be auto-adjusted.
   const [cardProbe, setCardProbe] = useState<string | null>(null);
   const [formProbe, setFormProbe] = useState<string | null>(null);
+  // Which engine serves a local model (rendered as a chip on the card).
+  const [engineKey, setEngineKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +73,17 @@ export default function ModelSetup({
         // auto-advanced past the step.
         if (s.model.trim() !== "") {
           setConfigured(true);
+          // A local model earns an engine chip once we know which running
+          // engine serves it (advisory; the "local" fallback stands).
+          if ((s.model_path ?? "").trim() !== "") {
+            detectEngineForModel({ model: s.model })
+              .then((key) => {
+                if (!cancelled) setEngineKey(key);
+              })
+              .catch(() => {
+                /* the chip falls back to "local" */
+              });
+          }
         }
       } catch {
         /* first run: nothing configured yet */
@@ -159,11 +172,12 @@ export default function ModelSetup({
       const detected: "openai" | "anthropic" =
         probe.interface === "anthropic" ? "anthropic" : "openai";
       patch({ provider: detected });
-      const engineKey =
+      const foundEngine =
         probe.healthy && model !== ""
           ? await detectEngineForModel({ model }).catch(() => null)
           : null;
-      return probeSummary(probe, model, engineKey);
+      if (foundEngine !== null) setEngineKey(foundEngine);
+      return probeSummary(probe, model, foundEngine);
     } catch (e) {
       setError(String(e));
       return null;
@@ -181,10 +195,11 @@ export default function ModelSetup({
         apiKey: value.apiKey.trim() === "" ? null : value.apiKey.trim(),
         model: value.model,
       });
-      const engineKey = probe.healthy
+      const foundEngine = probe.healthy
         ? await detectEngineForModel({ model: value.model }).catch(() => null)
         : null;
-      setCardProbe(probeSummary(probe, value.model, engineKey));
+      if (foundEngine !== null) setEngineKey(foundEngine);
+      setCardProbe(probeSummary(probe, value.model, foundEngine));
     } catch (e) {
       setError(String(e));
     }
@@ -212,7 +227,11 @@ export default function ModelSetup({
             <strong>{value.model}</strong>
           </span>{" "}
           <span className="badge" data-testid="coordinator-model-kind">
-            {isLocal ? "local" : value.provider}
+            {isLocal
+              ? engineKey !== null && ENGINE_LABELS[engineKey] !== undefined
+                ? ENGINE_LABELS[engineKey]
+                : "local"
+              : value.provider}
           </span>{" "}
           <span className="view-note">
             {isLocal

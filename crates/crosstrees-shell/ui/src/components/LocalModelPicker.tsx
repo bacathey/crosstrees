@@ -19,7 +19,7 @@ import {
   type HfModel,
 } from "../api";
 import { modelNameFromPath } from "../modelName";
-import { probeSummary } from "../probe";
+import { ENGINE_LABELS, probeSummary } from "../probe";
 
 /** Human-readable file size (GGUF quants span orders of magnitude). */
 function humanSize(bytes: number): string {
@@ -191,15 +191,18 @@ export default function LocalModelPicker({
   testBaseUrl?: string | null;
 }) {
   const [searching, setSearching] = useState(false);
-  // Test-button state: a probe verdict line plus whether the model earned
-  // the tested checkmark. Changing the file resets both.
+  // Test-button state: a probe verdict line, the engine that serves the
+  // model (rendered as a chip), plus whether the model earned the tested
+  // checkmark. Changing the file resets all of it.
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState(false);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
+  const [engineKey, setEngineKey] = useState<string | null>(null);
 
   useEffect(() => {
     setTested(false);
     setProbeMsg(null);
+    setEngineKey(null);
   }, [path]);
 
   const browse = async () => {
@@ -243,11 +246,12 @@ export default function LocalModelPicker({
         apiKey: null,
         model,
       });
-      const engineKey = probe.healthy
+      const foundEngine = probe.healthy
         ? await detectEngineForModel({ model }).catch(() => null)
         : null;
-      setProbeMsg(probeSummary(probe, model, engineKey));
+      setProbeMsg(probeSummary(probe, model, foundEngine));
       setTested(probe.healthy && probe.model_found !== false);
+      setEngineKey(foundEngine);
     } catch (e) {
       setProbeMsg(`✗ ${String(e)}`);
       setTested(false);
@@ -308,7 +312,9 @@ export default function LocalModelPicker({
             <>
               {" "}
               <span className="badge" data-testid="local-model-badge">
-                local
+                {engineKey !== null && ENGINE_LABELS[engineKey] !== undefined
+                  ? ENGINE_LABELS[engineKey]
+                  : "local"}
               </span>{" "}
               <span className="view-note">hosted by crosstrees</span>
             </>
