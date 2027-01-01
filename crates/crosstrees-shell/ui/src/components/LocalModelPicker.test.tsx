@@ -145,3 +145,132 @@ describe("LocalModelPicker — Hugging Face search", () => {
     );
   });
 });
+
+describe("LocalModelPicker — Test button", () => {
+  it("offers Test only when a test base URL is supplied", () => {
+    const { unmount } = render(
+      <LocalModelPicker path="/models/qwen3-coder.gguf" onChange={() => {}} />,
+    );
+    expect(screen.queryByTestId("test-local-model")).toBeNull();
+    unmount();
+    render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    expect(screen.getByTestId("test-local-model")).toBeTruthy();
+  });
+
+  it("a positive probe marks the model tested with name, badge and verdict", async () => {
+    defaultRoute({
+      detect_engine_for_model: async () => "llama_cpp",
+    });
+    render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    // The probe runs against the engine URL with the file-stem model name.
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("probe_model_endpoint", {
+        baseUrl: "http://127.0.0.1:8931/v1",
+        apiKey: null,
+        model: "qwen3-coder",
+      }),
+    );
+    // Tested display: checkmark, local badge, hosting note, verdict line.
+    const tested = await screen.findByTestId("local-model-tested");
+    expect(tested.textContent).toContain("✓");
+    expect(screen.getByTestId("local-model-badge").textContent).toBe("local");
+    expect(screen.getByTestId("local-model-selected").textContent).toContain(
+      "hosted by crosstrees",
+    );
+    const probe = screen.getByTestId("local-model-probe");
+    expect(probe.className).toBe("success-message");
+    expect(probe.textContent).toContain("llama.cpp");
+    // The button becomes a re-test.
+    expect(screen.getByTestId("test-local-model").textContent).toBe(
+      "Test again",
+    );
+  });
+
+  it("a failed probe reports the verdict as an error without marking tested", async () => {
+    defaultRoute({
+      probe_model_endpoint: async () => ({
+        interface: "openai-compat",
+        healthy: false,
+        detail: "connection refused",
+        model_found: null,
+        models: [],
+      }),
+    });
+    render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    const probe = await screen.findByTestId("local-model-probe");
+    await waitFor(() => expect(probe.textContent).toContain("connection refused"));
+    expect(probe.textContent).toContain("✗");
+    expect(probe.className).toBe("error");
+    expect(screen.queryByTestId("local-model-tested")).toBeNull();
+    expect(screen.queryByTestId("local-model-badge")).toBeNull();
+  });
+
+  it("a healthy endpoint that does not offer the model stays untested", async () => {
+    defaultRoute({
+      probe_model_endpoint: async () => ({
+        interface: "openai-compat",
+        healthy: true,
+        detail: "1 model",
+        model_found: false,
+        models: [{ id: "other-model", display_name: null }],
+      }),
+    });
+    render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    const probe = await screen.findByTestId("local-model-probe");
+    await waitFor(() => expect(probe.textContent).toContain("not offered"));
+    expect(screen.queryByTestId("local-model-tested")).toBeNull();
+  });
+
+  it("picking a different file clears the tested state", async () => {
+    const { rerender } = render(
+      <LocalModelPicker
+        path="/models/qwen3-coder.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("test-local-model"));
+    await screen.findByTestId("local-model-tested");
+    rerender(
+      <LocalModelPicker
+        path="/models/llama-3.2-1b.gguf"
+        onChange={() => {}}
+        testBaseUrl="http://127.0.0.1:8931/v1"
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("local-model-tested")).toBeNull(),
+    );
+    expect(screen.getByTestId("local-model-name").textContent).toContain(
+      "llama-3.2-1b",
+    );
+    expect(screen.queryByTestId("local-model-probe")).toBeNull();
+  });
+});

@@ -230,7 +230,11 @@ export default function WorkModelSetup({
                 </label>
               </div>
               {source === "file" ? (
-                <LocalModelPicker path={localPath} onChange={setLocalPath} />
+                <LocalModelPicker
+                  path={localPath}
+                  onChange={setLocalPath}
+                  testBaseUrl={engineBaseUrl(enginePort)}
+                />
               ) : (
                 <div className="cloud-model-stub" data-testid="work-model-cloud-stub">
                   <strong>Cloud endpoints — coming soon</strong>
@@ -290,7 +294,11 @@ export default function WorkModelSetup({
           </label>
           {reviewerChoice === "local" && (
             <div className="radio-embed">
-              <LocalModelPicker path={reviewerPath} onChange={setReviewerPath} />
+              <LocalModelPicker
+                path={reviewerPath}
+                onChange={setReviewerPath}
+                testBaseUrl={engineBaseUrl(enginePort)}
+              />
             </div>
           )}
         </div>

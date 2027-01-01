@@ -1388,6 +1388,25 @@ h1 {
   text-overflow: ellipsis;
 }
 
+/* The testable picker wraps so the probe verdict can span the full width
+   beneath the name/path and the action buttons. */
+.local-model-picker.testable {
+  flex-wrap: wrap;
+}
+
+.local-model-picker .local-model-probe,
+.local-model-picker [data-testid="local-model-probe"] {
+  flex-basis: 100%;
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+}
+
+/* A tested model earns a checkmark beside its name. */
+.local-model-picker .tested-check {
+  color: #3fb950;
+  font-weight: 700;
+}
+
 /* A configured local model's path, shown under its name. */
 .model-path-note {
   color: #8b949e;

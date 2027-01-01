@@ -60,8 +60,12 @@ navigation; Back/Next move between steps:
    - **Test connection** probes the endpoint, auto-detects the harness
      interface, and reports which engine serves the model.
 2. **Confirm the work model** — by default work runs on the coordination
-   model; pick **Use a different local model** to choose another model file
-   for the actual work. The choice is saved with the project's run settings.
+   model; pick **Use a different model** to choose another model (a local
+   file crosstrees hosts, or — when that lands — a cloud endpoint). For a
+   local file, the **Test** button probes the local engine, auto-detects
+   the harness interface and reports which engine serves the model; a
+   positive test marks the model with a ✓ before you continue. The choice
+   is saved with the project's run settings.
    The same step also picks the **adversarial reviewer** (ADR 0033): the
    model that reviews designs, sizing, the solution architecture and pull
    requests. It defaults to the coordinator's model; choose a different

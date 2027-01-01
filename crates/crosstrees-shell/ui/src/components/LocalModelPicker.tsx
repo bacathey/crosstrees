@@ -2,13 +2,24 @@
 // (filename minus extension); the picker shows that name prominently with
 // the full path beside it, rather than a bare path in a text box. A
 // "Search Hugging Face" flow helps operators *discover* open-weight models:
-// search the Hub, list a repo's hostable GGUF files, copy the repo id.
+// search the Hub, list a repo's hostable files, copy the repo id.
 // Downloading into crosstrees is a follow-up — until then, the operator
 // obtains the file with their runtime of choice and picks it with Browse.
-import { useState } from "react";
+// When a `testBaseUrl` is supplied the selected state also offers a Test
+// button that probes the local engine (auto-detecting the harness
+// interface, mirroring the coordination-model page): a positive probe marks
+// the model tested and shows it as selected-with-verified-model.
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { hfModelFiles, hfSearchModels, type HfModel } from "../api";
+import {
+  detectEngineForModel,
+  hfModelFiles,
+  hfSearchModels,
+  probeModelEndpoint,
+  type HfModel,
+} from "../api";
 import { modelNameFromPath } from "../modelName";
+import { probeSummary } from "../probe";
 
 /** Human-readable file size (GGUF quants span orders of magnitude). */
 function humanSize(bytes: number): string {
@@ -167,12 +178,29 @@ function HfSearch({ onClose }: { onClose: () => void }) {
 export default function LocalModelPicker({
   path,
   onChange,
+  testBaseUrl = null,
 }: {
   /** Path of the selected model file ("" when nothing is selected). */
   path: string;
   onChange: (path: string) => void;
+  /**
+   * Base URL of the local engine that would host the picked file. When
+   * provided, the selected state offers a Test button that probes the
+   * endpoint and marks the model tested on a positive verdict.
+   */
+  testBaseUrl?: string | null;
 }) {
   const [searching, setSearching] = useState(false);
+  // Test-button state: a probe verdict line plus whether the model earned
+  // the tested checkmark. Changing the file resets both.
+  const [testing, setTesting] = useState(false);
+  const [tested, setTested] = useState(false);
+  const [probeMsg, setProbeMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTested(false);
+    setProbeMsg(null);
+  }, [path]);
 
   const browse = async () => {
     try {
@@ -197,6 +225,34 @@ export default function LocalModelPicker({
       }
     } catch (e) {
       console.error("File dialog error:", e);
+    }
+  };
+
+  // Probe the local engine for the picked model. The probe auto-determines
+  // the harness interface; a healthy verdict that also finds the model marks
+  // the picker tested. The verdict line follows the shared probeSummary
+  // format: a leading "✗" means failure (rendered with the error style).
+  const runTest = async () => {
+    if (testBaseUrl === null) return;
+    setTesting(true);
+    setProbeMsg(null);
+    try {
+      const model = modelNameFromPath(path);
+      const probe = await probeModelEndpoint({
+        baseUrl: testBaseUrl,
+        apiKey: null,
+        model,
+      });
+      const engineKey = probe.healthy
+        ? await detectEngineForModel({ model }).catch(() => null)
+        : null;
+      setProbeMsg(probeSummary(probe, model, engineKey));
+      setTested(probe.healthy && probe.model_found !== false);
+    } catch (e) {
+      setProbeMsg(`✗ ${String(e)}`);
+      setTested(false);
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -232,23 +288,64 @@ export default function LocalModelPicker({
   }
 
   return (
-    <div className="local-model-picker selected" data-testid="local-model-selected">
+    <div
+      className={
+        testBaseUrl !== null
+          ? `local-model-picker selected testable${tested ? " tested" : ""}`
+          : "local-model-picker selected"
+      }
+      data-testid="local-model-selected"
+    >
       <div className="local-model-info">
         <span className="local-model-name" data-testid="local-model-name">
+          {tested && (
+            <span className="tested-check" data-testid="local-model-tested">
+              ✓{" "}
+            </span>
+          )}
           {modelNameFromPath(path)}
+          {tested && (
+            <>
+              {" "}
+              <span className="badge" data-testid="local-model-badge">
+                local
+              </span>{" "}
+              <span className="view-note">hosted by crosstrees</span>
+            </>
+          )}
         </span>
         <span className="local-model-path" title={path}>
           {path}
         </span>
       </div>
-      <button
-        type="button"
-        className="link-button"
-        data-testid="browse-model-file"
-        onClick={() => void browse()}
-      >
-        Change file…
-      </button>
+      <div className="picker-actions">
+        {testBaseUrl !== null && (
+          <button
+            type="button"
+            data-testid="test-local-model"
+            disabled={testing}
+            onClick={() => void runTest()}
+          >
+            {testing ? "Testing…" : tested ? "Test again" : "Test"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="link-button"
+          data-testid="browse-model-file"
+          onClick={() => void browse()}
+        >
+          Change file…
+        </button>
+      </div>
+      {probeMsg !== null && (
+        <p
+          className={probeMsg.startsWith("✗") ? "error" : "success-message"}
+          data-testid="local-model-probe"
+        >
+          {probeMsg}
+        </p>
+      )}
     </div>
   );
 }
