@@ -50,11 +50,11 @@ afterEach(cleanup);
 describe("WorkerSetup", () => {
   it("always shows this machine as the local worker and lets the operator continue", async () => {
     render(<WorkerSetup onComplete={() => {}} />);
-    expect(
-      await screen.findByText(/This machine is always the local worker/),
-    ).toBeTruthy();
-    expect(screen.getByText(/No cloud models registered/)).toBeTruthy();
+    const roster = await screen.findByTestId("worker-roster");
+    expect(roster.textContent).toContain("This machine");
     expect(screen.getByText(/No remote nodes paired yet/)).toBeTruthy();
+    // The roster is the single listing: cloud and peer rows live there too,
+    // not in duplicated per-section lists.
     fireEvent.click(screen.getByTestId("worker-setup-continue"));
   });
 
@@ -105,6 +105,7 @@ describe("WorkerSetup", () => {
     expect(cloudRow.textContent).toContain("gpt-4o cloud");
     expect(cloudRow.textContent).toContain("cloud");
     expect(cloudRow.textContent).toContain("gpt-4o");
+    expect(screen.getByTestId("worker-cloud-remove-1")).toBeTruthy();
     const peerRow = screen.getByTestId("worker-peer-3");
     expect(peerRow.textContent).toContain("workshop");
     expect(peerRow.textContent).toContain("Crosstrees node");
@@ -155,8 +156,8 @@ describe("WorkerSetup", () => {
         }),
       ),
     );
-    // The refreshed list shows the registration.
-    expect(await screen.findByTestId("cloud-worker-1")).toBeTruthy();
+    // The refreshed roster shows the registration.
+    expect(await screen.findByTestId("worker-cloud-1")).toBeTruthy();
     expect(screen.getByTestId("worker-setup-msg").textContent).toContain(
       "cloud model added",
     );
@@ -320,14 +321,14 @@ describe("WorkerSetup", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     defaultRoute({ cloud_workers: async () => [cloudWorker()] });
     render(<WorkerSetup onComplete={() => {}} />);
-    fireEvent.click(await screen.findByTestId("cloud-worker-remove-1"));
+    fireEvent.click(await screen.findByTestId("worker-cloud-remove-1"));
     expect(confirm).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith(
       "cloud_worker_remove",
       expect.anything(),
     );
     confirm.mockReturnValue(true);
-    fireEvent.click(screen.getByTestId("cloud-worker-remove-1"));
+    fireEvent.click(screen.getByTestId("worker-cloud-remove-1"));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("cloud_worker_remove", { id: 1 }),
     );

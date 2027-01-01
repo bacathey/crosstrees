@@ -278,23 +278,26 @@ export default function WorkerSetup({
                     ? workModel
                     : "work model not chosen yet"}
                 </span>{" "}
-                {peers.length > 0 && !localDisabled && (
-                  <button
-                    type="button"
-                    data-testid="worker-local-disable"
-                    onClick={() => void onToggleLocalWorker(false)}
-                  >
-                    Disable
-                  </button>
-                )}
-                {peers.length > 0 && localDisabled && (
-                  <button
-                    type="button"
-                    data-testid="worker-local-enable"
-                    onClick={() => void onToggleLocalWorker(true)}
-                  >
-                    Enable
-                  </button>
+                {peers.length > 0 && (
+                  <span className="worker-actions">
+                    {localDisabled ? (
+                      <button
+                        type="button"
+                        data-testid="worker-local-enable"
+                        onClick={() => void onToggleLocalWorker(true)}
+                      >
+                        Enable
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="worker-local-disable"
+                        onClick={() => void onToggleLocalWorker(false)}
+                      >
+                        Disable
+                      </button>
+                    )}
+                  </span>
                 )}
               </li>
               {localDisabled && peers.length > 0 && (
@@ -314,6 +317,15 @@ export default function WorkerSetup({
                   <span className="badge">cloud</span>{" "}
                   <span className="view-note">
                     {w.provider} · {w.model}
+                  </span>{" "}
+                  <span className="worker-actions">
+                    <button
+                      type="button"
+                      data-testid={`worker-cloud-remove-${w.id}`}
+                      onClick={() => void onRemoveCloud(w)}
+                    >
+                      Remove
+                    </button>
                   </span>
                 </li>
               ))}
@@ -335,53 +347,27 @@ export default function WorkerSetup({
                     <span className="worker-name">{n.node.label}</span>{" "}
                     <span className="badge">Crosstrees node</span>{" "}
                     <span className="view-note">{model}</span>{" "}
-                    <button
-                      type="button"
-                      data-testid={`worker-peer-remove-${n.node.id}`}
-                      onClick={() => void onRemovePeer(n)}
-                    >
-                      Remove
-                    </button>
+                    <span className="worker-actions">
+                      <button
+                        type="button"
+                        data-testid={`worker-peer-remove-${n.node.id}`}
+                        onClick={() => void onRemovePeer(n)}
+                      >
+                        Remove
+                      </button>
+                    </span>
                   </li>
                 );
               })}
             </ul>
-            <p className="view-note">
-              This machine is always the local worker — one worker per
-              machine, no pairing needed.
-            </p>
           </section>
 
           <section className="worker-section" data-testid="cloud-workers-section">
             <h3>Cloud models</h3>
             <p className="view-note">
-              Register a cloud provider endpoint to execute work. The API key is
-              stored locally on this machine.
+              Registered cloud models appear in Current workers above; the API
+              key stays on this machine.
             </p>
-            {cloudWorkers.length === 0 ? (
-              <p className="view-note">No cloud models registered.</p>
-            ) : (
-              <ul className="worker-list" data-testid="cloud-worker-list">
-                {cloudWorkers.map((w) => (
-                  <li key={w.id} className="worker-item" data-testid={`cloud-worker-${w.id}`}>
-                    <span className="worker-name">
-                      <strong>{w.label}</strong>{" "}
-                      <span className="badge">{w.provider}</span> {w.model}
-                    </span>
-                    <span className="view-note" title={w.base_url}>
-                      {w.base_url}
-                    </span>{" "}
-                    <button
-                      type="button"
-                      data-testid={`cloud-worker-remove-${w.id}`}
-                      onClick={() => void onRemoveCloud(w)}
-                    >
-                      Remove
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
             {!showCloudForm ? (
               <button
                 type="button"
@@ -495,25 +481,9 @@ export default function WorkerSetup({
               One worker per machine — a machine can never join its own fleet.
             </p>
 
-            <div data-testid="remote-paired">
-              {peers.length === 0 ? (
-                <p className="view-note">No remote nodes paired yet.</p>
-              ) : (
-                <ul className="worker-list" data-testid="peer-list">
-                  {peers.map((n) => (
-                    <li key={n.node.id} className="worker-item">
-                      <span className="worker-status">
-                        {n.connected ? "🟢" : "⚪"}
-                      </span>{" "}
-                      <span className="worker-name">{n.node.label}</span>{" "}
-                      {n.short_code !== null && (
-                        <span>code {n.short_code}</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            {peers.length === 0 && (
+              <p className="view-note">No remote nodes paired yet.</p>
+            )}
 
             {discovered.length > 0 && (
               <div data-testid="remote-discovered">

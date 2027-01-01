@@ -1475,6 +1475,14 @@ h1 {
   margin-top: 0.25rem;
 }
 
+/* Trailing per-row actions (Remove, Disable/Enable) sit flush right so
+   roster rows read: status · name · badge · model · [action]. */
+.worker-item .worker-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.5rem;
+}
+
 .worker-status {
   font-size: 1rem;
 }
