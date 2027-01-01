@@ -836,29 +836,98 @@ h1 {
   padding: 0.75rem;
 }
 
+/* Assistant-chat organization: your messages are right-aligned bubbles,
+   the coordinator's replies are plain text under a quiet speaker caption,
+   and model feedback (status line + model chips) lives in the composer
+   footer rather than scattered above the log. */
+.chat-msg {
+  margin: 0;
+  line-height: 1.45;
+  max-width: 85%;
+  white-space: pre-wrap;
+}
+
+.chat-you {
+  align-self: flex-end;
+  background: #1f2a3a;
+  border: 1px solid #30363d;
+  border-radius: 12px 12px 4px 12px;
+  padding: 0.5rem 0.75rem;
+  color: #e6edf3;
+}
+
+.chat-coordinator {
+  align-self: flex-start;
+  color: #e6edf3;
+}
+
+.chat-coordinator p {
+  margin: 0;
+}
+
+.chat-speaker {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8b949e;
+  margin-bottom: 0.15rem;
+}
+
 .chat-line {
   margin: 0;
   line-height: 1.45;
 }
 
-.chat-you { color: #e6edf3; }
-.chat-coordinator { color: #d2a8ff; }
 .chat-status { color: #8b949e; font-style: italic; }
 
+/* The composer: one box holding the input; the footer row carries the
+   live status, the model chips and Send together. */
 .chat-form {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
 }
 
-.chat-form textarea {
+.chat-composer {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem;
+}
+
+.chat-composer textarea {
   resize: vertical;
+  background: transparent;
+  border: none;
+}
+
+.chat-composer textarea:focus {
+  outline: none;
 }
 
 .chat-footer {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.chat-footer .chat-status {
+  flex: 1;
+  font-size: 0.83rem;
+}
+
+/* Model chip in the composer footer: names the model a step runs against,
+   Bionic-style, next to Send. */
+.composer-chip {
+  color: #8b949e;
+  font-size: 0.83rem;
+  font-family: ui-monospace, monospace;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  white-space: nowrap;
 }
 
 .model-indicator {

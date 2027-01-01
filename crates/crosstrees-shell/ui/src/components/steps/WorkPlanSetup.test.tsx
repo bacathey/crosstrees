@@ -3,11 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultRoute, invokeMock, order } from "../../testHelpers";
+import { resetSetupChat } from "../../setupChat";
 import WorkPlanSetup from "./WorkPlanSetup";
 
 beforeEach(() => {
   invokeMock.mockReset();
   localStorage.clear();
+  resetSetupChat();
   defaultRoute();
 });
 afterEach(cleanup);

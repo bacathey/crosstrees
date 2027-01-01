@@ -7,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import SetupChecklist from "./SetupChecklist";
 import { useRightPanel } from "./RightPanel";
 import type { SetupStep } from "./SetupChecklist";
+import { resetSetupChat } from "../setupChat";
 import ModelSetup from "./steps/ModelSetup";
 import WorkModelSetup from "./steps/WorkModelSetup";
 import WorkerSetup from "./steps/WorkerSetup";
@@ -36,6 +37,14 @@ export default function ProjectSetupWizard({
 }) {
   const [currentStep, setCurrentStep] = useState<SetupStep>("coordinator-model");
   const [completedSteps, setCompletedSteps] = useState<Set<SetupStep>>(new Set());
+
+  // The setup conversation (grilling → work plan) belongs to this project
+  // setup: it starts empty and is cleared when the wizard unmounts, so no
+  // thread ever bleeds into another project.
+  useEffect(() => {
+    resetSetupChat();
+    return () => resetSetupChat();
+  }, []);
 
   // The checklist lives in the docked right panel for as long as the wizard
   // is mounted; navigating steps keeps it in sync, unmounting clears it.

@@ -1,33 +1,29 @@
 // Step 5: Project grilling — the chat interface for describing the project.
 // The most "traditional chat window" moment of setup: the operator describes
 // the project, the coordinator shapes the answers into application
-// documentation. Finishing the conversation moves on to building the work
-// plan, the wizard's final step.
-import { useEffect, useRef, useState } from "react";
+// documentation. The transcript is the shared setup conversation, so the
+// same window carries into building the work plan — one conversation, not
+// two. Finishing the first exchange moves on to the wizard's final step.
+import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings, sendDirective } from "../../api";
 import { useCoordinatorStatus } from "../../coordinatorPresence";
-
-interface ChatLine {
-  role: "you" | "coordinator";
-  text: string;
-}
+import CoordinatorChat from "../CoordinatorChat";
+import { appendSetupChatLine } from "../../setupChat";
 
 export default function ProjectGrilling({
   onComplete,
 }: {
   onComplete: () => void;
 }) {
-  const [lines, setLines] = useState<ChatLine[]>([]);
-  const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
-  // The coordinator model the grilling runs against, for the page header.
+  // The coordinator model the grilling runs against — a chip in the
+  // composer footer, next to Send, where model feedback lives.
   const [modelLabel, setModelLabel] = useState<string | null>(null);
   // The live status line while the coordinator works (engine start, model
   // load, generation) — visible feedback instead of a frozen spinner.
   const statusText = useCoordinatorStatus(busy);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void (async () => {
@@ -43,20 +39,14 @@ export default function ProjectGrilling({
     })();
   }, []);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "nearest" });
-  }, [lines]);
-
-  const onSend = async () => {
-    const text = input.trim();
-    if (text === "" || busy || !configured) return;
+  const onSend = async (text: string) => {
+    if (busy || !configured) return;
     setBusy(true);
     setError(null);
-    setLines((prev) => [...prev, { role: "you", text }]);
-    setInput("");
+    appendSetupChatLine({ role: "you", text });
     try {
       const answer = await sendDirective(text);
-      setLines((prev) => [...prev, { role: "coordinator", text: answer }]);
+      appendSetupChatLine({ role: "coordinator", text: answer });
       // The conversation has begun: the grilling step is complete and the
       // wizard moves on to building the work plan from what was described.
       onComplete();
@@ -81,15 +71,9 @@ export default function ProjectGrilling({
   return (
     <div className="grilling-step">
       <p className="view-note">
-        <strong>Describe your project.</strong> The coordinator will ask questions and
-        shape your answers into the project's application docs. When the conversation
-        feels right, continue to building the work plan.
+        <strong>Describe your project.</strong> The conversation continues into
+        planning — the same window, one thread.
       </p>
-      {modelLabel !== null && (
-        <p className="view-note model-note" data-testid="grilling-model">
-          Coordinator model: <strong>{modelLabel}</strong>
-        </p>
-      )}
 
       {error !== null && (
         <p role="alert" className="error">
@@ -97,41 +81,22 @@ export default function ProjectGrilling({
         </p>
       )}
 
-      <div className="chat-log" data-testid="chat-log">
-        {lines.map((line, i) => (
-          <p key={i} className={`chat-line chat-${line.role}`}>
-            <strong>{line.role === "you" ? "You:" : "Coordinator:"}</strong> {line.text}
-          </p>
-        ))}
-        {busy && statusText !== null && (
-          <p className="chat-line chat-status" role="status" data-testid="chat-status">
-            {statusText}
-          </p>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      <form
-        className="chat-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSend();
-        }}
-      >
-        <textarea
-          aria-label="Message"
-          data-testid="chat-input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Describe the project you want to build…"
-          rows={3}
-        />
-        <div className="chat-footer">
-          <button type="submit" data-testid="chat-send" disabled={busy || input.trim() === ""}>
-            {busy ? "Thinking…" : "Send"}
-          </button>
-        </div>
-      </form>
+      <CoordinatorChat
+        logTestId="chat-log"
+        inputTestId="chat-input"
+        sendTestId="chat-send"
+        placeholder="Describe the project you want to build…"
+        busy={busy}
+        statusText={statusText}
+        chips={
+          modelLabel !== null ? (
+            <span className="composer-chip" data-testid="grilling-model">
+              {modelLabel}
+            </span>
+          ) : null
+        }
+        onSend={(text) => void onSend(text)}
+      />
     </div>
   );
 }

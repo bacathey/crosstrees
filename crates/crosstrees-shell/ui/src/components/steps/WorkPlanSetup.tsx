@@ -3,8 +3,9 @@
 // decomposes it into phases (milestones), features as small work orders,
 // with priorities, ordering and estimates — the data that populates the
 // project boards once implementation starts. Clarifying questions from the
-// build-out land in the same chat.
-import { useCallback, useEffect, useRef, useState } from "react";
+// build-out land in the same chat window the grilling used (shared setup
+// conversation) — the thread never breaks between the two steps.
+import { useCallback, useEffect, useState } from "react";
 import {
   approvePlan,
   fetchBoard,
@@ -18,20 +19,16 @@ import {
   type WorkOrderDetail,
 } from "../../api";
 import { useCoordinatorStatus } from "../../coordinatorPresence";
-
-interface ChatLine {
-  role: "you" | "coordinator";
-  text: string;
-}
+import CoordinatorChat from "../CoordinatorChat";
+import { appendSetupChatLine } from "../../setupChat";
 
 export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }) {
-  const [lines, setLines] = useState<ChatLine[]>([]);
-  const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   // The models this step runs against: the coordinator (planning) and, when
-  // a separate adversarial reviewer is chosen, the plan-review model.
+  // a separate adversarial reviewer is chosen, the plan-review model. Both
+  // show as chips in the composer footer where model feedback lives.
   const [modelLabel, setModelLabel] = useState<string | null>(null);
   const [reviewModel, setReviewModel] = useState<string | null>(null);
   // Control-plane state the step renders and gates on.
@@ -41,7 +38,6 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
   // The live status line while the coordinator works (engine start, model
   // load, generation).
   const statusText = useCoordinatorStatus(busy);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -66,8 +62,8 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
           setConfigured(true);
           setModelLabel(s.model.trim());
         }
-        // A separately chosen adversarial reviewer gets its own line; when
-        // the review runs on the coordinator's model the line is redundant.
+        // A separately chosen adversarial reviewer gets its own chip; when
+        // the review runs on the coordinator's model the chip is redundant.
         const r = await fetchReviewerSettings();
         if (r !== null && !r.uses_coordinator && r.model.trim() !== "") {
           setReviewModel(r.model.trim());
@@ -79,20 +75,14 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "nearest" });
-  }, [lines]);
-
-  const onSend = async () => {
-    const text = input.trim();
-    if (text === "" || busy || !configured) return;
+  const onSend = async (text: string) => {
+    if (busy || !configured) return;
     setBusy(true);
     setError(null);
-    setLines((prev) => [...prev, { role: "you", text }]);
-    setInput("");
+    appendSetupChatLine({ role: "you", text });
     try {
       const answer = await sendDirective(text);
-      setLines((prev) => [...prev, { role: "coordinator", text: answer }]);
+      appendSetupChatLine({ role: "coordinator", text: answer });
       // The build-out may have produced or revised plans, milestones and
       // orders: pull the latest state so the summary stays honest.
       await refresh();
@@ -137,28 +127,11 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
 
   return (
     <div className="workplan-step" data-testid="workplan-step">
-      <p className="view-note">
-        <strong>Build the work plan.</strong> The coordinator decomposes the project
-        into phases, features and ordered work items with priorities and estimates.
-        Questions along the way appear here as clarifications — answer them to steer
-        the plan.
-      </p>
-      {modelLabel !== null && (
-        <p className="view-note model-note" data-testid="workplan-model">
-          Coordinator model: <strong>{modelLabel}</strong>
-        </p>
-      )}
-      {reviewModel !== null && (
-        <p className="view-note model-note" data-testid="workplan-review-model">
-          Plan review model: <strong>{reviewModel}</strong>
-        </p>
-      )}
-
       <div data-testid="workplan-summary">
         {plan === null ? (
           <p className="view-note" data-testid="workplan-empty">
-            No plan yet. Describe priorities or constraints in the chat, or ask the
-            coordinator to build the plan from the project docs.
+            No plan yet. Ask the coordinator in the chat below to build the plan
+            from the project docs, or steer priorities and constraints.
           </p>
         ) : (
           <div className="workplan-plan-card">
@@ -200,45 +173,33 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
         </p>
       )}
 
-      <div className="chat-log" data-testid="workplan-chat-log">
-        {lines.map((line, i) => (
-          <p key={i} className={`chat-line chat-${line.role}`}>
-            <strong>{line.role === "you" ? "You:" : "Coordinator:"}</strong> {line.text}
-          </p>
-        ))}
-        {busy && statusText !== null && (
-          <p className="chat-line chat-status" role="status" data-testid="chat-status">
-            {statusText}
-          </p>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      <form
-        className="chat-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSend();
-        }}
-      >
-        <textarea
-          aria-label="Message"
-          data-testid="workplan-chat-input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Steer the work plan — priorities, ordering, estimates…"
-          rows={3}
-        />
-        <div className="chat-footer">
-          <button
-            type="submit"
-            data-testid="workplan-chat-send"
-            disabled={busy || input.trim() === ""}
-          >
-            {busy ? "Thinking…" : "Send"}
-          </button>
-        </div>
-      </form>
+      <CoordinatorChat
+        logTestId="workplan-chat-log"
+        inputTestId="workplan-chat-input"
+        sendTestId="workplan-chat-send"
+        placeholder="Steer the work plan — priorities, ordering, estimates…"
+        busy={busy}
+        statusText={statusText}
+        chips={
+          <>
+            {modelLabel !== null ? (
+              <span className="composer-chip" data-testid="workplan-model">
+                {modelLabel}
+              </span>
+            ) : null}
+            {reviewModel !== null ? (
+              <span
+                className="composer-chip"
+                data-testid="workplan-review-model"
+                title="Adversarial plan-review model"
+              >
+                review: {reviewModel}
+              </span>
+            ) : null}
+          </>
+        }
+        onSend={(text) => void onSend(text)}
+      />
 
       <div className="workplan-complete-row">
         {!canComplete && (

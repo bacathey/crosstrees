@@ -122,10 +122,13 @@ The same settings live later under **Coordinator → Coordinator model**.
 
 The fifth wizard step is a plain chat: describe the project, and the
 coordinator asks what it needs, shaping your answers into the project's
-application documentation. If the engine serving the coordination model is not
-running, crosstrees starts it for you when the conversation begins — and the
-chat shows what it is doing (starting the engine, loading the model,
-thinking) instead of going quiet.
+application documentation. Your messages are right-aligned bubbles; the
+coordinator's replies sit under a quiet caption, and the composer footer
+carries the coordination-model chip plus the live status line (starting the
+engine, loading the model, thinking) instead of going quiet. Grilling and
+planning share **one conversation in one window** — the thread never breaks
+between the two steps. If the engine serving the coordination model is not
+running, crosstrees starts it for you when the conversation begins.
 
 > A small CLI that prints the weather for a city, using a public API, with tests.
 

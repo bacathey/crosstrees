@@ -181,6 +181,11 @@ describe("App", () => {
     releaseChat("here is the plan skeleton");
     expect(await screen.findByTestId("workplan-step")).toBeTruthy();
     expect(await screen.findByText(/Step 6 of 6/)).toBeTruthy();
+    // One window, not two: the grilling exchange carries into the plan step —
+    // the same transcript, continued.
+    const planLog = screen.getByTestId("workplan-chat-log");
+    expect(planLog.textContent).toContain("a game engine with ECS");
+    expect(planLog.textContent).toContain("here is the plan skeleton");
     // The planning page names the planning model and the review model.
     expect(
       (screen.getByTestId("workplan-model")).textContent,
