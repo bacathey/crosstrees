@@ -11,3 +11,12 @@ export function modelNameFromPath(p: string): string {
   const dot = base.lastIndexOf(".");
   return dot > 0 ? base.slice(0, dot) : base;
 }
+
+// Long paths are elided in the middle for display (head…tail); the full
+// path stays available wherever the elided text is shown, e.g. as a
+// tooltip. Short paths pass through untouched.
+export function truncatePath(p: string, max = 56): string {
+  if (p.length <= max) return p;
+  const keep = Math.floor((max - 1) / 2);
+  return `${p.slice(0, keep)}…${p.slice(p.length - keep)}`;
+}

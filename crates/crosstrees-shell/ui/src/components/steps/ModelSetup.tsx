@@ -12,11 +12,12 @@ import {
   fetchOrchestratorSettings,
   getLocalEngine,
   probeModelEndpoint,
+  revealPathInFolder,
   saveOrchestratorSettings,
   setLocalEngine,
   type EngineKindKey,
 } from "../../api";
-import { modelNameFromPath } from "../../modelName";
+import { modelNameFromPath, truncatePath } from "../../modelName";
 import { ENGINE_LABELS, probeSummary } from "../../probe";
 import EngineSelector from "../EngineSelector";
 import LocalModelPicker from "../LocalModelPicker";
@@ -225,8 +226,22 @@ export default function ModelSetup({
             </span>
           </div>
           {isLocal && (
-            <p className="model-path-note" title={value.modelPath}>
-              {value.modelPath}
+            <p className="model-path-note" data-testid="coordinator-model-path">
+              <span title={value.modelPath}>
+                {truncatePath(value.modelPath)}
+              </span>{" "}
+              <button
+                type="button"
+                className="link-button"
+                data-testid="coordinator-open-folder"
+                onClick={() => {
+                  revealPathInFolder(value.modelPath).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
+              >
+                Open folder
+              </button>
             </p>
           )}
           {!isLocal && (

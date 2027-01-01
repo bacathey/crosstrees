@@ -249,6 +249,35 @@ describe("ModelSetup", () => {
     expect(verdict.textContent).toContain("connection refused");
   });
 
+  it("shows the model path truncated with a tooltip and an Open folder link", async () => {
+    const longPath =
+      "/home/operator/.cache/huggingface/hub/models--muse-glimmer/"
+      + "snapshots/abc/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf";
+    defaultRoute({
+      get_orchestrator_settings: async () => ({
+        provider: "openai" as const,
+        base_url: "http://127.0.0.1:8931/v1",
+        api_key: null,
+        model: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
+        model_path: longPath,
+      }),
+    });
+    render(<ModelSetup onComplete={() => {}} />);
+    const pathNote = await screen.findByTestId("coordinator-model-path");
+    // The visible text is elided; the full path stays in the tooltip.
+    const shown = pathNote.querySelector("[title]") as HTMLElement;
+    expect(shown.title).toBe(longPath);
+    expect(shown.textContent).toContain("…");
+    expect(pathNote.textContent).not.toContain(longPath);
+    // The link opens the file manager at the model's folder.
+    fireEvent.click(screen.getByTestId("coordinator-open-folder"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("reveal_path_in_folder", {
+        path: longPath,
+      }),
+    );
+  });
+
   it("Save refuses a custom engine with no endpoint URL (ADR 0029)", async () => {
     // A model is already configured but its base URL is empty (a custom
     // engine has no default): re-opening the form and saving must not

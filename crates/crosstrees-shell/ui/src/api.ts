@@ -1106,6 +1106,12 @@ export function detectEngineForModel(args: {
   return invoke<string | null>("detect_engine_for_model", { model: args.model });
 }
 
+/** Opens the file manager at a path's folder (the "Open folder" link
+ * beside model paths). */
+export function revealPathInFolder(path: string): Promise<void> {
+  return invoke<void>("reveal_path_in_folder", { path });
+}
+
 /** The operator's local-engine choice. */
 export function getLocalEngine(): Promise<LocalEngineChoice> {
   return invoke<LocalEngineChoice>("get_local_engine");

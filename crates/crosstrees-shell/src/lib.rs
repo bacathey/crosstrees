@@ -1272,6 +1272,23 @@ async fn set_local_engine(
     manager.set_local_engine_choice(&kind, port).await
 }
 
+/// Opens the file manager at a path's folder (Linux: `xdg-open` on the
+/// parent directory) — the "Open folder" link beside model paths. Errors
+/// when no file manager is available; the path itself is never touched.
+#[tauri::command]
+async fn reveal_path_in_folder(path: String) -> Result<(), String> {
+    let candidate = std::path::Path::new(&path);
+    let dir = candidate
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(candidate);
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open a file manager: {e}"))
+}
+
 /// Runs the Crosstrees desktop application.
 pub fn run() {
     tauri::Builder::default()
@@ -1380,6 +1397,7 @@ pub fn run() {
             stop_local_engine,
             check_engine_updates,
             detect_engine_for_model,
+            reveal_path_in_folder,
             get_local_engine,
             set_local_engine
         ])

@@ -168,6 +168,7 @@ export function defaultRoute(
     detect_engine_for_model: async () => null,
     get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
     set_local_engine: async () => null,
+    reveal_path_in_folder: async () => null,
     // project sandbox + execution levels (ADR 0028)
     execution_level: async () => "ask",
     set_execution_level: async () => null,

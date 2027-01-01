@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelNameFromPath } from "./modelName";
+import { modelNameFromPath, truncatePath } from "./modelName";
 
 describe("modelNameFromPath", () => {
   it("drops the final extension from the filename", () => {
@@ -39,5 +39,31 @@ describe("modelNameFromPath", () => {
   it("returns empty for empty input", () => {
     expect(modelNameFromPath("")).toBe("");
     expect(modelNameFromPath("   ")).toBe("");
+  });
+});
+
+describe("truncatePath", () => {
+  it("passes short paths through untouched", () => {
+    expect(truncatePath("/models/qwen3-coder.gguf")).toBe(
+      "/models/qwen3-coder.gguf",
+    );
+  });
+
+  it("elides the middle of long paths, keeping head and tail", () => {
+    const long =
+      "/home/operator/.cache/huggingface/hub/models--muse-glimmer/"
+      + "snapshots/abc/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf";
+    const t = truncatePath(long);
+    expect(t.length).toBeLessThanOrEqual(56);
+    expect(t).toContain("…");
+    expect(t.startsWith("/home/operator")).toBe(true);
+    expect(t.endsWith("Q4_K_XL.gguf")).toBe(true);
+  });
+
+  it("honours a custom maximum", () => {
+    // head of floor((12-1)/2)=5 chars, the ellipsis, tail of 5 chars.
+    const t = truncatePath("/very/long/path/to/model.gguf", 12);
+    expect(t).toBe("/very….gguf");
+    expect(t.length).toBeLessThanOrEqual(12);
   });
 });
