@@ -100,6 +100,9 @@ describe("App", () => {
     // work-plan step, where the coordinator's build-out populates phases
     // and orders. Completing that step opens the standard dashboard.
     let hasContent = false;
+    // The grilling directive resolves only when the test releases it, so
+    // the busy status line can be observed.
+    let releaseChat: (value: string) => void = () => {};
     defaultRoute({
       projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
       board: async () => [],
@@ -127,10 +130,11 @@ describe("App", () => {
         api_key: null,
         model: "test-model",
       }),
-      orchestrator_chat: async () => {
-        hasContent = true;
-        return "here is the plan skeleton";
-      },
+      orchestrator_chat: () =>
+        new Promise<string>((resolve) => {
+          hasContent = true;
+          releaseChat = resolve;
+        }),
     });
     render(<App />);
     expect(
@@ -146,7 +150,13 @@ describe("App", () => {
       target: { value: "a game engine with ECS" },
     });
     fireEvent.click(screen.getByTestId("chat-send"));
+    // While the directive is pending, the operator sees what the coordinator
+    // is doing (the engine picture reports nothing actionable here).
+    expect(
+      (await screen.findByTestId("chat-status")).textContent,
+    ).toContain("Thinking");
     // The grilling reply lands: the wizard advances to the work-plan step.
+    releaseChat("here is the plan skeleton");
     expect(await screen.findByTestId("workplan-step")).toBeTruthy();
     expect(await screen.findByText(/Step 6 of 6/)).toBeTruthy();
     // The build-out produced a plan with a phase: completion unlocks.

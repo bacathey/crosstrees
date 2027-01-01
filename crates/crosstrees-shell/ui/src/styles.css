@@ -835,6 +835,7 @@ h1 {
 
 .chat-you { color: #e6edf3; }
 .chat-coordinator { color: #d2a8ff; }
+.chat-status { color: #8b949e; font-style: italic; }
 
 .chat-form {
   display: flex;

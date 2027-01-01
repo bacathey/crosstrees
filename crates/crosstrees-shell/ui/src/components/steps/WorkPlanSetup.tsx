@@ -16,6 +16,7 @@ import {
   type PlanRow,
   type WorkOrderDetail,
 } from "../../api";
+import { useCoordinatorStatus } from "../../coordinatorPresence";
 
 interface ChatLine {
   role: "you" | "coordinator";
@@ -32,6 +33,9 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
   const [plan, setPlan] = useState<PlanRow | null>(null);
   const [milestones, setMilestones] = useState<MilestoneProgress[]>([]);
   const [orders, setOrders] = useState<WorkOrderDetail[]>([]);
+  // The live status line while the coordinator works (engine start, model
+  // load, generation).
+  const statusText = useCoordinatorStatus(busy);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
@@ -180,6 +184,11 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
             <strong>{line.role === "you" ? "You:" : "Coordinator:"}</strong> {line.text}
           </p>
         ))}
+        {busy && statusText !== null && (
+          <p className="chat-line chat-status" role="status" data-testid="chat-status">
+            {statusText}
+          </p>
+        )}
         <div ref={bottomRef} />
       </div>
 

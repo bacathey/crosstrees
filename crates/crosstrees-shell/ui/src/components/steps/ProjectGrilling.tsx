@@ -5,6 +5,7 @@
 // plan, the wizard's final step.
 import { useEffect, useRef, useState } from "react";
 import { fetchOrchestratorSettings, sendDirective } from "../../api";
+import { useCoordinatorStatus } from "../../coordinatorPresence";
 
 interface ChatLine {
   role: "you" | "coordinator";
@@ -21,6 +22,9 @@ export default function ProjectGrilling({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
+  // The live status line while the coordinator works (engine start, model
+  // load, generation) — visible feedback instead of a frozen spinner.
+  const statusText = useCoordinatorStatus(busy);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,6 +95,11 @@ export default function ProjectGrilling({
             <strong>{line.role === "you" ? "You:" : "Coordinator:"}</strong> {line.text}
           </p>
         ))}
+        {busy && statusText !== null && (
+          <p className="chat-line chat-status" role="status" data-testid="chat-status">
+            {statusText}
+          </p>
+        )}
         <div ref={bottomRef} />
       </div>
 

@@ -12,6 +12,7 @@ import {
   setLocalEngine,
   type EngineKindKey,
 } from "./api";
+import { useCoordinatorStatus } from "./coordinatorPresence";
 import EngineSelector from "./components/EngineSelector";
 import ModelProviderFields, {
   type ProviderFieldsValue,
@@ -27,6 +28,9 @@ export default function WelcomeChat() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The live status line while the coordinator works (engine start, model
+  // load, generation).
+  const statusText = useCoordinatorStatus(busy);
   // The coordinator's model (the indicator + the chat's brain).
   const [value, setValue] = useState<ProviderFieldsValue>({
     provider: "openai",
@@ -272,6 +276,11 @@ export default function WelcomeChat() {
                 <strong>{line.role === "you" ? "You:" : "Coordinator:"}</strong> {line.text}
               </p>
             ))}
+            {busy && statusText !== null && (
+              <p className="chat-line chat-status" role="status" data-testid="chat-status">
+                {statusText}
+              </p>
+            )}
             <div ref={bottomRef} />
           </div>
 
