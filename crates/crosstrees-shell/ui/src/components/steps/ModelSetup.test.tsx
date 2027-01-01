@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultRoute, invokeMock } from "../../testHelpers";
+import type { StepControl } from "../../stepControl";
 import ModelSetup from "./ModelSetup";
 
 // The native file dialog is stubbed so tests can "pick" a model file.
@@ -29,7 +30,7 @@ afterEach(cleanup);
 describe("ModelSetup", () => {
   it("presents a configured model as a clean, descriptive card", async () => {
     defaultRoute({ get_orchestrator_settings: async () => SETTINGS });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     const card = await screen.findByTestId("coordinator-model-card");
     expect(card.textContent).toContain("qwen3-coder");
     expect(screen.getByTestId("coordinator-model-kind").textContent).toBe("local");
@@ -43,7 +44,7 @@ describe("ModelSetup", () => {
       get_orchestrator_settings: async () => SETTINGS,
       detect_engine_for_model: async () => "ollama",
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     await screen.findByTestId("coordinator-model-card");
     await waitFor(() =>
       expect(screen.getByTestId("coordinator-model-kind").textContent).toBe(
@@ -57,7 +58,7 @@ describe("ModelSetup", () => {
 
   it("Change model re-opens the form prefilled with the current settings", async () => {
     defaultRoute({ get_orchestrator_settings: async () => SETTINGS });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("change-model"));
     // The card gives way to the form, prefilled from the saved settings
     // (local mode, with the model file shown).
@@ -86,7 +87,7 @@ describe("ModelSetup", () => {
         models: [{ id: "qwen3-coder", display_name: null }],
       }),
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("test-coordinator-model"));
     const verdict = await screen.findByTestId("coordinator-probe");
     expect(verdict.textContent).toContain("OpenAI-compatible interface detected");
@@ -100,7 +101,7 @@ describe("ModelSetup", () => {
   });
 
   it("the coordinator setup is local-only", async () => {
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     // No cloud/local choice buttons: the local picker is the entry point.
     expect(screen.queryByTestId("setup-cloud-model")).toBeNull();
     expect(screen.queryByTestId("setup-local-model")).toBeNull();
@@ -111,8 +112,17 @@ describe("ModelSetup", () => {
 
   it("choosing a file names the model by its stem and saves it as local", async () => {
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    let completed = false;
-    render(<ModelSetup onComplete={() => (completed = true)} />);
+    // Saving does not navigate: it readies the step, and the footer Next
+    // carries the operator past it.
+    let control: StepControl | null = null;
+    render(<ModelSetup onControl={(c) => (control = c)} />);
+    // Before a model is saved the footer Next is parked with a hint.
+    await waitFor(() =>
+      expect(control).toEqual({
+        ready: false,
+        hint: "Save a coordination model to continue.",
+      }),
+    );
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
     fireEvent.click(screen.getByTestId("save-model-config"));
@@ -127,7 +137,7 @@ describe("ModelSetup", () => {
         }),
       ),
     );
-    expect(completed).toBe(true);
+    await waitFor(() => expect(control?.ready).toBe(true));
   });
 
   it("save probes best-effort and stores the detected interface", async () => {
@@ -141,7 +151,7 @@ describe("ModelSetup", () => {
       }),
     });
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
     fireEvent.click(screen.getByTestId("save-model-config"));
@@ -160,7 +170,7 @@ describe("ModelSetup", () => {
       },
     });
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
     fireEvent.click(screen.getByTestId("save-model-config"));
@@ -207,7 +217,7 @@ describe("ModelSetup", () => {
         },
       ],
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     const selector = await screen.findByTestId("engine-selector");
     expect(selector.textContent).toContain("Ollama");
     expect(selector.textContent).toContain("0.14.5");
@@ -238,7 +248,7 @@ describe("ModelSetup", () => {
       }),
     });
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
     // The picker's Test button is the form's Test: an unhealthy endpoint is
@@ -262,7 +272,7 @@ describe("ModelSetup", () => {
         model_path: longPath,
       }),
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     const pathNote = await screen.findByTestId("coordinator-model-path");
     // The visible text is elided; the full path stays in the tooltip.
     const shown = pathNote.querySelector("[title]") as HTMLElement;
@@ -291,7 +301,7 @@ describe("ModelSetup", () => {
         model_path: "/models/qwen3-coder.gguf",
       }),
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("change-model"));
     fireEvent.click(await screen.findByLabelText("Engine Custom endpoint"));
     // The endpoint URL field appears and starts empty.
@@ -318,7 +328,7 @@ describe("ModelSetup", () => {
         model_path: "/models/qwen3-coder.gguf",
       }),
     });
-    render(<ModelSetup onComplete={() => {}} />);
+    render(<ModelSetup />);
     fireEvent.click(await screen.findByTestId("change-model"));
     fireEvent.click(await screen.findByLabelText("Engine Custom endpoint"));
     // The endpoint URL field is prefilled from the saved settings.

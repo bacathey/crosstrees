@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultRoute, invokeMock } from "../../testHelpers";
+import type { StepControl } from "../../stepControl";
 import WorkModelSetup from "./WorkModelSetup";
 
 // The native file dialog is stubbed so tests can "pick" a model file.
@@ -24,12 +25,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// The step reports its gate to the wizard's footer navigation; tests capture
+// the latest report to assert on ready/hint and to run the persist side
+// effect the same way the footer Next does.
+function renderWithControl() {
+  const state: { control: StepControl | null } = { control: null };
+  render(<WorkModelSetup onControl={(c) => (state.control = c)} />);
+  return state;
+}
+
 describe("WorkModelSetup", () => {
   it("offers a different model when a first-class engine hosts it", async () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
     });
-    render(<WorkModelSetup onComplete={() => {}} />);
+    render(<WorkModelSetup />);
     const radio = await screen.findByTestId("work-model-radio");
     await waitFor(() =>
       expect((radio as HTMLInputElement).disabled).toBe(false),
@@ -44,25 +54,27 @@ describe("WorkModelSetup", () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
     });
-    render(<WorkModelSetup onComplete={() => {}} />);
+    const state = renderWithControl();
     fireEvent.click(await screen.findByTestId("work-model-radio"));
     // The source toggle appears; the local file picker is the default.
     expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
     expect(screen.getByTestId("work-model-source-cloud")).toBeTruthy();
-    // Choosing the cloud stub parks Continue with guidance.
+    // Choosing the cloud stub parks the footer Next with guidance.
     fireEvent.click(screen.getByTestId("work-model-source-cloud"));
     expect(
       (await screen.findByTestId("work-model-cloud-stub")).textContent,
     ).toContain("coming soon");
-    const cont = screen.getByTestId("work-model-continue");
-    await waitFor(() => expect((cont as HTMLButtonElement).disabled).toBe(true));
-    expect(document.body.textContent).toContain(
+    await waitFor(() =>
+      expect(state.control?.ready).toBe(false),
+    );
+    expect(state.control?.hint).toContain(
       "Cloud work endpoints are coming soon",
     );
-    // Back to the local file: Continue stays parked until a file is chosen.
+    // Back to the local file: Next stays parked until a file is chosen.
     fireEvent.click(screen.getByTestId("work-model-source-file"));
     expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
-    await waitFor(() => expect((cont as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(state.control?.ready).toBe(false));
+    expect(state.control?.hint).toContain("Choose a model file to continue.");
   });
 
   it("blocks a different local model on a custom engine (ADR 0029)", async () => {
@@ -71,7 +83,7 @@ describe("WorkModelSetup", () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "custom", port: null }),
     });
-    render(<WorkModelSetup onComplete={() => {}} />);
+    render(<WorkModelSetup />);
     const radio = await screen.findByTestId("work-model-radio");
     await waitFor(() =>
       expect((radio as HTMLInputElement).disabled).toBe(true),
@@ -79,7 +91,7 @@ describe("WorkModelSetup", () => {
     expect(document.body.textContent).toContain("run console");
   });
 
-  it("persists the coordinator reviewer sentinel on continue (ADR 0033)", async () => {
+  it("persists the coordinator reviewer sentinel when the footer advances (ADR 0033)", async () => {
     defaultRoute({
       get_orchestrator_settings: async () => ({
         provider: "openai",
@@ -89,29 +101,28 @@ describe("WorkModelSetup", () => {
         model_path: null,
       }),
     });
-    let completed = false;
-    render(<WorkModelSetup onComplete={() => (completed = true)} />);
-    fireEvent.click(await screen.findByTestId("work-model-continue"));
+    const state = renderWithControl();
+    await waitFor(() => expect(state.control?.ready).toBe(true));
+    // The footer Next runs the step's persist side effect on advance.
+    state.control?.onAdvance?.();
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
         "set_adversarial_settings",
         expect.objectContaining({ model: "coordinator" }),
       ),
     );
-    expect(completed).toBe(true);
   });
 
-  it("a separate reviewer model needs a file before continue", async () => {
-    render(<WorkModelSetup onComplete={() => {}} />);
+  it("a separate reviewer model needs a file before the footer advances", async () => {
+    const state = renderWithControl();
     const radio = await screen.findByLabelText(
       /Use a different model for review/i,
     );
     fireEvent.click(radio);
-    // The picker appears and continue is blocked until a file is chosen.
+    // The picker appears and Next stays parked until a file is chosen.
     expect(await screen.findByTestId("local-model-picker")).toBeTruthy();
-    const cont = screen.getByTestId("work-model-continue");
-    await waitFor(() => expect((cont as HTMLButtonElement).disabled).toBe(true));
-    expect(document.body.textContent).toContain("reviewer model file");
+    await waitFor(() => expect(state.control?.ready).toBe(false));
+    expect(state.control?.hint).toContain("reviewer model file");
   });
 
   it("the different-model card tests a picked file against the local engine", async () => {
@@ -120,7 +131,7 @@ describe("WorkModelSetup", () => {
       detect_engine_for_model: async () => "llama_cpp",
     });
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    render(<WorkModelSetup onComplete={() => {}} />);
+    render(<WorkModelSetup />);
     fireEvent.click(await screen.findByTestId("work-model-radio"));
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
@@ -145,7 +156,7 @@ describe("WorkModelSetup", () => {
       get_local_engine: async () => ({ kind: "ollama", port: 11434 }),
     });
     openMock.mockResolvedValue("/models/reviewer.gguf");
-    render(<WorkModelSetup onComplete={() => {}} />);
+    render(<WorkModelSetup />);
     const radio = await screen.findByLabelText(
       /Use a different model for review/i,
     );
@@ -164,7 +175,7 @@ describe("WorkModelSetup", () => {
     await screen.findByTestId("local-model-tested");
   });
 
-  it("a failed test does not block Continue (gating stays file-only)", async () => {
+  it("a failed test does not block advancing (gating stays file-only)", async () => {
     defaultRoute({
       get_local_engine: async () => ({ kind: "llama_cpp", port: 8931 }),
       probe_model_endpoint: async () => ({
@@ -176,23 +187,24 @@ describe("WorkModelSetup", () => {
       }),
     });
     openMock.mockResolvedValue("/models/qwen3-coder.gguf");
-    let completed = false;
-    render(<WorkModelSetup onComplete={() => (completed = true)} />);
+    const state = renderWithControl();
     fireEvent.click(await screen.findByTestId("work-model-radio"));
     fireEvent.click(await screen.findByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
     fireEvent.click(screen.getByTestId("test-local-model"));
     const probe = await screen.findByTestId("local-model-probe");
     await waitFor(() => expect(probe.textContent).toContain("✗"));
-    // The tested checkmark is absent, but the file choice stands and
-    // Continue remains available.
+    // The tested checkmark is absent, but the file choice stands and the
+    // footer stays ready to advance.
     expect(screen.queryByTestId("local-model-tested")).toBeNull();
-    const cont = screen.getByTestId("work-model-continue");
+    await waitFor(() => expect(state.control?.ready).toBe(true));
+    state.control?.onAdvance?.();
     await waitFor(() =>
-      expect((cont as HTMLButtonElement).disabled).toBe(false),
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_adversarial_settings",
+        expect.anything(),
+      ),
     );
-    fireEvent.click(cont);
-    expect(completed).toBe(true);
   });
 
   it("preselects a saved separate reviewer (ADR 0033)", async () => {
@@ -206,7 +218,7 @@ describe("WorkModelSetup", () => {
         uses_coordinator: false,
       }),
     });
-    render(<WorkModelSetup onComplete={() => {}} />);
+    render(<WorkModelSetup />);
     const radio = await screen.findByLabelText(
       /Use a different model for review/i,
     );

@@ -3,7 +3,7 @@
 // outbound-only) or email (ADR 0032, SMTP relay) — and only that channel's
 // details are shown, keeping the step to a chooser plus one panel. Key
 // events (approvals, review gates, clarification questions, plan approvals)
-// are pushed to whatever is connected. The step stays optional — Continue
+// are pushed to whatever is connected. The step stays optional — Next
 // works with or without a channel, and the checklist keeps it reachable.
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -25,11 +25,7 @@ import {
 
 type Channel = "telegram" | "webhook" | "email";
 
-export default function NotificationSetup({
-  onComplete,
-}: {
-  onComplete: () => void;
-}) {
+export default function NotificationSetup() {
   // No channel is preselected: the step opens on the chooser, and a channel's
   // details appear only once it is picked.
   const [channel, setChannel] = useState<Channel | null>(null);
@@ -295,14 +291,6 @@ export default function NotificationSetup({
           onStatus={setEmStatus}
         />
       )}
-
-      <button
-        type="button"
-        data-testid="notification-continue"
-        onClick={onComplete}
-      >
-        Continue
-      </button>
     </div>
   );
 }

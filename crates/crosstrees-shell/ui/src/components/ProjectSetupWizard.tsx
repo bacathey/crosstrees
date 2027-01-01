@@ -3,11 +3,12 @@
 // current step's UI, forward/back navigation lives in the footer, and the
 // checklist docks in the app's right panel (where it acts as clickable
 // navigation and remembers where you are).
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import SetupChecklist from "./SetupChecklist";
 import { useRightPanel } from "./RightPanel";
 import type { SetupStep } from "./SetupChecklist";
 import { resetSetupChat } from "../setupChat";
+import type { StepControl } from "../stepControl";
 import ModelSetup from "./steps/ModelSetup";
 import WorkModelSetup from "./steps/WorkModelSetup";
 import WorkerSetup from "./steps/WorkerSetup";
@@ -37,6 +38,12 @@ export default function ProjectSetupWizard({
 }) {
   const [currentStep, setCurrentStep] = useState<SetupStep>("coordinator-model");
   const [completedSteps, setCompletedSteps] = useState<Set<SetupStep>>(new Set());
+  // The current step's report to the footer navigation (ready / hint /
+  // advance side effects). Step pages render no Continue buttons of their
+  // own — the footer Next is the only forward control, and it honors the
+  // step's gate.
+  const [control, setControl] = useState<StepControl | null>(null);
+  const handleControl = useCallback((c: StepControl | null) => setControl(c), []);
 
   // The setup conversation (grilling → work plan) belongs to this project
   // setup: it starts empty and is cleared when the wizard unmounts, so no
@@ -54,7 +61,7 @@ export default function ProjectSetupWizard({
       <SetupChecklist
         currentStep={currentStep}
         completedSteps={completedSteps}
-        onStepClick={(stepId) => setCurrentStep(stepId as SetupStep)}
+        onStepClick={(stepId) => goToStep(stepId as SetupStep)}
       />,
     );
   }, [currentStep, completedSteps, setSetupSection]);
@@ -64,16 +71,27 @@ export default function ProjectSetupWizard({
   const canGoBack = currentStepIndex > 0;
   const canGoForward = currentStepIndex < STEPS.length - 1;
 
+  // Every navigation clears the outgoing step's control report; the incoming
+  // step registers its own (if it gates at all).
+  const goToStep = (step: SetupStep) => {
+    setControl(null);
+    setCurrentStep(step);
+  };
+
   const goBack = () => {
     if (canGoBack) {
-      setCurrentStep(STEPS[currentStepIndex - 1].id);
+      goToStep(STEPS[currentStepIndex - 1].id);
     }
   };
 
   const goForward = () => {
-    if (canGoForward) {
-      setCurrentStep(STEPS[currentStepIndex + 1].id);
-    }
+    if (!canGoForward) return;
+    // A step that is not ready parks Next; its hint explains why in the footer.
+    if (control !== null && !control.ready) return;
+    // Passing a step runs whatever it needs persisted (e.g. the work-model
+    // choice), then marks it complete and advances.
+    control?.onAdvance?.();
+    markComplete(currentStep);
   };
 
   const markComplete = (step: SetupStep) => {
@@ -83,11 +101,12 @@ export default function ProjectSetupWizard({
     // final step ends the wizard.
     const idx = STEPS.findIndex((s) => s.id === step);
     if (idx === STEPS.length - 1) {
+      setControl(null);
       onComplete?.();
       return;
     }
     if (idx >= 0) {
-      setCurrentStep(STEPS[idx + 1].id);
+      goToStep(STEPS[idx + 1].id);
     }
   };
 
@@ -105,17 +124,13 @@ export default function ProjectSetupWizard({
 
         <div className="wizard-step-content">
           {currentStep === "coordinator-model" && (
-            <ModelSetup onComplete={() => markComplete("coordinator-model")} />
+            <ModelSetup onControl={handleControl} />
           )}
           {currentStep === "work-model" && (
-            <WorkModelSetup onComplete={() => markComplete("work-model")} />
+            <WorkModelSetup onControl={handleControl} />
           )}
-          {currentStep === "workers" && (
-            <WorkerSetup onComplete={() => markComplete("workers")} />
-          )}
-          {currentStep === "notifications" && (
-            <NotificationSetup onComplete={() => markComplete("notifications")} />
-          )}
+          {currentStep === "workers" && <WorkerSetup />}
+          {currentStep === "notifications" && <NotificationSetup />}
           {currentStep === "grilling" && (
             <ProjectGrilling onComplete={() => markComplete("grilling")} />
           )}
@@ -134,12 +149,17 @@ export default function ProjectSetupWizard({
           >
             ← Back
           </button>
+          {control !== null && !control.ready && control.hint !== undefined && (
+            <span className="wizard-hint view-note" data-testid="wizard-hint">
+              {control.hint}
+            </span>
+          )}
           <button
             type="button"
             className="wizard-nav-button wizard-nav-primary"
             data-testid="wizard-next"
             onClick={goForward}
-            disabled={!canGoForward}
+            disabled={!canGoForward || (control !== null && !control.ready)}
           >
             Next →
           </button>

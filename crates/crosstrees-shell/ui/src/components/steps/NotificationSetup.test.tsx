@@ -12,7 +12,7 @@ afterEach(cleanup);
 
 describe("NotificationSetup", () => {
   it("opens on the channel chooser and shows details only after a pick", async () => {
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     expect(await screen.findByTestId("channel-picker")).toBeTruthy();
     expect(screen.getByTestId("channel-telegram")).toBeTruthy();
     expect(screen.getByTestId("channel-webhook")).toBeTruthy();
@@ -41,7 +41,7 @@ describe("NotificationSetup", () => {
         error: null,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     expect((await screen.findByTestId("channel-state-telegram")).textContent).toBe(
       "connected",
     );
@@ -54,7 +54,7 @@ describe("NotificationSetup", () => {
   });
 
   it("shows the BotFather setup instructions when no channel is configured", async () => {
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-telegram"));
     expect(await screen.findByTestId("telegram-setup")).toBeTruthy();
     expect(screen.getByText(/@BotFather/)).toBeTruthy();
@@ -83,7 +83,7 @@ describe("NotificationSetup", () => {
         error: null,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-telegram"));
     const card = await screen.findByTestId("telegram-status");
     expect(card.textContent).toContain("@my_ct_bot");
@@ -101,7 +101,7 @@ describe("NotificationSetup", () => {
         error: null,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-telegram"));
     const card = await screen.findByTestId("telegram-status");
     expect(card.textContent).toContain("/start");
@@ -114,15 +114,13 @@ describe("NotificationSetup", () => {
         throw new Error("token rejected — getMe: Unauthorized");
       },
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-telegram"));
     fireEvent.change(await screen.findByTestId("telegram-token-input"), {
       target: { value: "bad-token" },
     });
     fireEvent.click(screen.getByTestId("telegram-connect"));
     expect(await screen.findByTestId("telegram-error")).toBeTruthy();
-    // The step remains continuable regardless.
-    fireEvent.click(screen.getByTestId("notification-continue"));
   });
 
   it("offers the webhook form and saves an endpoint", async () => {
@@ -136,7 +134,7 @@ describe("NotificationSetup", () => {
         last_delivered_id: null,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-webhook"));
     expect(await screen.findByTestId("webhook-form")).toBeTruthy();
     // Save stays disabled until a URL is typed.
@@ -165,7 +163,7 @@ describe("NotificationSetup", () => {
         last_delivered_id: 4,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-webhook"));
     const card = await screen.findByTestId("webhook-status");
     expect(card.textContent).toContain("relay.example");
@@ -181,14 +179,13 @@ describe("NotificationSetup", () => {
         throw new Error("webhook url must be an http:// or https:// address");
       },
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-webhook"));
     fireEvent.change(await screen.findByTestId("webhook-url-input"), {
       target: { value: "gopher://nope" },
     });
     fireEvent.click(screen.getByTestId("webhook-save"));
     expect(await screen.findByTestId("webhook-error")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("notification-continue"));
   });
 
   it("offers the email form and saves a relay configuration", async () => {
@@ -204,7 +201,7 @@ describe("NotificationSetup", () => {
         last_delivered_id: null,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-email"));
     expect(await screen.findByTestId("email-form")).toBeTruthy();
     // Save stays disabled until the three required fields are filled.
@@ -238,7 +235,7 @@ describe("NotificationSetup", () => {
         last_delivered_id: 12,
       }),
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-email"));
     const card = await screen.findByTestId("email-status");
     expect(card.textContent).toContain("credentials set");
@@ -255,7 +252,7 @@ describe("NotificationSetup", () => {
         throw new Error("from address must look like an email address");
       },
     });
-    render(<NotificationSetup onComplete={() => {}} />);
+    render(<NotificationSetup />);
     fireEvent.click(await screen.findByTestId("channel-email"));
     fireEvent.change(await screen.findByTestId("email-host-input"), {
       target: { value: "localhost" },
@@ -268,6 +265,5 @@ describe("NotificationSetup", () => {
     });
     fireEvent.click(screen.getByTestId("email-save"));
     expect(await screen.findByTestId("email-error")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("notification-continue"));
   });
 });

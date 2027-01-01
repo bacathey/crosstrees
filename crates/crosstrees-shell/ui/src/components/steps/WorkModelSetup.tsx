@@ -4,7 +4,7 @@
 // surfaces consume, so dispatched work runs on the confirmed models. Local
 // models are named by their file (filename minus extension), shown beside
 // its path.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   fetchOrchestratorSettings,
   fetchReviewerSettings,
@@ -14,6 +14,7 @@ import {
 } from "../../api";
 import { loadRunSettings, saveRunSettings } from "../../runSettings";
 import { modelNameFromPath } from "../../modelName";
+import type { OnControl } from "../../stepControl";
 import LocalModelPicker from "../LocalModelPicker";
 
 /** The base URL a local engine serves on (ADR 0029). */
@@ -22,9 +23,9 @@ function engineBaseUrl(port: number | null): string {
 }
 
 export default function WorkModelSetup({
-  onComplete,
+  onControl,
 }: {
-  onComplete: () => void;
+  onControl?: OnControl;
 }) {
   // The coordinator's model: name + (when local) file path.
   const [coordinator, setCoordinator] = useState<{
@@ -85,7 +86,9 @@ export default function WorkModelSetup({
     })();
   }, []);
 
-  const handleContinue = () => {
+  // Running when the footer Next carries the operator past this step: the
+  // choices persist where their consuming surfaces read them.
+  const persistChoice = () => {
     // Persist the choice where the run console reads it, keeping the
     // repository path and executor selection intact.
     const prev = loadRunSettings();
@@ -114,7 +117,6 @@ export default function WorkModelSetup({
         cliArgs: prev?.cliArgs ?? "",
       });
     }
-    onComplete();
     // The adversarial reviewer choice (ADR 0033) persists in settings the
     // review-launch surfaces consume; "same" is the coordinator sentinel.
     // Saved in the background so the wizard never stalls on it.
@@ -147,10 +149,36 @@ export default function WorkModelSetup({
   // this step has no field for that URL — so a different local model needs a
   // first-class engine (ADR 0029).
   const localBlocked = engineKind === "custom";
-  // The cloud source is a UI stub for now: selecting it parks Continue.
+  // The cloud source is a UI stub for now: selecting it parks Next.
   const cloudSelected = choice === "different" && source === "cloud";
   const localNeedsFile = choice === "different" && source === "file" && localPath === "";
   const reviewerNeedsFile = reviewerChoice === "local" && reviewerPath === "";
+  const blocked =
+    localNeedsFile ||
+    cloudSelected ||
+    (choice === "different" && localBlocked) ||
+    reviewerNeedsFile;
+
+  // The step reports its gate to the footer: Next stays parked (with an
+  // explanation) until a complete, persistable choice exists. The persist
+  // function is read through a ref so the report only changes when the gate
+  // itself changes.
+  const persistRef = useRef(persistChoice);
+  persistRef.current = persistChoice;
+  useEffect(() => {
+    onControl?.({
+      ready: !blocked,
+      hint: localNeedsFile
+        ? "Choose a model file to continue."
+        : cloudSelected
+          ? "Cloud work endpoints are coming soon — choose a local model file, or keep the coordinator's model."
+          : reviewerNeedsFile
+            ? "Choose a reviewer model file, or keep the coordinator's model."
+            : undefined,
+      onAdvance: () => persistRef.current(),
+    });
+  }, [blocked, localNeedsFile, cloudSelected, reviewerNeedsFile, onControl]);
+  useEffect(() => () => onControl?.(null), [onControl]);
 
   return (
     <div className="work-model-step">
@@ -302,37 +330,6 @@ export default function WorkModelSetup({
             </div>
           )}
         </div>
-      </div>
-
-      <div className="step-actions">
-        <button
-          type="button"
-          className="primary-button"
-          data-testid="work-model-continue"
-          onClick={handleContinue}
-          disabled={
-            localNeedsFile ||
-            cloudSelected ||
-            (choice === "different" && localBlocked) ||
-            reviewerNeedsFile
-          }
-        >
-          Continue →
-        </button>
-        {localNeedsFile && (
-          <span className="view-note">Choose a model file to continue.</span>
-        )}
-        {cloudSelected && (
-          <span className="view-note">
-            Cloud work endpoints are coming soon — choose a local model file, or
-            keep the coordinator's model.
-          </span>
-        )}
-        {reviewerNeedsFile && (
-          <span className="view-note">
-            Choose a reviewer model file, or keep the coordinator's model.
-          </span>
-        )}
       </div>
     </div>
   );

@@ -3,7 +3,7 @@
 // worker). Three kinds of worker show up in the roster: this machine
 // (local), cloud model endpoints (the cloud worker registry), and remote
 // Crosstrees nodes (paired via LAN discovery, a one-time pairing token, or
-// manual identity entry). Everything here is optional — Continue proceeds
+// manual identity entry). Everything here is optional — Next proceeds
 // with whatever is configured.
 import { useCallback, useEffect, useState } from "react";
 import { loadRunSettings } from "../../runSettings";
@@ -29,11 +29,7 @@ import {
   type ProviderKind,
 } from "../../api";
 
-export default function WorkerSetup({
-  onComplete,
-}: {
-  onComplete: () => void;
-}) {
+export default function WorkerSetup() {
   const [peers, setPeers] = useState<FleetNodeSummary[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredNode[]>([]);
   const [tokens, setTokens] = useState<PairTokenInfo[]>([]);
@@ -246,7 +242,7 @@ export default function WorkerSetup({
       <p className="view-note">
         <strong>Setup additional workers.</strong> Work executes on this
         machine and any workers you add here. Everything is optional —
-        Continue proceeds either way.
+        Next proceeds either way.
       </p>
 
       {loading ? (
@@ -613,17 +609,6 @@ export default function WorkerSetup({
 
         </>
       )}
-
-      <div className="step-actions">
-        <button
-          type="button"
-          className="primary-button"
-          data-testid="worker-setup-continue"
-          onClick={onComplete}
-        >
-          Continue →
-        </button>
-      </div>
     </div>
   );
 }

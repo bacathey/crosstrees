@@ -19,6 +19,7 @@ import {
 } from "../../api";
 import { modelNameFromPath, truncatePath } from "../../modelName";
 import { ENGINE_LABELS, probeSummary } from "../../probe";
+import type { OnControl } from "../../stepControl";
 import EngineSelector from "../EngineSelector";
 import LocalModelPicker from "../LocalModelPicker";
 import { type ProviderFieldsValue } from "../ModelProviderFields";
@@ -30,9 +31,9 @@ function engineBaseUrl(kind: EngineKindKey, port: number | null): string {
 }
 
 export default function ModelSetup({
-  onComplete,
+  onControl,
 }: {
-  onComplete: () => void;
+  onControl?: OnControl;
 }) {
   const [value, setValue] = useState<ProviderFieldsValue>({
     provider: "openai",
@@ -104,6 +105,20 @@ export default function ModelSetup({
   const patch = (p: Partial<ProviderFieldsValue>) =>
     setValue((prev) => ({ ...prev, ...p }));
 
+  // The footer Next carries the operator past this step once a coordination
+  // model is configured; until then it is parked with an explanation.
+  useEffect(() => {
+    onControl?.(
+      configured
+        ? { ready: true }
+        : {
+            ready: false,
+            hint: "Save a coordination model to continue.",
+          },
+    );
+  }, [configured, onControl]);
+  useEffect(() => () => onControl?.(null), [onControl]);
+
   const isLocal = value.modelPath.trim() !== "";
 
   /** The base URL the current local configuration resolves to. */
@@ -163,7 +178,6 @@ export default function ModelSetup({
       });
       setConfigured(true);
       setShowModelSetup(false);
-      onComplete();
     } catch (e) {
       setError(String(e));
     }
@@ -275,11 +289,6 @@ export default function ModelSetup({
             </button>
           </div>
         </div>
-        <div className="step-actions">
-          <button type="button" className="primary-button" onClick={onComplete}>
-            Continue →
-          </button>
-        </div>
       </div>
     );
   }
@@ -352,7 +361,7 @@ export default function ModelSetup({
             data-testid="save-model-config"
             disabled={value.modelPath.trim() === ""}
           >
-            Save & Continue
+            Save model
           </button>
         </div>
       </form>

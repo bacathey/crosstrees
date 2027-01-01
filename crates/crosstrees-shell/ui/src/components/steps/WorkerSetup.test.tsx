@@ -48,14 +48,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("WorkerSetup", () => {
-  it("always shows this machine as the local worker and lets the operator continue", async () => {
-    render(<WorkerSetup onComplete={() => {}} />);
+  it("always shows this machine as the local worker", async () => {
+    render(<WorkerSetup />);
     const roster = await screen.findByTestId("worker-roster");
     expect(roster.textContent).toContain("This machine");
     expect(screen.getByText(/No remote nodes paired yet/)).toBeTruthy();
     // The roster is the single listing: cloud and peer rows live there too,
-    // not in duplicated per-section lists.
-    fireEvent.click(screen.getByTestId("worker-setup-continue"));
+    // not in duplicated per-section lists. The step is optional: the footer
+    // Next carries the operator past it with whatever is configured.
   });
 
   it("lists every worker kind in the roster with its model and type", async () => {
@@ -95,7 +95,7 @@ describe("WorkerSetup", () => {
         },
       ],
     });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     await screen.findByTestId("worker-roster");
     const local = screen.getByTestId("worker-local");
     expect(local.textContent).toContain("This machine");
@@ -130,7 +130,7 @@ describe("WorkerSetup", () => {
         return 1;
       },
     });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
 
     fireEvent.click(await screen.findByTestId("add-cloud-model"));
     fireEvent.change(screen.getByTestId("cloud-base-url"), {
@@ -164,7 +164,7 @@ describe("WorkerSetup", () => {
   });
 
   it("health-checks the endpoint before the operator commits", async () => {
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("add-cloud-model"));
     fireEvent.change(screen.getByTestId("cloud-base-url"), {
       target: { value: "https://api.example.test/v1" },
@@ -191,7 +191,7 @@ describe("WorkerSetup", () => {
         },
       ],
     });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     const pairBtn = await screen.findByTestId(
       `pair-discovered-${"a".repeat(64)}`,
     );
@@ -208,14 +208,14 @@ describe("WorkerSetup", () => {
   });
 
   it("issues a WAN pairing token with the command to paste on the peer", async () => {
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("issue-pair-token"));
     expect(await screen.findByTestId("pair-token-value-abcd1234ef567890")).toBeTruthy();
     expect(screen.getByText(/--pair-token abcd1234ef567890/)).toBeTruthy();
   });
 
   it("manual pairing stays disabled until label, node id and endpoint are filled", async () => {
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("show-manual-pair"));
     const submit = screen.getByTestId("pair-submit");
     expect((submit as HTMLButtonElement).disabled).toBe(true);
@@ -241,7 +241,7 @@ describe("WorkerSetup", () => {
 
   it("keeps the local worker always-on while only cloud workers exist", async () => {
     defaultRoute({ cloud_workers: async () => [cloudWorker()] });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     await screen.findByTestId("worker-roster");
     expect(screen.getByTestId("worker-local")).toBeTruthy();
     expect(screen.queryByTestId("worker-local-disable")).toBeNull();
@@ -259,7 +259,7 @@ describe("WorkerSetup", () => {
         return disabled;
       },
     });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     const disableBtn = await screen.findByTestId("worker-local-disable");
     fireEvent.click(disableBtn);
     expect(invokeMock).toHaveBeenCalledWith("set_local_worker_enabled", {
@@ -287,7 +287,7 @@ describe("WorkerSetup", () => {
   it("asks before disabling the local worker", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     defaultRoute({ fleet_nodes: async () => [peerNode()] });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("worker-local-disable"));
     expect(confirm).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith(
@@ -300,7 +300,7 @@ describe("WorkerSetup", () => {
   it("removes a paired node only after operator confirmation", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     defaultRoute({ fleet_nodes: async () => [peerNode()] });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("worker-peer-remove-5"));
     expect(confirm).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith(
@@ -320,7 +320,7 @@ describe("WorkerSetup", () => {
   it("removes a cloud worker only after operator confirmation", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     defaultRoute({ cloud_workers: async () => [cloudWorker()] });
-    render(<WorkerSetup onComplete={() => {}} />);
+    render(<WorkerSetup />);
     fireEvent.click(await screen.findByTestId("worker-cloud-remove-1"));
     expect(confirm).toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith(

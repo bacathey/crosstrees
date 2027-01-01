@@ -158,12 +158,13 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
     ).toBeTruthy();
-    // The coordinator model is already configured: confirm through the steps
-    // (work model, workers, notifications) until the grilling chat appears.
-    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
-    fireEvent.click(await screen.findByTestId("notification-continue"));
+    // The coordinator model is already configured: step through the rest
+    // (coordinator confirm, work model, workers, notifications) with the
+    // footer Next until the grilling chat appears.
+    fireEvent.click(await screen.findByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
     // The grilling page names the model it runs against.
     expect(
       (await screen.findByTestId("grilling-model")).textContent,
@@ -239,8 +240,11 @@ describe("App", () => {
     expect(screen.getByTestId("wizard-back")).toBeTruthy();
     expect((screen.getByTestId("wizard-back") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Step 1 of 6/)).toBeTruthy();
-    // Pick a local model file and save it: the wizard advances. The model
-    // is named by the file's stem.
+    // Next is parked until a coordination model is saved, with the reason
+    // explained beside the button.
+    expect(await screen.findByTestId("wizard-hint")).toBeTruthy();
+    // Pick a local model file and save it, then advance with the footer
+    // Next. The model is named by the file's stem.
     openMock.mockResolvedValue("/models/gpt-4o.gguf");
     fireEvent.click(screen.getByTestId("browse-model-file"));
     await screen.findByTestId("local-model-selected");
@@ -251,25 +255,26 @@ describe("App", () => {
         expect.objectContaining({ model: "gpt-4o" }),
       ),
     );
+    fireEvent.click(screen.getByTestId("wizard-next"));
     expect(await screen.findByText(/Step 2 of 6/)).toBeTruthy();
     // Confirm the work model (same as the coordinator's): the choice is
-    // persisted where the run console reads it. Wait for the step's async
-    // coordinator-model load to land first, or Continue persists nothing.
-    // (The coordinator model is named twice on this step: work model and
-    // adversarial reviewer sections.)
+    // persisted where the run console reads it when the footer advances.
+    // Wait for the step's async coordinator-model load to land first, or
+    // the persist stores nothing. (The coordinator model is named twice on
+    // this step: work model and adversarial reviewer sections.)
     expect((await screen.findAllByText("gpt-4o")).length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    fireEvent.click(screen.getByTestId("wizard-next"));
     const runSettings = JSON.parse(
       localStorage.getItem("crosstrees.run-settings") ?? "null",
     );
     expect(runSettings?.model).toBe("gpt-4o");
     expect(await screen.findByText(/Step 3 of 6/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    // The optional notifications step: a placeholder until channel
-    // integrations land, continuable as-is.
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    // The optional notifications step: channel integrations are optional,
+    // Next proceeds with whatever is configured.
     expect(await screen.findByText(/Step 4 of 6/)).toBeTruthy();
     expect(screen.getByTestId("notification-setup")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("notification-continue"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
     expect(await screen.findByText(/Step 5 of 6/)).toBeTruthy();
     // The penultimate step is the grilling chat.
     expect(await screen.findByTestId("chat-input")).toBeTruthy();

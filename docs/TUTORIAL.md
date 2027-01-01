@@ -100,8 +100,8 @@ navigation; Back/Next move between steps:
    shared secret, built-in test event; outbound-only — ADR 0031). An **email**
    section delivers the same events through an SMTP relay — a local
    postfix/msmtp or a remote service; relay connections are upgraded to TLS
-   and verified whenever the relay offers it (ADR 0032). Continue past it;
-   the step stays reachable from the checklist.
+   and verified whenever the relay offers it (ADR 0032). Step past it with
+   the footer Next; the step stays reachable from the checklist.
 5. **Grill the project** — next section.
 6. **Build work plan** — the final step: the coordinator decomposes the
    grilled project into phases, features and ordered work items with
