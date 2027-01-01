@@ -804,6 +804,22 @@ async fn set_trigger_settings(
     manager.set_trigger_settings(timer_secs, &watch_repo).await
 }
 
+/// Whether the local worker is disabled: work tasks run on remote nodes and
+/// this machine's models stay free for coordination and review.
+#[tauri::command]
+async fn local_worker_state(manager: State<'_, RunManager>) -> Result<bool, String> {
+    manager.local_worker_disabled().await
+}
+
+/// Enable or disable the local worker; returns the new disabled state.
+#[tauri::command]
+async fn set_local_worker_enabled(
+    manager: State<'_, RunManager>,
+    enabled: bool,
+) -> Result<bool, String> {
+    manager.set_local_worker_enabled(enabled).await
+}
+
 /// All plans of the active project.
 #[tauri::command]
 async fn plans(
@@ -1329,6 +1345,8 @@ pub fn run() {
             estimate_work_order,
             get_trigger_settings,
             set_trigger_settings,
+            local_worker_state,
+            set_local_worker_enabled,
             plans,
             plan_body,
             approve_plan,

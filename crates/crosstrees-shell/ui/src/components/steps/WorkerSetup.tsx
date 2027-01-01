@@ -16,7 +16,10 @@ import {
   fetchFleetNodes,
   fetchFleetPairTokens,
   fleetPair,
+  fleetUnpair,
   issueFleetPairToken,
+  localWorkerState,
+  setLocalWorkerEnabled,
   providerHealth,
   removeCloudWorker,
   type CloudWorkerRow,
@@ -36,6 +39,7 @@ export default function WorkerSetup({
   const [tokens, setTokens] = useState<PairTokenInfo[]>([]);
   const [listenerUrl, setListenerUrl] = useState("");
   const [cloudWorkers, setCloudWorkers] = useState<CloudWorkerRow[]>([]);
+  const [localDisabled, setLocalDisabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,18 +66,20 @@ export default function WorkerSetup({
   const refresh = useCallback(async () => {
     // The fleet host may not be running; each source degrades on its own so
     // one hiccup never blanks the whole page.
-    const [p, d, t, u, c] = await Promise.all([
+    const [p, d, t, u, c, ld] = await Promise.all([
       fetchFleetNodes().catch(() => [] as FleetNodeSummary[]),
       fetchFleetDiscovered().catch(() => [] as DiscoveredNode[]),
       fetchFleetPairTokens().catch(() => [] as PairTokenInfo[]),
       fetchFleetListenerUrl().catch(() => ""),
       fetchCloudWorkers().catch(() => [] as CloudWorkerRow[]),
+      localWorkerState().catch(() => false),
     ]);
     setPeers(p ?? []);
     setDiscovered(d ?? []);
     setTokens(t ?? []);
     setListenerUrl(u ?? "");
     setCloudWorkers(c ?? []);
+    setLocalDisabled(ld ?? false);
   }, []);
 
   useEffect(() => {
@@ -175,6 +181,54 @@ export default function WorkerSetup({
     }
   };
 
+  // The local worker can be parked while remote Crosstrees nodes are set up,
+  // so coordination and review keep this machine's models. Cloud workers do
+  // not count — only real paired nodes.
+  const onToggleLocalWorker = async (enable: boolean) => {
+    if (
+      !enable &&
+      !window.confirm(
+        "Disable the local worker? Work tasks will run on remote nodes; " +
+          "this machine's models stay free for coordination and review.",
+      )
+    ) {
+      return;
+    }
+    setMsg(null);
+    setError(null);
+    try {
+      const disabled = await setLocalWorkerEnabled(enable);
+      setLocalDisabled(disabled);
+      setMsg(disabled ? "local worker disabled" : "local worker enabled");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // Remove a paired node entirely — e.g. a machine that left the fleet.
+  const onRemovePeer = async (n: FleetNodeSummary) => {
+    if (
+      !window.confirm(
+        `Remove paired node “${n.node.label}”? It can no longer execute work.`,
+      )
+    ) {
+      return;
+    }
+    setMsg(null);
+    setError(null);
+    if (n.node.node_id === null) {
+      setError(`“${n.node.label}” has no wire identity to revoke`);
+      return;
+    }
+    try {
+      await fleetUnpair(n.node.node_id);
+      setMsg(`removed ${n.node.label}`);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const onIssuePairToken = async () => {
     setMsg(null);
     setError(null);
@@ -214,15 +268,41 @@ export default function WorkerSetup({
             <h3>Current workers</h3>
             <ul className="worker-list" data-testid="worker-roster">
               <li className="worker-item" data-testid="worker-local">
-                <span className="worker-status">🟢</span>{" "}
+                <span className="worker-status">
+                  {localDisabled ? "⏸" : "🟢"}
+                </span>{" "}
                 <span className="worker-name">This machine</span>{" "}
                 <span className="badge">local</span>{" "}
                 <span className="view-note">
                   {workModel !== null && workModel.trim() !== ""
                     ? workModel
                     : "work model not chosen yet"}
-                </span>
+                </span>{" "}
+                {peers.length > 0 && !localDisabled && (
+                  <button
+                    type="button"
+                    data-testid="worker-local-disable"
+                    onClick={() => void onToggleLocalWorker(false)}
+                  >
+                    Disable
+                  </button>
+                )}
+                {peers.length > 0 && localDisabled && (
+                  <button
+                    type="button"
+                    data-testid="worker-local-enable"
+                    onClick={() => void onToggleLocalWorker(true)}
+                  >
+                    Enable
+                  </button>
+                )}
               </li>
+              {localDisabled && peers.length > 0 && (
+                <li className="view-note" data-testid="worker-local-disabled-note">
+                  Local worker disabled — work tasks run on remote nodes;
+                  this machine's models stay free for coordination and review.
+                </li>
+              )}
               {cloudWorkers.map((w) => (
                 <li
                   key={`cloud-${w.id}`}
@@ -254,7 +334,14 @@ export default function WorkerSetup({
                     </span>{" "}
                     <span className="worker-name">{n.node.label}</span>{" "}
                     <span className="badge">Crosstrees node</span>{" "}
-                    <span className="view-note">{model}</span>
+                    <span className="view-note">{model}</span>{" "}
+                    <button
+                      type="button"
+                      data-testid={`worker-peer-remove-${n.node.id}`}
+                      onClick={() => void onRemovePeer(n)}
+                    >
+                      Remove
+                    </button>
                   </li>
                 );
               })}

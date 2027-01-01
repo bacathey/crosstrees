@@ -249,6 +249,9 @@ export function defaultRoute(
     }),
     fleet_pair: async () => 1,
     fleet_unpair: async () => true,
+    // local worker disable/enable
+    local_worker_state: async () => false,
+    set_local_worker_enabled: async (args: any) => !args.enabled,
     // webhook notification channel
     webhook_status: async () => ({
       enabled: false,

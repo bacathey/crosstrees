@@ -17,6 +17,30 @@ function cloudWorker(id = 1) {
   };
 }
 
+function peerNode(id = 5, nodeId = "c".repeat(64)) {
+  return {
+    node: {
+      id,
+      kind: "peer",
+      label: "workshop",
+      endpoint: "ws://10.0.0.9:8710",
+      status: "online",
+      node_id: nodeId,
+      capabilities: JSON.stringify({
+        models: ["qwen3"],
+        capabilities: [],
+        strengths: [],
+        locality: "lan",
+      }),
+      last_heartbeat_at: null,
+      created_at: "2026-12-25 00:00:00",
+    },
+    connected: true,
+    active_runs: 0,
+    short_code: "789-012",
+  };
+}
+
 beforeEach(() => {
   invokeMock.mockReset();
   defaultRoute();
@@ -212,6 +236,84 @@ describe("WorkerSetup", () => {
         endpoint: "ws://10.0.0.9:8710",
       }),
     );
+  });
+
+  it("keeps the local worker always-on while only cloud workers exist", async () => {
+    defaultRoute({ cloud_workers: async () => [cloudWorker()] });
+    render(<WorkerSetup onComplete={() => {}} />);
+    await screen.findByTestId("worker-roster");
+    expect(screen.getByTestId("worker-local")).toBeTruthy();
+    expect(screen.queryByTestId("worker-local-disable")).toBeNull();
+    expect(screen.queryByTestId("worker-local-enable")).toBeNull();
+  });
+
+  it("disables and re-enables the local worker once a remote node is paired", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    let disabled = false;
+    defaultRoute({
+      fleet_nodes: async () => [peerNode()],
+      local_worker_state: async () => disabled,
+      set_local_worker_enabled: async (args: any) => {
+        disabled = !args.enabled;
+        return disabled;
+      },
+    });
+    render(<WorkerSetup onComplete={() => {}} />);
+    const disableBtn = await screen.findByTestId("worker-local-disable");
+    fireEvent.click(disableBtn);
+    expect(invokeMock).toHaveBeenCalledWith("set_local_worker_enabled", {
+      enabled: false,
+    });
+    const enableBtn = await screen.findByTestId("worker-local-enable");
+    expect(screen.getByTestId("worker-local-disabled-note").textContent).toContain(
+      "Local worker disabled",
+    );
+    expect(screen.getByTestId("worker-local-disabled-note").textContent).toContain(
+      "coordination and review",
+    );
+    fireEvent.click(enableBtn);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_local_worker_enabled", {
+        enabled: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("worker-local-disable")).toBeTruthy(),
+    );
+    confirm.mockRestore();
+  });
+
+  it("asks before disabling the local worker", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    defaultRoute({ fleet_nodes: async () => [peerNode()] });
+    render(<WorkerSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("worker-local-disable"));
+    expect(confirm).toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "set_local_worker_enabled",
+      expect.anything(),
+    );
+    confirm.mockRestore();
+  });
+
+  it("removes a paired node only after operator confirmation", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    defaultRoute({ fleet_nodes: async () => [peerNode()] });
+    render(<WorkerSetup onComplete={() => {}} />);
+    fireEvent.click(await screen.findByTestId("worker-peer-remove-5"));
+    expect(confirm).toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "fleet_unpair",
+      expect.anything(),
+    );
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByTestId("worker-peer-remove-5"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("fleet_unpair", {
+        nodeId: "c".repeat(64),
+      }),
+    );
+    confirm.mockRestore();
   });
 
   it("removes a cloud worker only after operator confirmation", async () => {

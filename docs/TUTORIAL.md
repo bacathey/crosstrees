@@ -78,8 +78,13 @@ navigation; Back/Next move between steps:
    worker; from here you can also register **cloud models** (a provider
    endpoint with an optional health check) and pair **remote Crosstrees
    nodes** (one-click for machines discovered on the LAN, a one-time
-   pairing token for machines off-LAN, or manual identity entry).
-   Everything stays reachable later from the **Fleet** view. The other side
+   pairing token for machines off-LAN, or manual identity entry; paired
+   nodes can be removed from the roster at any time). Once at least one
+   remote node is paired, **This machine** gains a **Disable** button —
+   disabling the local worker sends work tasks to the remote nodes while
+   this machine's models stay free for coordination and review (an **Enable**
+   button brings it back). Everything stays reachable later from the
+   **Fleet** view. The other side
    of discovery: this machine advertises itself as a controller too, so
    other Crosstrees apps on the LAN can find it — and in a remote app,
    **Connect to a project** in the sidebar lists controllers discovered on

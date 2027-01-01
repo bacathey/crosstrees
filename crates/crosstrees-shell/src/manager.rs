@@ -247,6 +247,15 @@ impl RunManager {
         work_order_id: i64,
         mut params: WorkOrderRunParams,
     ) -> Result<i64, String> {
+        // An operator-disabled local worker keeps this machine's models free
+        // for coordination and review: work tasks run on remote nodes.
+        if self.local_worker_disabled().await? {
+            return Err(
+                "the local worker is disabled — enable it on the worker setup \
+                 page, or dispatch the work to a remote node"
+                    .to_string(),
+            );
+        }
         // ADR 0028: the work order's project directory is the sandbox root.
         if let Some(wo) = self.store.work_order(work_order_id).await.map_err(fmt)? {
             if let Some(dir) = self
@@ -1239,6 +1248,43 @@ impl RunManager {
     /// The operator's trigger settings (timer interval + watched repo).
     pub async fn trigger_settings(&self) -> Result<TriggerSettings, String> {
         trigger_config(&self.store).await
+    }
+
+    /// Whether the operator disabled the local worker: work tasks then run
+    /// on remote nodes, keeping this machine's models free for coordination
+    /// and review.
+    pub async fn local_worker_disabled(&self) -> Result<bool, String> {
+        Ok(self
+            .store
+            .get_setting(LOCAL_WORKER_DISABLED_KEY)
+            .await
+            .map_err(fmt)?
+            .as_deref()
+            == Some("1"))
+    }
+
+    /// Enable or disable the local worker (audited). While disabled, work
+    /// orders do not execute on this machine — `run_work_order` refuses — so
+    /// the coordinator and review runs keep the local models uninterrupted.
+    /// Returns the new disabled state.
+    pub async fn set_local_worker_enabled(&self, enabled: bool) -> Result<bool, String> {
+        self.store
+            .set_setting(LOCAL_WORKER_DISABLED_KEY, if enabled { "0" } else { "1" })
+            .await
+            .map_err(fmt)?;
+        self.store
+            .append_audit(
+                "operator",
+                if enabled {
+                    "local_worker_enabled"
+                } else {
+                    "local_worker_disabled"
+                },
+                &serde_json::json!({}),
+            )
+            .await
+            .map_err(fmt)?;
+        Ok(!enabled)
     }
 
     /// Save the operator's trigger settings: a 0 interval disables the timer,
@@ -4452,6 +4498,10 @@ pub const ADVERSARIAL_PROVIDER_KEY: &str = "adversarial_provider";
 pub const ADVERSARIAL_BASE_URL_KEY: &str = "adversarial_base_url";
 pub const ADVERSARIAL_API_KEY_KEY: &str = "adversarial_api_key";
 pub const ADVERSARIAL_MODEL_PATH_KEY: &str = "adversarial_model_path";
+
+/// The operator's local-worker switch: "1" disables work execution on this
+/// machine (coordination and review keep the local models).
+pub const LOCAL_WORKER_DISABLED_KEY: &str = "local_worker_disabled";
 
 /// Sentinel value for [`ADVERSARIAL_MODEL_KEY`]: the adversarial reviewer is
 /// the coordinator's model itself (the small-setups default).
@@ -8420,6 +8470,70 @@ mod tests {
                 .any(|e| e.kind == "work_order_lifecycle" && e.payload.contains("review")),
             "lifecycle stamp must be audited"
         );
+    }
+
+    #[tokio::test]
+    async fn disabled_local_worker_refuses_work_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let manager = RunManager::new(
+            store.clone(),
+            ManagerConfig {
+                worktrees_dir: dir.path().join("worktrees"),
+                provider_budget_cap: None,
+            },
+        );
+        let project = store.create_active_project("p").await.unwrap();
+        let wo = store
+            .create_work_order_detail(
+                project.id,
+                None,
+                "do the thing",
+                "the body",
+                &[],
+                &[],
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
+        for s in ["planned", "approved", "dispatched"] {
+            store.set_work_order_status(wo.id, s).await.unwrap();
+        }
+        let params = WorkOrderRunParams {
+            provider: ProviderKind::OpenAi,
+            base_url: "http://localhost:1/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            repo_path: dir.path().join("repo"),
+            token_budget: None,
+            cli_agent: None,
+        };
+
+        // Enabled by default.
+        assert!(!manager.local_worker_disabled().await.unwrap());
+
+        // Disabling reports the new state; work orders are refused while the
+        // local worker is off, and the order stays dispatched.
+        assert!(manager.set_local_worker_enabled(false).await.unwrap());
+        assert!(manager.local_worker_disabled().await.unwrap());
+        let err = manager
+            .run_work_order(wo.id, params.clone())
+            .await
+            .unwrap_err();
+        assert!(err.contains("local worker is disabled"), "{err}");
+        let wo = store.work_order_detail(wo.id).await.unwrap().unwrap();
+        assert_eq!(wo.status, "dispatched");
+
+        // Re-enabling clears the refusal; the order is runnable again.
+        assert!(!manager.set_local_worker_enabled(true).await.unwrap());
+        assert!(!manager.local_worker_disabled().await.unwrap());
+
+        // The toggle is audited both ways.
+        let rows = store.list_audit_prefix("local_worker", 10).await.unwrap();
+        for kind in ["local_worker_disabled", "local_worker_enabled"] {
+            assert!(rows.iter().any(|r| r.kind == kind), "{kind} missing");
+        }
     }
 
     #[tokio::test]

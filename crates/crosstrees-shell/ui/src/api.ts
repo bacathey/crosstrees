@@ -829,6 +829,18 @@ export function fleetUnpair(nodeId: string): Promise<boolean> {
   return invoke<boolean>("fleet_unpair", { nodeId });
 }
 
+/** Whether the local worker is disabled (true = disabled). Disabling keeps
+ * this machine's models free for coordination and review while remote nodes
+ * execute work tasks. */
+export function localWorkerState(): Promise<boolean> {
+  return invoke<boolean>("local_worker_state");
+}
+
+/** Enable/disable the local worker. Returns the new disabled state. */
+export function setLocalWorkerEnabled(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("set_local_worker_enabled", { enabled });
+}
+
 /** Peer-run defaults: repo path on the peer, preferred model, and extra
  * policy-firewall sensitive-path rules (one pattern per line).
  * NB: command *returns* keep serde's snake_case keys (only command

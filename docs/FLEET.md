@@ -146,6 +146,17 @@ Then run work:
 An order the peer refuses rolls back to the pool (audited
 `fleet_dispatch_failed`) — it never vanishes.
 
+### Parking the local worker
+
+Once at least one remote Crosstrees node is paired, the worker roster on the
+**Setup additional workers** page offers **Disable** for **This machine**. While disabled, `run_work_order` refuses local execution —
+work tasks go to the connected peers instead, so this machine's models stay
+free for coordination and review runs (those never route through the work
+executor and are unaffected). The toggle is audited as
+`local_worker_disabled` / `local_worker_enabled` (actor `operator`). An
+**Enable** button restores local execution. Paired nodes also get a **Remove**
+button on the roster, which revokes the pairing.
+
 ## 5. Kill-mid-run recovery (the rehearsal)
 
 While a peer run is in flight, kill the node process (Ctrl-C). Within one
