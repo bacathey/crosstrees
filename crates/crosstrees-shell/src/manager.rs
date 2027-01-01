@@ -2493,6 +2493,9 @@ impl RunManager {
             .await
             .map_err(fmt)?
             .filter(|p| !p.is_empty());
+        // A legacy path-shaped name is repaired so the UI shows the
+        // identity an endpoint can actually serve.
+        let (model, model_path) = normalize_model_identity(&model, model_path.as_deref());
         Ok(Some(OrchestratorSettings {
             provider,
             base_url,
@@ -2517,6 +2520,9 @@ impl RunManager {
         if model.is_empty() {
             return Err("orchestrator model is empty".into());
         }
+        // A path-shaped name is a legacy save (or a picker that regressed);
+        // repair it here so the store never holds a file path as a name.
+        let (model, model_path) = normalize_model_identity(model, model_path);
         self.store
             .set_setting(ORCH_PROVIDER_KEY, kind.key())
             .await
@@ -2531,12 +2537,12 @@ impl RunManager {
             .await
             .map_err(fmt)?;
         self.store
-            .set_setting(ORCH_MODEL_KEY, model)
+            .set_setting(ORCH_MODEL_KEY, &model)
             .await
             .map_err(fmt)?;
         // A cloud model has no file; an absent path clears any stale one.
         self.store
-            .set_setting(ORCH_MODEL_PATH_KEY, model_path.unwrap_or(""))
+            .set_setting(ORCH_MODEL_PATH_KEY, model_path.as_deref().unwrap_or(""))
             .await
             .map_err(fmt)?;
         Ok(())
@@ -4432,6 +4438,31 @@ pub struct OrchestratorSettings {
     pub model_path: Option<String>,
 }
 
+/// Repair a path-shaped model identity. Older builds stored the local
+/// model picker's *file path* as the model name; an endpoint then rejects
+/// it (`invalid model name`). A name containing a path separator is
+/// treated as a path: the model name becomes the file's stem — the alias
+/// a local engine serves under — and the path travels beside it as the
+/// model path. Ordinary names pass through untouched.
+fn normalize_model_identity(model: &str, model_path: Option<&str>) -> (String, Option<String>) {
+    let trimmed = model.trim();
+    let explicit_path = model_path
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    if !trimmed.contains('/') && !trimmed.contains('\\') {
+        return (trimmed.to_string(), explicit_path);
+    }
+    let stem = std::path::Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model")
+        .to_string();
+    let path = explicit_path.unwrap_or_else(|| trimmed.to_string());
+    (stem, Some(path))
+}
+
 /// Build the orchestrator from persisted settings; `None` when the operator
 /// has not configured one (no model set).
 async fn orchestrator_from_store(store: &Store) -> Option<Orchestrator> {
@@ -4440,6 +4471,9 @@ async fn orchestrator_from_store(store: &Store) -> Option<Orchestrator> {
         .await
         .ok()?
         .filter(|m| !m.is_empty())?;
+    // A legacy path-shaped name is repaired to the file stem so the
+    // endpoint gets a name it can actually serve.
+    let model = normalize_model_identity(&model, None).0;
     let kind = store
         .get_setting(ORCH_PROVIDER_KEY)
         .await
@@ -4519,6 +4553,8 @@ pub(crate) async fn orchestrator_model_provider(
         .await
         .ok()?
         .filter(|m| !m.is_empty())?;
+    // Repair a legacy path-shaped name (see normalize_model_identity).
+    let model = normalize_model_identity(&model, None).0;
     let kind = store
         .get_setting(ORCH_PROVIDER_KEY)
         .await
@@ -8409,6 +8445,59 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("empty"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn path_shaped_coordinator_model_names_are_repaired() {
+        let (store, manager) = bare_manager().await;
+
+        // A save whose model "name" is a GGUF path (the legacy picker bug):
+        // the stored name becomes the file stem, the path travels beside it.
+        manager
+            .set_orchestrator_settings(
+                "openai",
+                "http://127.0.0.1:11434/v1",
+                None,
+                "/home/op/.lmstudio/models/Qwen4-35B-A3B-Q6_K.gguf",
+                None,
+            )
+            .await
+            .unwrap();
+        let s = manager.orchestrator_settings().await.unwrap().unwrap();
+        assert_eq!(s.model, "Qwen4-35B-A3B-Q6_K");
+        assert_eq!(
+            s.model_path.as_deref(),
+            Some("/home/op/.lmstudio/models/Qwen4-35B-A3B-Q6_K.gguf")
+        );
+
+        // An explicit model_path wins over the path embedded in the name.
+        manager
+            .set_orchestrator_settings(
+                "openai",
+                "http://127.0.0.1:11434/v1",
+                None,
+                "/stale/path/Model.gguf",
+                Some("/moved/Model.gguf"),
+            )
+            .await
+            .unwrap();
+        let s = manager.orchestrator_settings().await.unwrap().unwrap();
+        assert_eq!(s.model, "Model");
+        assert_eq!(s.model_path.as_deref(), Some("/moved/Model.gguf"));
+
+        // A legacy row written straight to the store is repaired on read by
+        // the provider builder (the stem keeps inner dots; only the final
+        // extension drops).
+        store
+            .set_setting(ORCH_MODEL_KEY, "/some/old/Llama-3-8B.Q4.gguf")
+            .await
+            .unwrap();
+        store
+            .set_setting(ORCH_BASE_URL_KEY, "http://127.0.0.1:1/v1")
+            .await
+            .unwrap();
+        let (_provider, model) = orchestrator_model_provider(&store).await.unwrap();
+        assert_eq!(model, "Llama-3-8B.Q4");
     }
 
     #[tokio::test]
