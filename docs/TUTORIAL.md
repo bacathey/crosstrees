@@ -110,7 +110,8 @@ The same settings live later under **Coordinator → Coordinator model**.
 
 The fifth wizard step is a plain chat: describe the project, and the
 coordinator asks what it needs, shaping your answers into the project's
-application documentation.
+application documentation. If the engine serving the coordination model is not
+running, crosstrees starts it for you when the conversation begins.
 
 > A small CLI that prints the weather for a city, using a public API, with tests.
 

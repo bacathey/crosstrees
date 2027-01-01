@@ -1377,8 +1377,10 @@ pub fn run() {
                 .map_err(|e| format!("store: {e}"))?;
             let manager = RunManager::new(store, config);
             // Local engine lifecycle (ADR 0029): engines crosstrees started
-            // are supervised here and stopped when the app exits.
-            app.manage(Arc::new(crosstrees_harness::EngineManager::new()));
+            // are supervised through the shared manager — the same instance
+            // the coordinator's auto-load path uses — and stopped when the
+            // app exits.
+            app.manage(crosstrees_harness::shared_engine_manager());
             // The resident trigger bus (timers + git-ref watch): fires
             // dispatch passes per the operator's trigger settings; it runs on
             // its own store handle so it outlives any single request.

@@ -86,6 +86,15 @@ explicit Start (the setup step offers Start; Test probes without starting).
 Engines crosstrees started are stopped by crosstrees; an engine the operator
 started themselves is left alone.
 
+**Auto-load for the coordinator.** One exception to the explicit-start rule:
+before a coordinator directive runs (project grilling, work-plan build-out,
+steering — from the UI or over Telegram), if the orchestrator's endpoint is a
+first-class engine on a dead conventional loopback port (Ollama 11434,
+llama.cpp 8931, LM Studio 1234), crosstrees starts that engine through the
+shared engine manager and waits for it to answer. Cloud providers, custom
+local ports and already-running engines are never touched. Engines auto-started
+this way are supervised and stopped like any other crosstrees-started engine.
+
 ### Update awareness
 
 For each first-class engine, crosstrees web-queries the upstream release

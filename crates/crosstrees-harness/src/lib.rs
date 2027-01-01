@@ -19,8 +19,9 @@ pub mod types;
 pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
 pub use budgets::{ProviderBudget, RunBudget};
 pub use engine::{
-    all_engine_status, detect_engine_for_model, EngineKind, EngineManager, EngineStatus,
-    EngineUpdate, StartEngineOptions, UpdateFeed, LLAMA_CPP_DEFAULT_PORT,
+    all_engine_status, detect_engine_for_model, engine_for_base_url, probe_models,
+    shared_engine_manager, EngineKind, EngineManager, EngineStatus, EngineUpdate,
+    StartEngineOptions, UpdateFeed, LLAMA_CPP_DEFAULT_PORT,
 };
 pub use error::HarnessError;
 pub use hf::{HfClient, HfModel, HfModelFile};

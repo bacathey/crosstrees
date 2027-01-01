@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,16 @@ impl EngineKind {
     /// The OpenAI-compatible base URL for this engine on `port`.
     pub fn base_url(self, port: u16) -> String {
         format!("http://127.0.0.1:{port}/v1")
+    }
+
+    /// The first-class engine that owns a conventional local port — the
+    /// kind a loopback endpoint on `port` is, when it matches one of the
+    /// engines' default ports. `None` for any other port: those have no
+    /// crosstrees-managed lifecycle, whatever they turn out to be.
+    pub fn for_local_port(port: u16) -> Option<Self> {
+        EngineKind::FIRST_CLASS
+            .into_iter()
+            .find(|k| k.default_port() == Some(port))
     }
 
     /// The upstream GitHub release feed to check for updates, when there is
@@ -265,6 +276,30 @@ async fn probe_health(port: Option<u16>) -> bool {
             .is_some(),
         None => false,
     }
+}
+
+/// Map a provider base URL to the first-class engine it points at: the URL
+/// must target a loopback host on one of the engines' conventional ports.
+/// `None` for cloud endpoints and for any other local port — crosstrees has
+/// no lifecycle for those and leaves them alone.
+pub fn engine_for_base_url(base_url: &str) -> Option<(EngineKind, u16)> {
+    let rest = base_url.trim().strip_prefix("http://")?;
+    // Authority up to the first path/query/fragment delimiter.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Drop any userinfo (`user:pass@host`).
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        // No port: only plain http on the loopback default could qualify,
+        // and no first-class engine serves port 80.
+        None => return None,
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+        return None;
+    }
+    let kind = EngineKind::for_local_port(port)?;
+    Some((kind, port))
 }
 
 /// The status of every first-class engine (ADR 0029's detection layers 1+2).
@@ -498,6 +533,19 @@ impl EngineManager {
             let _ = self.stop(kind).await;
         }
     }
+}
+
+/// The process-wide engine manager: the one registry of engines crosstrees
+/// started. Tauri state and background loops (e.g. an auto-started engine
+/// before a coordinator directive) share this instance, so an engine started
+/// from anywhere is stoppable and adoptable from the UI.
+static SHARED_ENGINES: OnceLock<Arc<EngineManager>> = OnceLock::new();
+
+/// The shared [`EngineManager`], created on first use.
+pub fn shared_engine_manager() -> Arc<EngineManager> {
+    SHARED_ENGINES
+        .get_or_init(|| Arc::new(EngineManager::new()))
+        .clone()
 }
 
 /// One engine's update posture, for the operator's Engines surface.
@@ -822,6 +870,42 @@ mod tests {
             EngineKind::LlamaCpp.base_url(8931),
             "http://127.0.0.1:8931/v1"
         );
+    }
+
+    #[test]
+    fn local_port_maps_to_first_class_engines_only() {
+        assert_eq!(EngineKind::for_local_port(11434), Some(EngineKind::Ollama));
+        assert_eq!(
+            EngineKind::for_local_port(LLAMA_CPP_DEFAULT_PORT),
+            Some(EngineKind::LlamaCpp)
+        );
+        assert_eq!(EngineKind::for_local_port(1234), Some(EngineKind::LmStudio));
+        // Any other port has no crosstrees-managed lifecycle.
+        assert_eq!(EngineKind::for_local_port(8080), None);
+        assert_eq!(EngineKind::for_local_port(80), None);
+    }
+
+    #[test]
+    fn base_url_maps_loopback_conventional_ports_to_engines() {
+        assert_eq!(
+            engine_for_base_url("http://localhost:11434/v1"),
+            Some((EngineKind::Ollama, 11434))
+        );
+        assert_eq!(
+            engine_for_base_url("http://127.0.0.1:8931/v1"),
+            Some((EngineKind::LlamaCpp, LLAMA_CPP_DEFAULT_PORT))
+        );
+        assert_eq!(
+            engine_for_base_url("http://[::1]:1234/v1/chat"),
+            Some((EngineKind::LmStudio, 1234))
+        );
+        // Cloud endpoints, non-loopback hosts, unknown local ports and
+        // scheme-less or https URLs are all left alone.
+        assert_eq!(engine_for_base_url("https://api.openai.com/v1"), None);
+        assert_eq!(engine_for_base_url("http://192.168.1.20:11434/v1"), None);
+        assert_eq!(engine_for_base_url("http://127.0.0.1:9999/v1"), None);
+        assert_eq!(engine_for_base_url("http://localhost/v1"), None);
+        assert_eq!(engine_for_base_url(""), None);
     }
 
     #[test]

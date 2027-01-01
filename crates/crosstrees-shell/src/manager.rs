@@ -3331,12 +3331,89 @@ pub(crate) async fn decide_review_gate(
     Ok(())
 }
 
+/// Make sure the coordinator's model is actually reachable before a directive
+/// runs (grilling, planning, steering). When the endpoint is a first-class
+/// local engine on a dead conventional port, the engine is started through the
+/// shared [`crosstrees_harness::EngineManager`] — idempotent: a running engine
+/// is adopted, never restarted. Cloud providers, custom local ports and
+/// already-running engines are left alone; the provider request reports their
+/// own errors.
+pub(crate) async fn ensure_orchestrator_ready(store: &Store) -> Result<(), String> {
+    // Unconfigured: the directive itself reports that clearly.
+    let configured = store
+        .get_setting(ORCH_MODEL_KEY)
+        .await
+        .map_err(fmt)?
+        .filter(|m| !m.is_empty())
+        .is_some();
+    if !configured {
+        return Ok(());
+    }
+    let kind = store
+        .get_setting(ORCH_PROVIDER_KEY)
+        .await
+        .map_err(fmt)?
+        .and_then(|s| ProviderKind::parse(&s))
+        .unwrap_or_default();
+    // Cloud providers have no local lifecycle to manage.
+    if !matches!(kind, ProviderKind::OpenAi) {
+        return Ok(());
+    }
+    let base_url = store
+        .get_setting(ORCH_BASE_URL_KEY)
+        .await
+        .map_err(fmt)?
+        .unwrap_or_default();
+    // Only a first-class engine on a loopback conventional port is ours to
+    // start; anything else belongs to the operator (or the cloud).
+    let Some((engine_kind, port)) = crosstrees_harness::engine_for_base_url(&base_url) else {
+        return Ok(());
+    };
+    // Already serving? Nothing to load.
+    if crosstrees_harness::probe_models(port).await.is_some() {
+        return Ok(());
+    }
+    let model_path = store
+        .get_setting(ORCH_MODEL_PATH_KEY)
+        .await
+        .map_err(fmt)?
+        .filter(|p| !p.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let engines = crosstrees_harness::shared_engine_manager();
+    let status = engines
+        .start(
+            engine_kind,
+            crosstrees_harness::StartEngineOptions {
+                model_path,
+                port: Some(port),
+            },
+        )
+        .await
+        .map_err(|e| {
+            format!(
+                "coordinator model not ready: {} could not be started: {e}",
+                engine_kind.label()
+            )
+        })?;
+    if status.running {
+        Ok(())
+    } else {
+        Err(format!(
+            "coordinator model not ready: {} is not answering on port {port}; start it and retry",
+            engine_kind.label()
+        ))
+    }
+}
+
 /// One orchestrator chat turn: run the directive through the agent loop and
 /// return its final answer. Shared by the UI chat and the Telegram channel.
 pub(crate) async fn orchestrator_directive(
     store: &Store,
     directive: &str,
 ) -> Result<String, String> {
+    // Load the coordinator's model when needed: a dead local engine on a
+    // conventional port is started before the request goes out.
+    ensure_orchestrator_ready(store).await?;
     let orch = orchestrator_from_store(store).await.ok_or_else(|| {
         "orchestrator not configured — save provider, endpoint and model first".to_string()
     })?;
@@ -8614,6 +8691,38 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not configured"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn coordinator_ready_check_leaves_everything_else_alone() {
+        let (store, _manager) = bare_manager().await;
+
+        // Unconfigured: nothing to load (the directive reports this clearly).
+        ensure_orchestrator_ready(&store).await.unwrap();
+
+        // A cloud provider has no local lifecycle.
+        store.set_setting(ORCH_MODEL_KEY, "claude-x").await.unwrap();
+        store
+            .set_setting(ORCH_PROVIDER_KEY, "anthropic")
+            .await
+            .unwrap();
+        store
+            .set_setting(ORCH_BASE_URL_KEY, "https://api.anthropic.com")
+            .await
+            .unwrap();
+        ensure_orchestrator_ready(&store).await.unwrap();
+
+        // A local endpoint on a port crosstrees does not manage (mock-server
+        // style): left alone, whatever it is.
+        store
+            .set_setting(ORCH_PROVIDER_KEY, "openai-compat")
+            .await
+            .unwrap();
+        store
+            .set_setting(ORCH_BASE_URL_KEY, "http://127.0.0.1:59123/v1")
+            .await
+            .unwrap();
+        ensure_orchestrator_ready(&store).await.unwrap();
     }
 
     #[tokio::test]
