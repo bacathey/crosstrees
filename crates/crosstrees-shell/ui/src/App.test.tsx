@@ -207,6 +207,53 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });
 
+  it("the grilling window rehydrates the project's server-side conversation", async () => {
+    // The transcript is durable: reopening the wizard restores the thread
+    // from the store, so a reload or project switch never loses it.
+    defaultRoute({
+      projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
+      board: async () => [],
+      plans: async () => [],
+      milestones: async () => [],
+      get_orchestrator_settings: async () => ({
+        provider: "openai",
+        base_url: "http://localhost:11434/v1",
+        api_key: null,
+        model: "test-model",
+      }),
+      setup_transcript: async () => [
+        {
+          id: 1,
+          project_id: 1,
+          phase: "grilling",
+          speaker: "operator",
+          body: "we are building a game engine with ECS",
+          created_at: "2027-01-01 00:00:00",
+        },
+        {
+          id: 2,
+          project_id: 1,
+          phase: "grilling",
+          speaker: "coordinator",
+          body: "who runs the engine — you or a team?",
+          created_at: "2027-01-01 00:00:01",
+        },
+      ],
+    });
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
+    ).toBeTruthy();
+    // Step through to the grilling chat (the model is already configured).
+    fireEvent.click(await screen.findByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    fireEvent.click(screen.getByTestId("wizard-next"));
+    const log = await screen.findByTestId("chat-log");
+    expect(log.textContent).toContain("we are building a game engine with ECS");
+    expect(log.textContent).toContain("who runs the engine — you or a team?");
+  });
+
   it("the setup wizard walks through its steps with forward and back navigation", async () => {
     const projects: ProjectRow[] = [];
     // Stateful orchestrator settings: what the wizard saves is what the

@@ -7,7 +7,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import SetupChecklist from "./SetupChecklist";
 import { useRightPanel } from "./RightPanel";
 import type { SetupStep } from "./SetupChecklist";
-import { resetSetupChat } from "../setupChat";
+import { fetchSetupTranscript } from "../api";
+import { hydrateSetupChat, resetSetupChat } from "../setupChat";
 import type { StepControl } from "../stepControl";
 import ModelSetup from "./steps/ModelSetup";
 import WorkModelSetup from "./steps/WorkModelSetup";
@@ -46,11 +47,25 @@ export default function ProjectSetupWizard({
   const handleControl = useCallback((c: StepControl | null) => setControl(c), []);
 
   // The setup conversation (grilling → work plan) belongs to this project
-  // setup: it starts empty and is cleared when the wizard unmounts, so no
-  // thread ever bleeds into another project.
+  // setup: on mount the window is rehydrated from the server-side copy
+  // (the thread survives a reload or project switch), and the client
+  // store is cleared on unmount so nothing bleeds into another project.
   useEffect(() => {
     resetSetupChat();
-    return () => resetSetupChat();
+    let alive = true;
+    void fetchSetupTranscript().then((turns) => {
+      if (!alive) return;
+      hydrateSetupChat(
+        turns.map((t) => ({
+          role: t.speaker === "coordinator" ? ("coordinator" as const) : ("you" as const),
+          text: t.body,
+        })),
+      );
+    });
+    return () => {
+      alive = false;
+      resetSetupChat();
+    };
   }, []);
 
   // The checklist lives in the docked right panel for as long as the wizard

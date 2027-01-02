@@ -964,6 +964,15 @@ async fn orchestrator_chat(
         .await
 }
 
+/// The active project's setup conversation (oldest first) — the chat
+/// steps rehydrate the thread from this after a reload or project switch.
+#[tauri::command]
+async fn setup_transcript(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::setup_chat::SetupChatTurn>, String> {
+    manager.setup_transcript().await
+}
+
 /// The active project's grilling-coverage rows (the checklist the
 /// coordinator records as the grilling confirms each dimension).
 #[tauri::command]
@@ -1385,6 +1394,7 @@ pub fn run() {
             reviewer_settings,
             set_adversarial_settings,
             orchestrator_chat,
+            setup_transcript,
             setup_coverage,
             close_work_order,
             pull_requests,

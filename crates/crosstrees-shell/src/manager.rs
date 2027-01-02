@@ -29,7 +29,7 @@ use crosstrees_store::control_plane::{
     WorkerProfileRow,
 };
 use crosstrees_store::pull_requests::PullRequestRow;
-use crosstrees_store::setup_chat::SetupCoverageRow;
+use crosstrees_store::setup_chat::{SetupChatTurn, SetupCoverageRow};
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -2470,6 +2470,22 @@ impl RunManager {
     pub async fn pr_audit_trail(&self, limit: usize) -> Result<Vec<AuditEntry>, String> {
         self.store
             .list_audit_prefix("pr_", limit as i64)
+            .await
+            .map_err(fmt)
+    }
+
+    /// The active project's setup conversation (the grilling / work-plan
+    /// thread), oldest first — the transcript the chat steps rehydrate
+    /// after a reload or a project switch. No project: empty.
+    pub async fn setup_transcript(&self) -> Result<Vec<SetupChatTurn>, String> {
+        let Some(project) = self.store.active_project().await.map_err(fmt)? else {
+            return Ok(Vec::new());
+        };
+        self.store
+            .setup_chat_transcript(
+                project.id,
+                crosstrees_store::setup_chat::TRANSCRIPT_DEFAULT_LIMIT,
+            )
             .await
             .map_err(fmt)
     }

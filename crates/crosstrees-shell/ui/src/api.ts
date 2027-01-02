@@ -662,6 +662,25 @@ export function sendDirective(
   return invoke<string>("orchestrator_chat", { directive, phase: phase ?? null });
 }
 
+// ------------------------------------------------ setup conversation
+
+/** One persisted setup-chat turn (the server-side copy of the thread). */
+export interface SetupChatTurnRow {
+  id: number;
+  project_id: number;
+  /** grilling | work-plan | steer. */
+  phase: string;
+  /** operator | coordinator. */
+  speaker: string;
+  body: string;
+  created_at: string;
+}
+
+/** The active project's setup conversation, oldest first (absent project: empty). */
+export function fetchSetupTranscript(): Promise<SetupChatTurnRow[]> {
+  return invoke<SetupChatTurnRow[]>("setup_transcript").catch(() => []);
+}
+
 // ------------------------------------------------------ setup coverage
 
 /** One grilling-coverage row: a dimension the coordinator confirmed. */

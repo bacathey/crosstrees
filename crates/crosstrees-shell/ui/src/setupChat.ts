@@ -1,8 +1,10 @@
 // The setup conversation, shared across the wizard's chat steps (grilling,
 // work-plan build-out). One conversation, one window: the grilling answers
 // and the planning steering live in the same transcript, so moving between
-// steps never loses the thread. The wizard resets it when a project setup
-// begins (and on unmount) — conversations never bleed across projects.
+// steps never loses the thread. The server holds the durable copy
+// (setup_chat_turns, per project); the wizard rehydrates this client store
+// from it on mount, so a reload or a project switch restores the thread —
+// and nothing bleeds across projects.
 import { useSyncExternalStore } from "react";
 
 export interface SetupChatLine {
@@ -27,6 +29,15 @@ export function appendSetupChatLine(line: SetupChatLine) {
 export function resetSetupChat() {
   if (lines.length === 0) return;
   lines = [];
+  emit();
+}
+
+/**
+ * Replace the transcript with the project's server-side copy (rehydration
+ * on wizard mount). An empty load clears, keeping the store honest.
+ */
+export function hydrateSetupChat(next: SetupChatLine[]) {
+  lines = next;
   emit();
 }
 
