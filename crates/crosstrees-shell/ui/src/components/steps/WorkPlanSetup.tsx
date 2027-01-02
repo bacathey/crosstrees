@@ -20,11 +20,16 @@ import {
 } from "../../api";
 import { useCoordinatorStatus } from "../../coordinatorPresence";
 import CoordinatorChat from "../CoordinatorChat";
+import CoverageChecklist from "../CoverageChecklist";
 import { appendSetupChatLine } from "../../setupChat";
 
 export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Bumped after every exchange so the coverage checklist re-reads what
+  // the coordinator recorded during the build-out (clarifying questions
+  // can close gaps the grilling left open).
+  const [coverageKey, setCoverageKey] = useState(0);
   const [configured, setConfigured] = useState(false);
   // The models this step runs against: the coordinator (planning) and, when
   // a separate adversarial reviewer is chosen, the plan-review model. Both
@@ -83,6 +88,7 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
     try {
       const answer = await sendDirective(text, "work-plan");
       appendSetupChatLine({ role: "coordinator", text: answer });
+      setCoverageKey((k) => k + 1);
       // The build-out may have produced or revised plans, milestones and
       // orders: pull the latest state so the summary stays honest.
       await refresh();
@@ -166,6 +172,8 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
           </div>
         )}
       </div>
+
+      <CoverageChecklist refreshKey={coverageKey} />
 
       {error !== null && (
         <p role="alert" className="error">

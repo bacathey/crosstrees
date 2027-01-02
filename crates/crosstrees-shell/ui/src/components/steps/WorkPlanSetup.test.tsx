@@ -89,6 +89,44 @@ describe("WorkPlanSetup", () => {
     );
   });
 
+  it("shows the coverage checklist and re-reads it after each exchange", async () => {
+    let coveredPurpose = false;
+    defaultRoute({
+      ...CONFIGURED,
+      plans: async () => [],
+      orchestrator_chat: async () => "noted",
+      setup_coverage: async () =>
+        coveredPurpose
+          ? [
+              {
+                project_id: 1,
+                dimension: "purpose",
+                status: "covered",
+                summary: "a game engine",
+              },
+            ]
+          : [],
+    });
+    render(<WorkPlanSetup onComplete={() => {}} />);
+    // The checklist is on the work-plan step too: gaps the grilling left
+    // open stay visible while the coordinator decomposes the work.
+    expect(await screen.findByTestId("coverage-checklist")).toBeTruthy();
+    expect(screen.getByTestId("coverage-summary").textContent).toContain("0/9");
+    // An exchange re-reads it: whatever the coordinator recorded during
+    // the build-out shows up without a reload.
+    coveredPurpose = true;
+    fireEvent.change(screen.getByTestId("workplan-chat-input"), {
+      target: { value: "what about the renderer?" },
+    });
+    fireEvent.click(screen.getByTestId("workplan-chat-send"));
+    await waitFor(() =>
+      expect(screen.getByTestId("coverage-summary").textContent).toContain("1/9"),
+    );
+    expect(screen.getByTestId("coverage-purpose").getAttribute("data-status")).toBe(
+      "covered",
+    );
+  });
+
   it("offers to approve a plan that is in review", async () => {
     defaultRoute(CONFIGURED);
     render(<WorkPlanSetup onComplete={() => {}} />);

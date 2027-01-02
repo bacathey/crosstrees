@@ -145,7 +145,9 @@ fill in as the coordinator records them.
 
 When the conversation feels right, the wizard moves on to **Build work plan**:
 ask the coordinator to decompose the project, answer its clarifying questions,
-and approve the plan when it is ready. Completing that step opens the standard
+and approve the plan when it is ready. The coverage checklist rides along on
+this step too — clarifying questions during the build-out can close the gaps
+the grilling left open. Completing that step opens the standard
 project **Dashboard** and menu. The dashboard carries a **planning-pipeline
 stage strip** — system docs → decomposition → sizing → architecture review →
 queued — derived from the store, plus a **sprint view** listing the active
