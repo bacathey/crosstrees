@@ -16,6 +16,7 @@ pub mod openai;
 pub mod provider;
 pub mod supervise;
 pub mod tls;
+pub mod tuning;
 pub mod types;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
@@ -37,6 +38,10 @@ pub use supervise::{
     HealthCheck, ManagedHandle, ProcessSpec, ProcessState, SupervisionEvent, Supervisor,
 };
 pub use tls::ensure_ring_provider;
+pub use tuning::{
+    llama_cpp_flags, recommend, GpuLayerSetting, Tuning, LLAMA_CPP_FA_VALUE_BUILD,
+    LLAMA_CPP_LM_BUILD,
+};
 pub use types::{
     CompletionRequest, Health, Message, ModelInfo, ProviderId, ProviderKind, StreamEvent, ToolCall,
     ToolSpec, Usage,
