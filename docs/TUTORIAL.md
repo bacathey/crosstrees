@@ -8,9 +8,9 @@ If you only read one section, read [Step 6](#6-run-the-work-order).
 
 ## 0. Prerequisites
 
-- **Rust** (stable, pinned by `rust-toolchain.toml`), **Node.js ≥ 18** with
-  **pnpm** (`corepack enable`), and the Tauri Linux system packages
-  (webkit2gtk et al. — see [DEPENDENCIES.md](DEPENDENCIES.md)).
+- **Rust** (stable, pinned by `rust-toolchain.toml`), **Node.js ≥ 22.12**
+  (Vite 8) with **pnpm** (`corepack enable`), and the Tauri Linux system
+  packages (webkit2gtk et al. — see [DEPENDENCIES.md](DEPENDENCIES.md)).
 - **A model**, either:
   - a local engine — crosstrees detects Ollama, llama.cpp and LM Studio on
     your machine and can start them for you (ADR 0029). With llama.cpp
@@ -25,10 +25,12 @@ If you only read one section, read [Step 6](#6-run-the-work-order).
 
 ## 1. Start the app
 
-From the repository root, in dev mode:
+From the shell crate, in dev mode (the Tauri CLI is a devDependency there —
+no global install):
 
 ```bash
-cargo tauri dev
+cd crates/crosstrees-shell
+pnpm tauri dev
 ```
 
 This starts the Vite dev server for the UI and opens the desktop window.
