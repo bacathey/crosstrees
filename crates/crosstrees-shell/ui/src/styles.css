@@ -1686,6 +1686,46 @@ h1 {
   height: 100%;
 }
 
+/* Grilling coverage checklist: a quiet count that opens into the list. */
+.coverage-checklist summary {
+  cursor: pointer;
+  color: #8b949e;
+  font-size: 0.85rem;
+  user-select: none;
+}
+
+.coverage-checklist ul {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.coverage-checklist li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: #8b949e;
+}
+
+.coverage-checklist li[data-status="covered"] .coverage-icon {
+  color: #3fb950;
+}
+
+.coverage-checklist li[data-status="skipped"] {
+  color: #6e7681;
+}
+
+.coverage-note {
+  color: #6e7681;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workplan-step {
   display: flex;
   flex-direction: column;

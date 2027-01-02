@@ -4,6 +4,7 @@
 //! orchestrator agent (agents-native) drives them with model judgment.
 
 pub mod blockers;
+pub mod coverage;
 pub mod firewall;
 pub mod policy;
 pub mod reevaluation;
@@ -11,6 +12,7 @@ pub mod sizing;
 pub mod states;
 
 pub use blockers::{Blocker, BlockerKind};
+pub use coverage::{valid_coverage_dimension, CoverageStatus, COVERAGE_DIMENSIONS};
 pub use firewall::{merge_patterns, path_is_sensitive, scan_payload, DEFAULT_SENSITIVE_PATTERNS};
 pub use policy::{
     decide, is_major_module, model_family, models_are_dissimilar, parse_resource_map,

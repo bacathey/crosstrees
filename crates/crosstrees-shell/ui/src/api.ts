@@ -662,6 +662,26 @@ export function sendDirective(
   return invoke<string>("orchestrator_chat", { directive, phase: phase ?? null });
 }
 
+// ------------------------------------------------------ setup coverage
+
+/** One grilling-coverage row: a dimension the coordinator confirmed. */
+export interface SetupCoverageRow {
+  id: number;
+  project_id: number;
+  /** Canonical dimension (purpose, users, …). */
+  dimension: string;
+  /** open | covered | skipped. */
+  status: string;
+  /** The confirmed answer, one line. */
+  summary: string;
+  updated_at: string;
+}
+
+/** The active project's coverage rows (an absent project reads empty). */
+export function fetchSetupCoverage(): Promise<SetupCoverageRow[]> {
+  return invoke<SetupCoverageRow[]>("setup_coverage").catch(() => []);
+}
+
 export function closeWorkOrder(workOrderId: number): Promise<void> {
   return invoke<void>("close_work_order", { workOrderId });
 }

@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { fetchOrchestratorSettings, sendDirective } from "../../api";
 import { useCoordinatorStatus } from "../../coordinatorPresence";
 import CoordinatorChat from "../CoordinatorChat";
+import CoverageChecklist from "../CoverageChecklist";
 import { appendSetupChatLine } from "../../setupChat";
 
 export default function ProjectGrilling({
@@ -16,6 +17,9 @@ export default function ProjectGrilling({
   onComplete: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  // Bumped after every exchange so the coverage checklist re-reads what
+  // the coordinator recorded during the run.
+  const [coverageKey, setCoverageKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   // The coordinator model the grilling runs against — a chip in the
@@ -47,6 +51,7 @@ export default function ProjectGrilling({
     try {
       const answer = await sendDirective(text, "grilling");
       appendSetupChatLine({ role: "coordinator", text: answer });
+      setCoverageKey((k) => k + 1);
       // The conversation has begun: the grilling step is complete and the
       // wizard moves on to building the work plan from what was described.
       onComplete();
@@ -74,6 +79,8 @@ export default function ProjectGrilling({
         <strong>Describe your project.</strong> The conversation continues into
         planning — the same window, one thread.
       </p>
+
+      <CoverageChecklist refreshKey={coverageKey} />
 
       {error !== null && (
         <p role="alert" className="error">

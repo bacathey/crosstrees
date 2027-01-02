@@ -100,6 +100,92 @@ impl Store {
     }
 }
 
+/// One persisted setup-coverage row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupCoverageRow {
+    /// Row id.
+    pub id: i64,
+    /// Owning project.
+    pub project_id: i64,
+    /// Canonical dimension name (see `crosstrees_core::coverage`).
+    pub dimension: String,
+    /// `open` | `covered` | `skipped`.
+    pub status: String,
+    /// The coordinator's one-line summary of the confirmed answer.
+    pub summary: String,
+    /// Last update timestamp (UTC, store default).
+    pub updated_at: String,
+}
+
+impl Store {
+    /// Record (upsert) the coverage status of one grilling dimension for
+    /// a project: the latest status wins, one row per (project, dimension).
+    pub async fn record_setup_coverage(
+        &self,
+        project_id: i64,
+        dimension: &str,
+        status: &str,
+        summary: &str,
+    ) -> Result<SetupCoverageRow, StoreError> {
+        sqlx::query(
+            "INSERT INTO setup_coverage (project_id, dimension, status, summary, updated_at)
+             VALUES (?1, ?2, ?3, ?4, datetime('now'))
+             ON CONFLICT (project_id, dimension) DO UPDATE SET
+                 status = excluded.status,
+                 summary = excluded.summary,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(project_id)
+        .bind(dimension)
+        .bind(status)
+        .bind(summary)
+        .execute(self.pool())
+        .await?;
+        let row = sqlx::query(
+            "SELECT id, project_id, dimension, status, summary, updated_at
+             FROM setup_coverage WHERE project_id = ?1 AND dimension = ?2",
+        )
+        .bind(project_id)
+        .bind(dimension)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(SetupCoverageRow {
+            id: row.try_get("id")?,
+            project_id: row.try_get("project_id")?,
+            dimension: row.try_get("dimension")?,
+            status: row.try_get("status")?,
+            summary: row.try_get("summary")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+
+    /// A project's coverage rows, in first-recorded order.
+    pub async fn setup_coverage(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<SetupCoverageRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, dimension, status, summary, updated_at
+             FROM setup_coverage WHERE project_id = ?1 ORDER BY id ASC",
+        )
+        .bind(project_id)
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(SetupCoverageRow {
+                    id: r.try_get("id")?,
+                    project_id: r.try_get("project_id")?,
+                    dimension: r.try_get("dimension")?,
+                    status: r.try_get("status")?,
+                    summary: r.try_get("summary")?,
+                    updated_at: r.try_get("updated_at")?,
+                })
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +282,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::Sql(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn coverage_upserts_per_dimension() {
+        let store = Store::open_in_memory().await.unwrap();
+        let pid = project(&store, "alpha").await;
+
+        store
+            .record_setup_coverage(pid, "purpose", "covered", "a game engine")
+            .await
+            .unwrap();
+        store
+            .record_setup_coverage(pid, "users", "open", "")
+            .await
+            .unwrap();
+
+        let rows = store.setup_coverage(pid).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].dimension, "purpose");
+        assert_eq!(rows[0].status, "covered");
+
+        // The latest status for a dimension wins; no second row.
+        store
+            .record_setup_coverage(pid, "purpose", "skipped", "not relevant")
+            .await
+            .unwrap();
+        let rows = store.setup_coverage(pid).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let purpose = rows.iter().find(|r| r.dimension == "purpose").unwrap();
+        assert_eq!(purpose.status, "skipped");
+        assert_eq!(purpose.summary, "not relevant");
+    }
+
+    #[tokio::test]
+    async fn coverage_is_scoped_to_its_project() {
+        let store = Store::open_in_memory().await.unwrap();
+        let a = project(&store, "alpha").await;
+        let b = project(&store, "beta").await;
+        store
+            .record_setup_coverage(a, "risks", "covered", "build times")
+            .await
+            .unwrap();
+        assert!(store.setup_coverage(b).await.unwrap().is_empty());
+        assert_eq!(store.setup_coverage(a).await.unwrap().len(), 1);
     }
 }

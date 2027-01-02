@@ -918,6 +918,69 @@ impl Tool for CpTool {
                 names.sort();
                 Ok(to_json(&names))
             }
+            "read_system_doc" => {
+                let project = active(&self.store).await?;
+                let root = project.repo_path.clone().ok_or_else(|| {
+                    ToolError::Invalid(
+                        "the project has no sandbox directory yet — system docs need one".into(),
+                    )
+                })?;
+                let filename = str_arg(args, "filename")?;
+                let path = system_doc_path(&root, &filename)?;
+                match tokio::fs::read_to_string(&path).await {
+                    Ok(content) => Ok(content),
+                    Err(_) => {
+                        // A missing doc is a question the model can answer
+                        // itself: list what does exist.
+                        let dir = std::path::Path::new(&root).join("docs").join("system");
+                        let mut names: Vec<String> = Vec::new();
+                        if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+                            while let Ok(Some(entry)) = entries.next_entry().await {
+                                if let Some(name) = entry.file_name().to_str() {
+                                    if name.ends_with(".md") {
+                                        names.push(name.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        names.sort();
+                        Err(ToolError::Invalid(format!(
+                            "no system doc {filename:?}; available: {}",
+                            if names.is_empty() {
+                                "(none yet)".to_string()
+                            } else {
+                                names.join(", ")
+                            }
+                        )))
+                    }
+                }
+            }
+            "record_coverage" => {
+                let project = active(&self.store).await?;
+                let dimension = str_arg(args, "dimension")?;
+                let status = str_arg(args, "status")?;
+                let summary = args.get("summary").and_then(Value::as_str).unwrap_or("");
+                if !crosstrees_core::valid_coverage_dimension(&dimension) {
+                    return Err(ToolError::Invalid(format!(
+                        "unknown coverage dimension {dimension:?}; expected one of {}",
+                        crosstrees_core::COVERAGE_DIMENSIONS
+                            .iter()
+                            .map(|(d, _)| *d)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
+                let parsed = crosstrees_core::CoverageStatus::parse(&status).ok_or_else(|| {
+                    ToolError::Invalid(format!(
+                        "unknown coverage status {status:?}; expected open, covered or skipped"
+                    ))
+                })?;
+                self.store
+                    .record_setup_coverage(project.id, &dimension, parsed.as_str(), summary)
+                    .await
+                    .map_err(store_err)?;
+                Ok(format!("coverage: {dimension} → {}", parsed.as_str()))
+            }
             other => Err(ToolError::Invalid(format!("unknown tool {other}"))),
         }
     }
@@ -1072,6 +1135,22 @@ fn control_plane_tools(store: &Store, model: &str) -> Vec<Arc<dyn Tool>> {
             "list_system_docs",
             "List the system docs that exist for the active project (docs/system/*.md).",
             json!({"type": "object", "properties": {}}),
+        ),
+        (
+            "read_system_doc",
+            "Read one system doc (docs/system/<filename>.md) of the active project — the durable record of what the grilling established. Read before building or revising the plan.",
+            json!({"type": "object", "properties": {
+                "filename": {"type": "string", "description": "plain .md filename, e.g. architecture.md"},
+            }, "required": ["filename"]}),
+        ),
+        (
+            "record_coverage",
+            "Record the grilling coverage of one dimension (purpose, users, capabilities, domain_data, integrations, platform_constraints, non_functional, risks, out_of_scope). Mark covered only when the operator's answer is concrete and confirmed; skipped when deliberately not relevant. Record as the conversation confirms each dimension.",
+            json!({"type": "object", "properties": {
+                "dimension": {"type": "string", "enum": ["purpose", "users", "capabilities", "domain_data", "integrations", "platform_constraints", "non_functional", "risks", "out_of_scope"]},
+                "status": {"type": "string", "enum": ["open", "covered", "skipped"]},
+                "summary": {"type": "string", "description": "one line: the confirmed answer"},
+            }, "required": ["dimension", "status"]}),
         ),
         (
             "propose_sizing",
@@ -1300,6 +1379,89 @@ mod tests {
             .find(|t| t.spec().name == name)
             .cloned()
             .expect("tool exists")
+    }
+
+    #[tokio::test]
+    async fn read_system_doc_returns_the_doc_and_lists_what_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .create_project_in_dir("p", dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let orch = Orchestrator::new(
+            Arc::new(FixedText("{}")),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let tools = orch.tools();
+        find_tool(&tools, "write_system_doc")
+            .execute(
+                &json!({"filename": "purpose.md", "title": "Purpose", "body": "widgets, at scale"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+
+        let reader = find_tool(&tools, "read_system_doc");
+        let out = reader
+            .execute(&json!({"filename": "purpose.md"}), &ctx())
+            .await
+            .unwrap();
+        assert!(out.contains("widgets, at scale"), "{out}");
+
+        // A missing doc errors with the available listings — the model can
+        // recover without a second guess.
+        let err = reader
+            .execute(&json!({"filename": "vibes.md"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("purpose.md"),
+            "{err} should list what exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn record_coverage_validates_and_upserts() {
+        let store = Store::open_in_memory().await.unwrap();
+        store.create_active_project("p").await.unwrap();
+        let pid = store.active_project().await.unwrap().unwrap().id;
+        let orch = Orchestrator::new(
+            Arc::new(FixedText("{}")),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let tools = orch.tools();
+        let recorder = find_tool(&tools, "record_coverage");
+
+        let out = recorder
+            .execute(
+                &json!({"dimension": "purpose", "status": "covered", "summary": "a game engine"}),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("covered"), "{out}");
+
+        // Junk in, rejected: unknown dimension and unknown status.
+        let err = recorder
+            .execute(&json!({"dimension": "vibes", "status": "covered"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("vibes"), "{err}");
+        let err = recorder
+            .execute(&json!({"dimension": "users", "status": "mostly"}), &ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("mostly"), "{err}");
+
+        // The row is visible to the store (the UI reads the same table).
+        let rows = store.setup_coverage(pid).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].dimension, "purpose");
+        assert_eq!(rows[0].status, "covered");
+        assert_eq!(rows[0].summary, "a game engine");
     }
 
     #[test]

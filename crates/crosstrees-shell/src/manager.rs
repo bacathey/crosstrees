@@ -29,6 +29,7 @@ use crosstrees_store::control_plane::{
     WorkerProfileRow,
 };
 use crosstrees_store::pull_requests::PullRequestRow;
+use crosstrees_store::setup_chat::SetupCoverageRow;
 use crosstrees_store::{repo::RunEvent, Store};
 use tokio::sync::{mpsc, Mutex};
 
@@ -2471,6 +2472,18 @@ impl RunManager {
             .list_audit_prefix("pr_", limit as i64)
             .await
             .map_err(fmt)
+    }
+
+    /// The active project's grilling-coverage rows — which dimensions of
+    /// the project description the coordinator has confirmed.
+    pub async fn setup_coverage(&self) -> Result<Vec<SetupCoverageRow>, String> {
+        let project = self
+            .store
+            .active_project()
+            .await
+            .map_err(fmt)?
+            .ok_or_else(|| "no active project".to_string())?;
+        self.store.setup_coverage(project.id).await.map_err(fmt)
     }
 
     /// Close a pull request without merging (the operator declines the

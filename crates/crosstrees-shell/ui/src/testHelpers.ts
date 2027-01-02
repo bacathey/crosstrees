@@ -233,6 +233,8 @@ export function defaultRoute(
     pr_audit_trail: async () => [],
     set_orchestrator_settings: async () => null,
     orchestrator_chat: async () => "decomposed into three work orders",
+    // grilling coverage checklist
+    setup_coverage: async () => [],
     // adversarial reviewer (ADR 0033)
     reviewer_settings: async () => null,
     set_adversarial_settings: async () => null,
