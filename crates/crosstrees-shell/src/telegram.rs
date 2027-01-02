@@ -659,7 +659,13 @@ async fn steer(store: &Store, client: &TgClient, chat_id: &str, text: &str) {
     }
     // The full orchestrator loop runs here; steering blocks this poll cycle
     // (acceptable for a single operator — noted in /help).
-    match crate::manager::orchestrator_directive(store, text).await {
+    match crate::manager::orchestrator_directive(
+        store,
+        text,
+        crosstrees_agents_native::SetupPhase::Steer,
+    )
+    .await
+    {
         Ok(answer) => {
             let _ = client
                 .send_message(

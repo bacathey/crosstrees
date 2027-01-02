@@ -951,13 +951,17 @@ async fn pr_audit_trail(
     manager.pr_audit_trail(limit.unwrap_or(20) as usize).await
 }
 
-/// One orchestrator chat turn; returns the final answer.
+/// One orchestrator chat turn; returns the final answer. `phase` selects
+/// the coordinator persona ("grilling" | "work-plan"; default steering).
 #[tauri::command]
 async fn orchestrator_chat(
     manager: State<'_, RunManager>,
     directive: String,
+    phase: Option<String>,
 ) -> Result<String, String> {
-    manager.orchestrator_chat(&directive).await
+    manager
+        .orchestrator_chat(&directive, phase.as_deref())
+        .await
 }
 
 // ---------------------------------------------------------------- fleet

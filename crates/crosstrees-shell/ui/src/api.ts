@@ -652,8 +652,14 @@ export function saveAdversarialSettings(args: {
   });
 }
 
-export function sendDirective(directive: string): Promise<string> {
-  return invoke<string>("orchestrator_chat", { directive });
+/** The setup-conversation phase: which coordinator persona answers. */
+export type SetupPhase = "grilling" | "work-plan" | "steer";
+
+export function sendDirective(
+  directive: string,
+  phase?: SetupPhase,
+): Promise<string> {
+  return invoke<string>("orchestrator_chat", { directive, phase: phase ?? null });
 }
 
 export function closeWorkOrder(workOrderId: number): Promise<void> {

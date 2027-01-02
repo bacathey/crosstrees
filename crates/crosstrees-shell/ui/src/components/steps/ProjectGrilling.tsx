@@ -45,7 +45,7 @@ export default function ProjectGrilling({
     setError(null);
     appendSetupChatLine({ role: "you", text });
     try {
-      const answer = await sendDirective(text);
+      const answer = await sendDirective(text, "grilling");
       appendSetupChatLine({ role: "coordinator", text: answer });
       // The conversation has begun: the grilling step is complete and the
       // wizard moves on to building the work plan from what was described.

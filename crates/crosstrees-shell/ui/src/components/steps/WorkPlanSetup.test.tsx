@@ -75,6 +75,7 @@ describe("WorkPlanSetup", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("orchestrator_chat", {
         directive: "prioritize the parser first",
+        phase: "work-plan",
       }),
     );
     // The refresh after the reply re-reads the (still empty) plan list.

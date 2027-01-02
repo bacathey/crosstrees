@@ -15,7 +15,7 @@ use crosstrees_agents_native::policy::{ExecutionLevel, ExecutionPolicy};
 use crosstrees_agents_native::{
     default_tools, landing, parse_sizing_verdicts, run_agent, settle_sizing, AgentConfig,
     AgentEvent, Budgets, Orchestrator, OrchestratorConfig, RunControl, RunOutcome, RunSpec,
-    RunWorkspace, SizingOutcome,
+    RunWorkspace, SetupPhase, SizingOutcome,
 };
 use crosstrees_core::{
     decide, states, DispatchDecision, DispatchPolicyKind, ReadyOrder, WorkerProfile,
@@ -1094,6 +1094,7 @@ impl RunManager {
                         model: params.model.clone(),
                         ..Default::default()
                     },
+                    history: vec![],
                 };
                 // ADR 0028: resolve the project's command execution level
                 // and its approval channel before the loop starts.
@@ -2776,8 +2777,13 @@ impl RunManager {
     /// and return its final answer. The directive's side effects live on the
     /// control plane (plans, work orders, blockers, defects) — refresh the
     /// board afterwards.
-    pub async fn orchestrator_chat(&self, directive: &str) -> Result<String, String> {
-        orchestrator_directive(&self.store, directive).await
+    pub async fn orchestrator_chat(
+        &self,
+        directive: &str,
+        phase: Option<&str>,
+    ) -> Result<String, String> {
+        let phase = phase.map(SetupPhase::parse).unwrap_or(SetupPhase::Steer);
+        orchestrator_directive(&self.store, directive, phase).await
     }
 
     /// Events of a run after `after_seq`, in order (spectate polling).
@@ -3456,6 +3462,7 @@ pub(crate) async fn ensure_orchestrator_ready(store: &Store) -> Result<(), Strin
 pub(crate) async fn orchestrator_directive(
     store: &Store,
     directive: &str,
+    phase: SetupPhase,
 ) -> Result<String, String> {
     // Load the coordinator's model when needed: a dead local engine on a
     // conventional port is started before the request goes out.
@@ -3463,10 +3470,27 @@ pub(crate) async fn orchestrator_directive(
     let orch = orchestrator_from_store(store).await.ok_or_else(|| {
         "orchestrator not configured — save provider, endpoint and model first".to_string()
     })?;
+    // The conversation is server-side state: the operator's turn is
+    // persisted before the run (so the model's context is the thread *up
+    // to* this directive), and the answer lands after it. Persistence is
+    // best-effort — a failed write degrades context, it does not fail the
+    // turn.
+    if let Ok(Some(project)) = store.active_project().await {
+        let _ = store
+            .append_setup_chat_turn(project.id, phase.as_str(), "operator", directive)
+            .await;
+    }
     let (tx, _rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let outcome = orch.handle_directive(directive, tx).await;
+    let outcome = orch.handle_directive_phase(directive, &phase, tx).await;
     match outcome {
-        RunOutcome::FinalAnswer { content } => Ok(content),
+        RunOutcome::FinalAnswer { content } => {
+            if let Ok(Some(project)) = store.active_project().await {
+                let _ = store
+                    .append_setup_chat_turn(project.id, phase.as_str(), "coordinator", &content)
+                    .await;
+            }
+            Ok(content)
+        }
         other => Err(format!(
             "orchestrator run ended without an answer: {other:?}"
         )),
@@ -8801,7 +8825,7 @@ mod tests {
     async fn orchestrator_chat_requires_configuration() {
         let (_store, manager) = bare_manager().await;
         let err = manager
-            .orchestrator_chat("plan something")
+            .orchestrator_chat("plan something", None)
             .await
             .unwrap_err();
         assert!(err.contains("not configured"), "{err}");
@@ -8858,10 +8882,64 @@ mod tests {
             .await
             .unwrap();
         let answer = manager
-            .orchestrator_chat("decompose the feature")
+            .orchestrator_chat("decompose the feature", None)
             .await
             .unwrap();
         assert_eq!(answer, "all done");
+    }
+
+    #[tokio::test]
+    async fn orchestrator_chat_persists_the_setup_conversation() {
+        // Every turn is server-side state: the operator's message lands
+        // before the run and the answer after it, stamped with the phase,
+        // scoped to the active project.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let (store, manager) = bare_manager().await;
+        store.create_active_project("p").await.unwrap();
+        let pid = store.active_project().await.unwrap().unwrap().id;
+        manager
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model", None)
+            .await
+            .unwrap();
+
+        let answer = manager
+            .orchestrator_chat("we build widgets", Some("grilling"))
+            .await
+            .unwrap();
+        assert_eq!(answer, "all done");
+
+        let turns = store.setup_chat_transcript(pid, 10).await.unwrap();
+        let pairs: Vec<(&str, &str, &str)> = turns
+            .iter()
+            .map(|t| (t.speaker.as_str(), t.phase.as_str(), t.body.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("operator", "grilling", "we build widgets"),
+                ("coordinator", "grilling", "all done"),
+            ]
+        );
+
+        // A second turn in work-plan phase continues the same thread.
+        manager
+            .orchestrator_chat("plan it", Some("work-plan"))
+            .await
+            .unwrap();
+        let turns = store.setup_chat_transcript(pid, 10).await.unwrap();
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[2].phase, "work-plan");
+        assert_eq!(turns[3].speaker, "coordinator");
     }
 
     #[tokio::test]

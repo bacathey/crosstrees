@@ -49,6 +49,44 @@ request the operator's direction instead of guessing. A plan cannot be approved 
 until the operator has approved (or overridden) the architecture-review gate — \
 surface that instead of retrying. Reply concisely; prefer tool calls over prose.";
 
+/// The setup-conversation phase a directive belongs to. The phase selects
+/// the persona layered onto the orchestrator's base role, and is recorded
+/// on every persisted turn (`setup_chat_turns.phase`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupPhase {
+    /// Project grilling: describing the project to be built.
+    Grilling,
+    /// Work-plan build-out: phases, features, priorities, estimates.
+    WorkPlan,
+    /// Steady-state steering of a running project (the default).
+    Steer,
+}
+
+impl SetupPhase {
+    /// Parse a phase name; anything unrecognized is steering.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "grilling" => Self::Grilling,
+            "work-plan" | "work_plan" => Self::WorkPlan,
+            _ => Self::Steer,
+        }
+    }
+
+    /// The canonical name (the value persisted on turns).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Grilling => "grilling",
+            Self::WorkPlan => "work-plan",
+            Self::Steer => "steer",
+        }
+    }
+
+    /// The system prompt for runs in this phase.
+    pub fn system_prompt(&self) -> String {
+        ORCHESTRATOR_SYSTEM_PROMPT.to_string()
+    }
+}
+
 /// Orchestrator configuration.
 #[derive(Debug, Clone)]
 pub struct OrchestratorConfig {
@@ -92,19 +130,39 @@ impl Orchestrator {
 
     /// Run one operator directive through the agent loop with the
     /// control-plane tools; events stream to `events`.
+    ///
+    /// The directive is the latest turn of the project's setup
+    /// conversation: prior turns are loaded from the store and seeded as
+    /// context, so the model continues a thread instead of answering each
+    /// directive stateless. Defaults to the [`SetupPhase::Steer`] persona.
     pub async fn handle_directive(
         &self,
         directive: &str,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> RunOutcome {
+        self.handle_directive_phase(directive, &SetupPhase::Steer, events)
+            .await
+    }
+
+    /// [`handle_directive`](Self::handle_directive) with an explicit
+    /// setup phase — the phase picks the persona layered onto the
+    /// orchestrator's base role.
+    pub async fn handle_directive_phase(
+        &self,
+        directive: &str,
+        phase: &SetupPhase,
+        events: mpsc::UnboundedSender<AgentEvent>,
+    ) -> RunOutcome {
+        let history = self.setup_history().await;
         let spec = RunSpec {
             goal: directive.to_string(),
             config: AgentConfig {
                 model: self.config.model.clone(),
-                system_prompt: ORCHESTRATOR_SYSTEM_PROMPT.into(),
+                system_prompt: phase.system_prompt(),
                 max_iterations: self.config.max_iterations,
                 max_tokens: None,
             },
+            history,
         };
         run_agent(
             self.provider.clone(),
@@ -119,6 +177,36 @@ impl Orchestrator {
             events,
         )
         .await
+    }
+
+    /// The active project's setup-conversation turns as harness messages
+    /// (operator → `User`, coordinator → `Assistant`). Projects with no
+    /// conversation yet (steering before any setup, a fresh project) yield
+    /// an empty history — a single directive is a complete run.
+    async fn setup_history(&self) -> Vec<crosstrees_harness::Message> {
+        let Ok(Some(project)) = self.store.active_project().await else {
+            return Vec::new();
+        };
+        let Ok(turns) = self
+            .store
+            .setup_chat_transcript(
+                project.id,
+                crosstrees_store::setup_chat::TRANSCRIPT_DEFAULT_LIMIT,
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        turns
+            .iter()
+            .map(|t| match t.speaker.as_str() {
+                "coordinator" => crosstrees_harness::Message::Assistant {
+                    content: t.body.clone(),
+                    tool_calls: vec![],
+                },
+                _ => crosstrees_harness::Message::User(t.body.clone()),
+            })
+            .collect()
     }
 
     /// Completion-time re-evaluation for a finished run (ADR 0005).
@@ -1212,6 +1300,141 @@ mod tests {
             .find(|t| t.spec().name == name)
             .cloned()
             .expect("tool exists")
+    }
+
+    /// A provider that captures every request's messages and replies with
+    /// fixed text — for asserting what the loop actually sent the model.
+    struct Capture {
+        seen: Mutex<Vec<Vec<crosstrees_harness::Message>>>,
+        reply: &'static str,
+    }
+
+    #[async_trait]
+    impl ModelProvider for Capture {
+        fn id(&self) -> &str {
+            "capture"
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn health(&self) -> Health {
+            Health::Healthy {
+                detail: "capture".into(),
+            }
+        }
+        fn complete(
+            &self,
+            req: CompletionRequest,
+        ) -> futures::stream::BoxStream<'static, Result<StreamEvent, HarnessError>> {
+            self.seen.lock().unwrap().push(req.messages);
+            let reply = self.reply;
+            stream::iter(vec![
+                Ok(StreamEvent::ContentDelta(reply.to_string())),
+                Ok(StreamEvent::Done),
+            ])
+            .boxed()
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_directive_seeds_the_setup_conversation() {
+        // The conversation is server-side: turns persisted for the active
+        // project ride into the run ahead of the directive, so the model
+        // continues the thread instead of answering stateless.
+        let store = Store::open_in_memory().await.unwrap();
+        store.create_active_project("p").await.unwrap();
+        let pid = store.active_project().await.unwrap().unwrap().id;
+        store
+            .append_setup_chat_turn(pid, "grilling", "operator", "we build widgets")
+            .await
+            .unwrap();
+        store
+            .append_setup_chat_turn(pid, "grilling", "coordinator", "who are the users?")
+            .await
+            .unwrap();
+
+        let capture = Arc::new(Capture {
+            seen: Mutex::new(Vec::new()),
+            reply: "onward",
+        });
+        let orch = Orchestrator::new(
+            capture.clone(),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let outcome = orch
+            .handle_directive_phase("plan it", &SetupPhase::WorkPlan, tx)
+            .await;
+        assert!(
+            matches!(&outcome, RunOutcome::FinalAnswer { content } if content == "onward"),
+            "{outcome:?}"
+        );
+
+        let msgs = &capture.seen.lock().unwrap()[0];
+        assert!(matches!(&msgs[0], crosstrees_harness::Message::System(_)));
+        assert!(matches!(
+            &msgs[1],
+            crosstrees_harness::Message::User(m) if m == "we build widgets"
+        ));
+        assert!(matches!(
+            &msgs[2],
+            crosstrees_harness::Message::Assistant { content, .. } if content == "who are the users?"
+        ));
+        assert!(matches!(
+            msgs[3],
+            crosstrees_harness::Message::User(ref m) if m == "plan it"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_project_without_a_conversation_runs_clean() {
+        // No turns yet: system + goal only — a single directive is a
+        // complete run, no empty history noise.
+        let store = Store::open_in_memory().await.unwrap();
+        store.create_active_project("p").await.unwrap();
+        let capture = Arc::new(Capture {
+            seen: Mutex::new(Vec::new()),
+            reply: "done",
+        });
+        let orch = Orchestrator::new(
+            capture.clone(),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        orch.handle_directive("steer this", tx).await;
+        let msgs = &capture.seen.lock().unwrap()[0];
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(msgs[1], crosstrees_harness::Message::User(ref m) if m == "steer this"));
+    }
+
+    #[tokio::test]
+    async fn history_never_bleeds_across_projects() {
+        let store = Store::open_in_memory().await.unwrap();
+        store.create_active_project("alpha").await.unwrap();
+        let alpha = store.active_project().await.unwrap().unwrap().id;
+        store
+            .append_setup_chat_turn(alpha, "grilling", "operator", "alpha's thread")
+            .await
+            .unwrap();
+
+        // Switch the active project: the new project's run sees only its
+        // own (empty) conversation.
+        store.create_active_project("beta").await.unwrap();
+        let capture = Arc::new(Capture {
+            seen: Mutex::new(Vec::new()),
+            reply: "done",
+        });
+        let orch = Orchestrator::new(
+            capture.clone(),
+            store.clone(),
+            OrchestratorConfig::default(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        orch.handle_directive("plan beta", tx).await;
+        let msgs = &capture.seen.lock().unwrap()[0];
+        assert_eq!(msgs.len(), 2, "alpha's turn leaked into beta");
     }
 
     #[tokio::test]

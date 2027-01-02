@@ -613,6 +613,7 @@ async fn execute_assignment(
     let spec = RunSpec {
         goal: assignment.goal.clone(),
         config,
+        history: vec![],
     };
     let budgets = Budgets::run_only(crosstrees_harness::RunBudget::new(assignment.max_tokens));
 

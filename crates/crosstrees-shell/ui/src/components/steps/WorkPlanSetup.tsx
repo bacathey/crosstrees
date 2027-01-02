@@ -81,7 +81,7 @@ export default function WorkPlanSetup({ onComplete }: { onComplete: () => void }
     setError(null);
     appendSetupChatLine({ role: "you", text });
     try {
-      const answer = await sendDirective(text);
+      const answer = await sendDirective(text, "work-plan");
       appendSetupChatLine({ role: "coordinator", text: answer });
       // The build-out may have produced or revised plans, milestones and
       // orders: pull the latest state so the summary stays honest.

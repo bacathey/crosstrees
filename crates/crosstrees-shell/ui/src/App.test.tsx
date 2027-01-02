@@ -111,6 +111,9 @@ describe("App", () => {
     // The grilling directive resolves only when the test releases it, so
     // the busy status line can be observed.
     let releaseChat: (value: string) => void = () => {};
+    // The args of the grilling directive: the phase rides along so the
+    // coordinator answers as the grilling persona, server-side.
+    let chatArgs: { directive: string; phase: string | null } | null = null;
     defaultRoute({
       projects_list: async () => [{ id: 1, name: "Alpha", is_active: true }],
       board: async () => [],
@@ -138,11 +141,14 @@ describe("App", () => {
         api_key: null,
         model: "test-model",
       }),
-      orchestrator_chat: () =>
-        new Promise<string>((resolve) => {
+      orchestrator_chat: (...a: unknown[]) => {
+        const args = a[0] as typeof chatArgs;
+        chatArgs = args;
+        return new Promise<string>((resolve) => {
           hasContent = true;
           releaseChat = resolve;
-        }),
+        });
+      },
       // A separately chosen adversarial reviewer: the planning step shows
       // which model reviews the plan.
       reviewer_settings: async () => ({
@@ -178,6 +184,8 @@ describe("App", () => {
     expect(
       (await screen.findByTestId("chat-status")).textContent,
     ).toContain("Thinking");
+    // The directive is tagged with its phase: the grilling persona answers.
+    expect(chatArgs).toEqual({ directive: "a game engine with ECS", phase: "grilling" });
     // The grilling reply lands: the wizard advances to the work-plan step.
     releaseChat("here is the plan skeleton");
     expect(await screen.findByTestId("workplan-step")).toBeTruthy();

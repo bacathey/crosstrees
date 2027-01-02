@@ -78,6 +78,12 @@ pub struct RunSpec {
     pub goal: String,
     /// Loop configuration.
     pub config: AgentConfig,
+    /// Prior conversation turns seeded ahead of the goal — operator turns
+    /// as `User`, coordinator turns as `Assistant`. The agent loop is
+    /// stateless between runs; this is how a multi-turn conversation (the
+    /// setup grilling, plan steering) reaches a model that would otherwise
+    /// see only the latest directive. Empty for single-shot runs.
+    pub history: Vec<Message>,
 }
 
 /// Aggregated view of one streamed turn.
@@ -118,10 +124,11 @@ pub async fn run_agent(
         policy,
     };
     let tool_specs: Vec<ToolSpec> = tools.iter().map(|t| t.spec()).collect();
-    let mut messages = vec![
-        Message::System(spec.config.system_prompt.clone()),
-        Message::User(spec.goal.clone()),
-    ];
+    let mut messages = vec![Message::System(spec.config.system_prompt.clone())];
+    // Seeded conversation history (if any) rides between the system prompt
+    // and the goal, so the model sees the thread it is continuing.
+    messages.extend(spec.history.clone());
+    messages.push(Message::User(spec.goal.clone()));
 
     for iteration in 1..=spec.config.max_iterations {
         control.wait_if_paused().await;
@@ -474,6 +481,7 @@ mod tests {
                 ..Default::default()
             }
             .with_iterations(max_iterations),
+            history: vec![],
         }
     }
 

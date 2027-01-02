@@ -10,6 +10,7 @@ pub mod control_plane;
 pub mod fleet;
 pub mod pull_requests;
 pub mod repo;
+pub mod setup_chat;
 
 use std::path::Path;
 use std::time::Duration;

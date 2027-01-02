@@ -239,6 +239,7 @@ describe("CoordinatorView", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("orchestrator_chat", {
         directive: "decompose the parser",
+        phase: null,
       }),
     );
   });
