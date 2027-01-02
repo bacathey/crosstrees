@@ -1123,6 +1123,16 @@ async fn hf_model_files(repo_id: String) -> Result<Vec<crosstrees_harness::HfMod
         .map_err(|e| e.to_string())
 }
 
+/// A Hub repository's metadata (parameter counts, tag, license) — secondary
+/// enrichment when a repo id is known (ADR 0035).
+#[tauri::command]
+async fn hf_model_metadata(repo_id: String) -> Result<crosstrees_harness::HfModelMetadata, String> {
+    crosstrees_harness::HfClient::new()
+        .model_metadata(repo_id.trim())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // -------------------------------------------------------- cloud workers
 
 /// Cloud workers registered for this installation (worker setup page):
@@ -1458,6 +1468,7 @@ pub fn run() {
             probe_model_endpoint,
             hf_search_models,
             hf_model_files,
+            hf_model_metadata,
             pause_run,
             resume_run,
             cancel_run,

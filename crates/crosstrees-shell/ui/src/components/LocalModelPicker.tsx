@@ -14,9 +14,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   detectEngineForModel,
   hfModelFiles,
+  hfModelMetadata,
   hfSearchModels,
   probeModelEndpoint,
   type HfModel,
+  type HfModelMetadata,
 } from "../api";
 import { modelNameFromPath } from "../modelName";
 import { ENGINE_LABELS, probeSummary } from "../probe";
@@ -38,7 +40,17 @@ function humanSize(bytes: number): string {
 function compactCount(n: number): string {
   if (n < 1000) return String(n);
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  return `${(n / 1_000_000_000).toFixed(1)}B`;
+}
+
+/** The repo's enrichment line: tag · params · license (best effort). */
+function metadataLine(m: HfModelMetadata): string | null {
+  const parts: string[] = [];
+  if (m.pipeline_tag !== null) parts.push(m.pipeline_tag);
+  if (m.param_count !== null) parts.push(`${compactCount(m.param_count)} params`);
+  if (m.license !== null) parts.push(m.license);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** The Hugging Face discovery panel: search → repo file list. */
@@ -47,6 +59,7 @@ function HfSearch({ onClose }: { onClose: () => void }) {
   const [results, setResults] = useState<HfModel[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [files, setFiles] = useState<{ path: string; size: number }[] | null>(null);
+  const [meta, setMeta] = useState<HfModelMetadata | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -67,9 +80,17 @@ function HfSearch({ onClose }: { onClose: () => void }) {
     setError(null);
     setSelected(repoId);
     setFiles(null);
+    setMeta(null);
     setCopied(false);
+    // File list and metadata are independent; the metadata is enrichment,
+    // so its failure never fails the panel.
     try {
-      setFiles(await hfModelFiles(repoId));
+      const [f, m] = await Promise.all([
+        hfModelFiles(repoId),
+        hfModelMetadata(repoId).catch(() => null),
+      ]);
+      setFiles(f);
+      setMeta(m);
     } catch (e) {
       setError(String(e));
     }
@@ -149,6 +170,11 @@ function HfSearch({ onClose }: { onClose: () => void }) {
               {copied ? "Copied" : "Copy repo id"}
             </button>
           </div>
+          {meta !== null && metadataLine(meta) !== null && (
+            <span className="view-note" data-testid="hf-repo-meta">
+              {metadataLine(meta)}
+            </span>
+          )}
           {files === null && <p className="view-note">Loading files…</p>}
           {files !== null && files.length === 0 && (
             <p className="view-note">

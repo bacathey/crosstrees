@@ -316,6 +316,14 @@ export function defaultRoute(
     // Hugging Face Hub discovery (local model picker)
     hf_search_models: async () => [],
     hf_model_files: async () => [],
+    hf_model_metadata: async () => ({
+      id: "",
+      downloads: 0,
+      likes: 0,
+      pipeline_tag: null,
+      license: null,
+      param_count: null,
+    }),
     // peer join (left-column fleet controls)
     join_project: async () => ({
       joined: true,

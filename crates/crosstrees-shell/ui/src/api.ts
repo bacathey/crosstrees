@@ -1461,3 +1461,19 @@ export function recentModelLoads(limit?: number): Promise<ModelLoadRecord[]> {
 export function modelRuntimeProfiles(): Promise<ModelRuntimeProfile[]> {
   return invoke<ModelRuntimeProfile[]>("model_runtime_profiles");
 }
+
+/** A single Hub repository's metadata (ADR 0035 enrichment). */
+export interface HfModelMetadata {
+  id: string;
+  downloads: number;
+  likes: number;
+  pipeline_tag: string | null;
+  license: string | null;
+  /** Total parameter count from the safetensors metadata. */
+  param_count: number | null;
+}
+
+/** A Hub repository's metadata: parameter counts, tag, license. */
+export function hfModelMetadata(repoId: string): Promise<HfModelMetadata> {
+  return invoke<HfModelMetadata>("hf_model_metadata", { repoId });
+}

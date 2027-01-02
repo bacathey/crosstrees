@@ -81,6 +81,53 @@ describe("LocalModelPicker — Hugging Face search", () => {
     expect(screen.getByTestId("hf-download-note").textContent).toContain("coming soon");
   });
 
+  it("enriches the selected repo with tag, params, and license (ADR 0035)", async () => {
+    defaultRoute({
+      hf_search_models: async () => HF_RESULTS,
+      hf_model_files: async () => HF_FILES,
+      hf_model_metadata: async () => ({
+        id: HF_RESULTS[0].id,
+        downloads: 123456,
+        likes: 678,
+        pipeline_tag: "text-generation",
+        license: "mit",
+        param_count: 1_234_567_890,
+      }),
+    });
+    render(<LocalModelPicker path="" onChange={() => {}} />);
+    fireEvent.click(screen.getByTestId("hf-search-toggle"));
+    fireEvent.change(screen.getByLabelText(/hugging face search/i), {
+      target: { value: "llama" },
+    });
+    fireEvent.click(screen.getByTestId("hf-search-go"));
+    fireEvent.click(await screen.findByTestId(`hf-result-${HF_RESULTS[0].id}`));
+    const meta = await screen.findByTestId("hf-repo-meta");
+    expect(meta.textContent).toContain("text-generation");
+    expect(meta.textContent).toContain("1.2B params");
+    expect(meta.textContent).toContain("mit");
+  });
+
+  it("repo metadata failure does not fail the file listing", async () => {
+    defaultRoute({
+      hf_search_models: async () => HF_RESULTS,
+      hf_model_files: async () => HF_FILES,
+      hf_model_metadata: async () => {
+        throw new Error("rate limited");
+      },
+    });
+    render(<LocalModelPicker path="" onChange={() => {}} />);
+    fireEvent.click(screen.getByTestId("hf-search-toggle"));
+    fireEvent.change(screen.getByLabelText(/hugging face search/i), {
+      target: { value: "llama" },
+    });
+    fireEvent.click(screen.getByTestId("hf-search-go"));
+    fireEvent.click(await screen.findByTestId(`hf-result-${HF_RESULTS[0].id}`));
+    const repo = await screen.findByTestId("hf-repo-files");
+    expect(repo.textContent).toContain("tiny.gguf");
+    expect(screen.queryByTestId("hf-repo-meta")).toBeNull();
+    expect(screen.queryByTestId("hf-search-error")).toBeNull();
+  });
+
   it("Back closes the search panel", async () => {
     render(<LocalModelPicker path="" onChange={() => {}} />);
     fireEvent.click(screen.getByTestId("hf-search-toggle"));

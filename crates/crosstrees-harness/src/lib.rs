@@ -31,7 +31,7 @@ pub use gguf::{
     inspect as gguf_inspect, parse_header as gguf_parse_header, GgufError, ModelFingerprint,
 };
 pub use hardware::{collect as hardware_snapshot, GpuInfo, HardwareSnapshot};
-pub use hf::{HfClient, HfModel, HfModelFile};
+pub use hf::{HfClient, HfModel, HfModelFile, HfModelMetadata};
 pub use openai::{OpenAiConfig, OpenAiProvider};
 pub use provider::ModelProvider;
 pub use supervise::{
