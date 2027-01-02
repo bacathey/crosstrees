@@ -9019,6 +9019,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_directive_reaches_the_model_exactly_once() {
+        // The operator's turn is persisted before the run, so the seeded
+        // history already ends with the directive — and the agent loop
+        // pushes the goal itself. The model must see the directive exactly
+        // once (regression: it used to arrive twice, as the last two user
+        // turns of the request).
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let (store, manager) = bare_manager().await;
+        store.create_active_project("p").await.unwrap();
+        manager
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model", None)
+            .await
+            .unwrap();
+
+        manager
+            .orchestrator_chat("we build widgets", Some("grilling"))
+            .await
+            .unwrap();
+        // A second exchange: the first turn is now real seeded history.
+        manager
+            .orchestrator_chat("plan it", Some("work-plan"))
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let last = requests.last().expect("a completion request");
+        let body: serde_json::Value = serde_json::from_slice(&last.body).unwrap();
+        let messages = body["messages"].as_array().expect("messages");
+        let directive_turns = messages
+            .iter()
+            .filter(|m| m["role"] == "user" && m["content"] == "plan it")
+            .count();
+        assert_eq!(
+            directive_turns, 1,
+            "the current directive must be seeded once, as the goal: {messages:?}"
+        );
+        // …and the earlier turn rides along as seeded history.
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "we build widgets"),
+            "the transcript history must seed the run: {messages:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn failed_run_triggers_rework_without_manual_triage() {
         // The orchestrator endpoint always 500s: the run fails, and the
         // re-evaluation falls through to the deterministic baseline, which

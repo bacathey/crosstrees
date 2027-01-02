@@ -153,7 +153,16 @@ impl Orchestrator {
         phase: &SetupPhase,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> RunOutcome {
-        let history = self.setup_history().await;
+        let mut history = self.setup_history().await;
+        // The caller persists the operator's turn before the run, so the
+        // transcript already ends with this directive — and the agent loop
+        // seeds the history and then pushes the goal. Trim the duplicate so
+        // the model sees the directive exactly once, as the goal.
+        if let Some(crosstrees_harness::Message::User(content)) = history.last() {
+            if content == directive {
+                history.pop();
+            }
+        }
         let spec = RunSpec {
             goal: directive.to_string(),
             config: AgentConfig {
