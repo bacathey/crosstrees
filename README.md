@@ -38,7 +38,7 @@ Crosstrees flips the model: the developer acts as the lookout-commander, assigni
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | Tutorial: your first work order, end to end |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Domain vocabulary |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Per-phase tooling/library/host-connection/security inventory (Phase 0 gate) |
-| [docs/adr/](docs/adr/) | Architecture decision records (0000–0022) |
+| [docs/adr/](docs/adr/) | Architecture decision records (0000–0034) |
 
 ## Reference project
 
@@ -50,8 +50,8 @@ Crosstrees was chosen after a documented search: several prior candidates (Bosun
 
 ## Status
 
-🚧 Under active build-out. Phases 0–2 of the [ROADMAP](docs/ROADMAP.md) are shipped (skeleton, model harness, control plane with kanban/orchestrator/review gates); Phase 3 (the fleet) is in progress — protocol, peer node runtime, controller runtime, fleet view, and cross-node dispatch have landed. See [docs/FLEET.md](docs/FLEET.md) to run a two-machine fleet.
+🚧 Under active build-out. Phases 0–3 of the [ROADMAP](docs/ROADMAP.md) are shipped — skeleton, model harness, control plane (projects, plans, orchestrator, review gates), and the fleet (wire protocol, peer node runtime, controller, pairing, discovery, cross-node dispatch); Phase 4 (polish: packaging, docs, cloud nodes) is in progress. See [docs/FLEET.md](docs/FLEET.md) to run a two-machine fleet.
 
 ## License
 
-**Apache-2.0** (ADR 0022) — permissive, with an explicit patent grant. The LICENSE file lands with the skeleton build-out; no AGPL-licensed dependency may enter the runtime tree.
+**Apache-2.0** (ADR 0022) — permissive, with an explicit patent grant; no AGPL-licensed dependency may enter the runtime tree.
