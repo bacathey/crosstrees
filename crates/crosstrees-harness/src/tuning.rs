@@ -24,6 +24,16 @@ pub enum GpuLayerSetting {
 }
 
 impl GpuLayerSetting {
+    /// Parse the store's TEXT dialect: `"all"`, `"none"`, or a bare
+    /// layer count. `None` for anything else.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "all" => Some(GpuLayerSetting::All),
+            "none" => Some(GpuLayerSetting::Cpu),
+            n => n.parse::<u32>().ok().map(GpuLayerSetting::Count),
+        }
+    }
+
     /// The `--n-gl`-style flag value.
     pub fn as_flag(&self) -> String {
         match self {
@@ -478,6 +488,20 @@ mod tests {
         assert_eq!(GpuLayerSetting::All.as_flag(), "all");
         assert_eq!(GpuLayerSetting::Count(17).as_flag(), "17");
         assert_eq!(GpuLayerSetting::Cpu.as_flag(), "0");
+    }
+
+    #[test]
+    fn layer_settings_parse_back_from_the_store_dialect() {
+        assert_eq!(GpuLayerSetting::parse("all"), Some(GpuLayerSetting::All));
+        assert_eq!(GpuLayerSetting::parse("none"), Some(GpuLayerSetting::Cpu));
+        assert_eq!(
+            GpuLayerSetting::parse("17"),
+            Some(GpuLayerSetting::Count(17))
+        );
+        // '0' is the numeric form of the CPU path.
+        assert_eq!(GpuLayerSetting::parse("0"), Some(GpuLayerSetting::Count(0)));
+        assert_eq!(GpuLayerSetting::parse("all layers"), None);
+        assert_eq!(GpuLayerSetting::parse(""), None);
     }
 
     #[test]

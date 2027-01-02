@@ -345,6 +345,39 @@ pub async fn detect_engine_for_model(model: &str) -> Option<EngineKind> {
     None
 }
 
+/// The llama-server argument list for one model: identity flags, then the
+/// tuning flags when a resolved [`Tuning`] is available (its dialect is
+/// chosen by the installed build number — see [`crate::tuning`]).
+fn llama_cpp_args(
+    model: &Path,
+    port: u16,
+    tuning: Option<&crate::tuning::Tuning>,
+    llama_build: Option<u32>,
+) -> Vec<String> {
+    // The alias makes the API-reported model name equal the file stem —
+    // the name crosstrees stores.
+    let stem = model
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .to_string();
+    let mut args = vec![
+        "--model".to_string(),
+        model.to_string_lossy().into_owned(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+        "--alias".to_string(),
+        stem,
+        "--no-webui".to_string(),
+    ];
+    if let Some(t) = tuning {
+        args.extend(crate::tuning::llama_cpp_flags(t, llama_build));
+    }
+    args
+}
+
 /// What the operator (or a setup step) wants when starting an engine.
 #[derive(Debug, Clone, Default)]
 pub struct StartEngineOptions {
@@ -352,6 +385,10 @@ pub struct StartEngineOptions {
     pub model_path: Option<PathBuf>,
     /// Port override; defaults to the engine's conventional port.
     pub port: Option<u16>,
+    /// Resolved runtime tuning for llama.cpp (ADR 0035): context size, GPU
+    /// layer split, threads, memory policy. `None` leaves the engine's own
+    /// defaults in place (llama.cpp's auto detection).
+    pub tuning: Option<crate::tuning::Tuning>,
 }
 
 /// Engines crosstrees started, and their supervision. A kind present in the
@@ -405,7 +442,24 @@ impl EngineManager {
             });
         }
 
-        let spec = self.process_spec(kind, port, options.model_path.as_deref())?;
+        // llama.cpp's flag surface drifted across builds (see tuning's
+        // module docs), so the detected build number picks the dialect.
+        let llama_build = if kind == EngineKind::LlamaCpp {
+            installed_version(EngineKind::LlamaCpp).await.and_then(|v| {
+                v.trim()
+                    .strip_prefix('b')
+                    .and_then(|s| s.parse::<u32>().ok())
+            })
+        } else {
+            None
+        };
+        let spec = self.process_spec(
+            kind,
+            port,
+            options.model_path.as_deref(),
+            options.tuning.as_ref(),
+            llama_build,
+        )?;
         let handle = self.supervisor.start(spec);
         self.handles.lock().await.insert(kind, handle.clone());
 
@@ -445,6 +499,8 @@ impl EngineManager {
         kind: EngineKind,
         port: u16,
         model_path: Option<&Path>,
+        tuning: Option<&crate::tuning::Tuning>,
+        llama_build: Option<u32>,
     ) -> Result<ProcessSpec, String> {
         let binary = kind
             .binary()
@@ -465,26 +521,9 @@ impl EngineManager {
                 let model = model_path
                     .filter(|p| !p.as_os_str().is_empty())
                     .ok_or_else(|| "llama.cpp needs a model file to host".to_string())?;
-                let stem = model
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("model")
-                    .to_string();
                 (
                     binary.to_string(),
-                    vec![
-                        "--model".to_string(),
-                        model.to_string_lossy().into_owned(),
-                        "--host".to_string(),
-                        "127.0.0.1".to_string(),
-                        "--port".to_string(),
-                        port.to_string(),
-                        // The alias makes the API-reported model name equal
-                        // the file stem — the name crosstrees stores.
-                        "--alias".to_string(),
-                        stem,
-                        "--no-webui".to_string(),
-                    ],
+                    llama_cpp_args(model, port, tuning, llama_build),
                     HealthCheck::HttpUrl(format!("http://127.0.0.1:{port}/health")),
                 )
             }
@@ -1068,6 +1107,7 @@ mod tests {
                 StartEngineOptions {
                     model_path: None,
                     port: Some(1), // nothing listens here
+                    ..Default::default()
                 },
             )
             .await
@@ -1103,6 +1143,7 @@ mod tests {
                 StartEngineOptions {
                     model_path: None,
                     port: Some(port),
+                    ..Default::default()
                 },
             )
             .await
@@ -1110,5 +1151,59 @@ mod tests {
         assert!(status.running);
         assert!(!status.managed);
         assert_eq!(status.models[0].id, "gpt-oss");
+    }
+
+    // ---- llama.cpp argument construction ----
+
+    #[test]
+    fn llama_cpp_args_without_tuning_are_the_identity_flags() {
+        let args = llama_cpp_args(Path::new("/models/llama-3-8b.gguf"), 8931, None, None);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!(
+            args,
+            vec![
+                "--model",
+                "/models/llama-3-8b.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8931",
+                "--alias",
+                "llama-3-8b",
+                "--no-webui",
+            ]
+        );
+    }
+
+    #[test]
+    fn llama_cpp_args_append_the_tuning_flags() {
+        let tuning = crate::tuning::Tuning {
+            ctx_size: 8_192,
+            gpu_layers: crate::tuning::GpuLayerSetting::Count(28),
+            threads: 8,
+            flash_attn: true,
+            memory_lock: true,
+            mmap: true,
+            rationale: vec![],
+        };
+        let args = llama_cpp_args(Path::new("/models/m.gguf"), 8931, Some(&tuning), None);
+        let tail: Vec<&str> = args[args.len() - 10..].iter().map(String::as_str).collect();
+        assert_eq!(
+            tail,
+            vec![
+                "--ctx-size",
+                "8192",
+                "--n-gpu-layers",
+                "28",
+                "--threads",
+                "8",
+                "--flash-attn",
+                "on",
+                "--mlock",
+                "on",
+            ]
+        );
+        // The identity flags come first regardless.
+        assert_eq!(args[0], "--model");
     }
 }

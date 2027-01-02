@@ -1231,6 +1231,7 @@ async fn start_local_engine(
                     .filter(|p| !p.trim().is_empty())
                     .map(std::path::PathBuf::from),
                 port,
+                ..Default::default()
             },
         )
         .await?;
@@ -1274,6 +1275,113 @@ async fn detect_engine_for_model(model: String) -> Option<String> {
     crosstrees_harness::detect_engine_for_model(&model)
         .await
         .map(|kind| kind.key().to_string())
+}
+
+// --------------------------------------------- runtime tuning (ADR 0035)
+
+/// A snapshot of this machine for the tuning math: CPU, RAM, GPU.
+#[tauri::command]
+async fn hardware_snapshot() -> crosstrees_harness::HardwareSnapshot {
+    crosstrees_harness::hardware_snapshot().await
+}
+
+/// A GGUF model file's fingerprint: architecture, context ceiling, layer
+/// count, head dims. The header is read straight from disk.
+#[tauri::command]
+async fn model_fingerprint(
+    model_path: String,
+) -> Result<crosstrees_harness::ModelFingerprint, String> {
+    let path = std::path::PathBuf::from(&model_path);
+    tokio::task::spawn_blocking(move || crosstrees_harness::gguf_inspect(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// The full tuning advice for one model file: its fingerprint, this rig's
+/// snapshot, and the recommended runtime configuration with rationale.
+#[tauri::command]
+async fn recommend_runtime_config(model_path: String) -> Result<manager::RuntimeAdvice, String> {
+    let path = std::path::PathBuf::from(&model_path);
+    let fingerprint = tokio::task::spawn_blocking(move || crosstrees_harness::gguf_inspect(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let hardware = crosstrees_harness::hardware_snapshot().await;
+    let tuning = crosstrees_harness::recommend(&fingerprint, &hardware);
+    Ok(manager::RuntimeAdvice {
+        fingerprint,
+        hardware,
+        tuning,
+    })
+}
+
+/// A model's stored runtime profile, if one exists.
+#[tauri::command]
+async fn model_runtime_profile(
+    manager: State<'_, RunManager>,
+    model_path: String,
+) -> Result<Option<crosstrees_store::runtime::ModelRuntimeProfile>, String> {
+    manager
+        .store()
+        .model_runtime_profile(&model_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Save a model's runtime profile as the operator's manual tuning (the
+/// source is `manual`; rationale records what was overridden and why the
+/// UI surfaced it).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn save_model_runtime_profile(
+    manager: State<'_, RunManager>,
+    model_path: String,
+    engine_kind: String,
+    ctx_size: u32,
+    gpu_layers: String,
+    threads: u32,
+    flash_attn: bool,
+    memory_lock: bool,
+    mmap: bool,
+) -> Result<crosstrees_store::runtime::ModelRuntimeProfile, String> {
+    if crosstrees_harness::GpuLayerSetting::parse(&gpu_layers).is_none() {
+        return Err(format!("invalid gpu_layers {gpu_layers:?}"));
+    }
+    manager
+        .store()
+        .save_model_runtime_profile(&crosstrees_store::runtime::ModelRuntimeProfile {
+            id: 0,
+            model_path,
+            engine_kind,
+            ctx_size,
+            gpu_layers,
+            threads: threads.max(1),
+            flash_attn,
+            memory_lock,
+            mmap,
+            extra_flags: Vec::new(),
+            source: "manual".to_string(),
+            rationale: vec!["Tuned manually by the operator.".to_string()],
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// A model's load history, newest first.
+#[tauri::command]
+async fn model_load_history(
+    manager: State<'_, RunManager>,
+    model_path: String,
+    limit: Option<i64>,
+) -> Result<Vec<crosstrees_store::runtime::ModelLoadRecord>, String> {
+    manager
+        .store()
+        .model_load_history(&model_path, limit.unwrap_or(20))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The operator's local-engine choice (ADR 0029).
@@ -1421,6 +1529,12 @@ pub fn run() {
             stop_local_engine,
             check_engine_updates,
             detect_engine_for_model,
+            hardware_snapshot,
+            model_fingerprint,
+            recommend_runtime_config,
+            model_runtime_profile,
+            save_model_runtime_profile,
+            model_load_history,
             reveal_path_in_folder,
             get_local_engine,
             set_local_engine

@@ -3460,22 +3460,53 @@ pub(crate) async fn ensure_orchestrator_ready(store: &Store) -> Result<(), Strin
         .map_err(fmt)?
         .filter(|p| !p.trim().is_empty())
         .map(std::path::PathBuf::from);
+    // The model's runtime tuning (ADR 0035): a stored profile (manual wins)
+    // or, first time, a hardware-aware recommendation that is then saved.
+    let tuning = resolve_runtime_tuning(store, &model_path, engine_kind).await;
+    let flags: Vec<String> = tuning
+        .as_ref()
+        .map(|t| crosstrees_harness::llama_cpp_flags(t, None))
+        .unwrap_or_default();
+    let started = std::time::Instant::now();
     let engines = crosstrees_harness::shared_engine_manager();
-    let status = engines
+    let result = engines
         .start(
             engine_kind,
             crosstrees_harness::StartEngineOptions {
-                model_path,
+                model_path: model_path.clone(),
                 port: Some(port),
+                tuning,
             },
         )
-        .await
-        .map_err(|e| {
-            format!(
-                "coordinator model not ready: {} could not be started: {e}",
-                engine_kind.label()
-            )
-        })?;
+        .await;
+    let (message, ok) = match &result {
+        Ok(status) if status.running => (String::new(), true),
+        Ok(_) => (
+            format!("{} is not answering on port {port}", engine_kind.label()),
+            false,
+        ),
+        Err(e) => (e.clone(), false),
+    };
+    // The load log is the evidence trail for the tuning surfaces; a missing
+    // model path (ollama serving by name) still records, with an empty path.
+    if let Some(path) = model_path.as_ref() {
+        let _ = store
+            .record_model_load(&crosstrees_store::runtime::LoadOutcome {
+                model_path: path.to_string_lossy().into_owned(),
+                engine_kind: engine_kind.key().to_string(),
+                ok,
+                duration_ms: started.elapsed().as_millis() as i64,
+                message,
+                flags,
+            })
+            .await;
+    }
+    let status = result.map_err(|e| {
+        format!(
+            "coordinator model not ready: {} could not be started: {e}",
+            engine_kind.label()
+        )
+    })?;
     if status.running {
         Ok(())
     } else {
@@ -3484,6 +3515,83 @@ pub(crate) async fn ensure_orchestrator_ready(store: &Store) -> Result<(), Strin
             engine_kind.label()
         ))
     }
+}
+
+/// The tuning advice bundle the UI shows on a model card (ADR 0035): the
+/// model's fingerprint, the rig snapshot it was reasoned about, and the
+/// recommended configuration with rationale.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeAdvice {
+    /// The model file's GGUF fingerprint.
+    pub fingerprint: crosstrees_harness::ModelFingerprint,
+    /// The hardware the recommendation was reasoned about.
+    pub hardware: crosstrees_harness::HardwareSnapshot,
+    /// The recommended runtime configuration.
+    pub tuning: crosstrees_harness::Tuning,
+}
+
+/// The runtime tuning for one model file (ADR 0035): the stored profile
+/// when one exists — the operator's manual save and the auto recommendation
+/// share one row, so whichever was saved last is what loads — otherwise a
+/// fresh hardware-aware recommendation that is saved for next time.
+/// `None` when there is no model path, no GGUF header, or nothing to read.
+pub(crate) async fn resolve_runtime_tuning(
+    store: &Store,
+    model_path: &Option<PathBuf>,
+    engine_kind: crosstrees_harness::EngineKind,
+) -> Option<crosstrees_harness::Tuning> {
+    let path = model_path.as_ref()?;
+    if let Ok(Some(profile)) = store.model_runtime_profile(&path.to_string_lossy()).await {
+        if let Some(tuning) = tuning_from_profile(&profile) {
+            return Some(tuning);
+        }
+    }
+    // First load of this file: fingerprint it, ask the rig, save the answer.
+    let path = path.clone();
+    let fingerprint = tokio::task::spawn_blocking(move || crosstrees_harness::gguf_inspect(&path))
+        .await
+        .ok()?
+        .ok()?;
+    let hardware = crosstrees_harness::hardware_snapshot().await;
+    let tuning = crosstrees_harness::recommend(&fingerprint, &hardware);
+    let profile = crosstrees_store::runtime::ModelRuntimeProfile {
+        id: 0,
+        model_path: fingerprint.path.clone(),
+        engine_kind: engine_kind.key().to_string(),
+        ctx_size: tuning.ctx_size,
+        gpu_layers: tuning.gpu_layers.as_flag(),
+        threads: tuning.threads,
+        flash_attn: tuning.flash_attn,
+        memory_lock: tuning.memory_lock,
+        mmap: tuning.mmap,
+        extra_flags: Vec::new(),
+        source: "auto".to_string(),
+        rationale: tuning.rationale.clone(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    // Persistence is best-effort: the load still proceeds on the
+    // recommendation in hand.
+    let _ = store.save_model_runtime_profile(&profile).await;
+    Some(tuning)
+}
+
+/// A stored profile → the harness's tuning type. An unparseable gpu_layers
+/// value degrades to `all` rather than refusing to load.
+pub(crate) fn tuning_from_profile(
+    profile: &crosstrees_store::runtime::ModelRuntimeProfile,
+) -> Option<crosstrees_harness::Tuning> {
+    let gpu_layers = crosstrees_harness::GpuLayerSetting::parse(&profile.gpu_layers)
+        .unwrap_or(crosstrees_harness::GpuLayerSetting::All);
+    Some(crosstrees_harness::Tuning {
+        ctx_size: profile.ctx_size,
+        gpu_layers,
+        threads: profile.threads,
+        flash_attn: profile.flash_attn,
+        memory_lock: profile.memory_lock,
+        mmap: profile.mmap,
+        rationale: profile.rationale.clone(),
+    })
 }
 
 /// One orchestrator chat turn: run the directive through the agent loop and
@@ -9457,5 +9565,144 @@ mod tests {
             wait_for_status(&store, run_id, "finished").await,
             "run should finish"
         );
+    }
+
+    // ---- runtime tuning resolution (ADR 0035) ----
+
+    /// A minimal valid GGUF file: v3 header, one kv pair (architecture).
+    /// The tuning path only needs the header to parse.
+    fn minimal_gguf() -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // tensors
+        buf.extend_from_slice(&1u64.to_le_bytes()); // kv pairs
+        buf.extend_from_slice(&20u64.to_le_bytes());
+        buf.extend_from_slice(b"general.architecture");
+        buf.extend_from_slice(&8u32.to_le_bytes()); // STRING
+        buf.extend_from_slice(&5u64.to_le_bytes());
+        buf.extend_from_slice(b"llama");
+        buf
+    }
+
+    #[test]
+    fn tuning_from_profile_maps_the_stored_dialect() {
+        let base = crosstrees_store::runtime::ModelRuntimeProfile {
+            id: 1,
+            model_path: "/models/a.gguf".into(),
+            engine_kind: "llama_cpp".into(),
+            ctx_size: 4096,
+            gpu_layers: "24".into(),
+            threads: 6,
+            flash_attn: true,
+            memory_lock: false,
+            mmap: true,
+            extra_flags: vec![],
+            source: "manual".into(),
+            rationale: vec!["why".into()],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let t = tuning_from_profile(&base).unwrap();
+        assert_eq!(t.ctx_size, 4096);
+        assert_eq!(t.gpu_layers, crosstrees_harness::GpuLayerSetting::Count(24));
+        assert_eq!(t.threads, 6);
+        assert!(t.flash_attn);
+        assert!(!t.memory_lock);
+        assert_eq!(t.rationale, vec!["why".to_string()]);
+        // 'all' maps too, and garbage degrades to All rather than refusing
+        // to load.
+        let mut base = base;
+        base.gpu_layers = "all".into();
+        assert_eq!(
+            tuning_from_profile(&base).unwrap().gpu_layers,
+            crosstrees_harness::GpuLayerSetting::All
+        );
+        base.gpu_layers = "nonsense".into();
+        assert_eq!(
+            tuning_from_profile(&base).unwrap().gpu_layers,
+            crosstrees_harness::GpuLayerSetting::All
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_runtime_tuning_needs_a_model_path() {
+        let store = Store::open_in_memory().await.unwrap();
+        let tuning =
+            resolve_runtime_tuning(&store, &None, crosstrees_harness::EngineKind::LlamaCpp).await;
+        assert!(tuning.is_none());
+    }
+
+    #[tokio::test]
+    async fn first_load_recommends_and_saves_a_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("coord.gguf");
+        std::fs::write(&path, minimal_gguf()).unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let tuning = resolve_runtime_tuning(
+            &store,
+            &Some(path.clone()),
+            crosstrees_harness::EngineKind::LlamaCpp,
+        )
+        .await;
+        let tuning = tuning.expect("a parsable GGUF yields a recommendation");
+        // The recommendation was saved for next time.
+        let profile = store
+            .model_runtime_profile(&path.to_string_lossy())
+            .await
+            .unwrap()
+            .expect("auto profile saved");
+        assert_eq!(profile.source, "auto");
+        assert_eq!(profile.engine_kind, "llama_cpp");
+        assert_eq!(profile.ctx_size, tuning.ctx_size);
+    }
+
+    #[tokio::test]
+    async fn a_stored_profile_wins_over_re_recommendation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("coord.gguf");
+        std::fs::write(&path, minimal_gguf()).unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .save_model_runtime_profile(&crosstrees_store::runtime::ModelRuntimeProfile {
+                id: 0,
+                model_path: path.to_string_lossy().into_owned(),
+                engine_kind: "llama_cpp".into(),
+                ctx_size: 4096,
+                gpu_layers: "none".into(),
+                threads: 4,
+                flash_attn: false,
+                memory_lock: false,
+                mmap: true,
+                extra_flags: vec![],
+                source: "manual".into(),
+                rationale: vec!["operator's choice".into()],
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .await
+            .unwrap();
+        let tuning = resolve_runtime_tuning(
+            &store,
+            &Some(path.clone()),
+            crosstrees_harness::EngineKind::LlamaCpp,
+        )
+        .await
+        .unwrap();
+        assert_eq!(tuning.ctx_size, 4096);
+        assert_eq!(tuning.gpu_layers, crosstrees_harness::GpuLayerSetting::Cpu);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_model_path_yields_no_tuning() {
+        let store = Store::open_in_memory().await.unwrap();
+        let missing = std::path::PathBuf::from("/nonexistent/crosstrees/gguf.gguf");
+        let tuning = resolve_runtime_tuning(
+            &store,
+            &Some(missing),
+            crosstrees_harness::EngineKind::LlamaCpp,
+        )
+        .await;
+        assert!(tuning.is_none());
     }
 }
