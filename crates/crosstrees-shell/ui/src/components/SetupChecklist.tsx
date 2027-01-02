@@ -19,6 +19,61 @@ interface ChecklistStep {
   complete: boolean;
 }
 
+/**
+ * The six setup steps in order. Completion blends what the operator did in
+ * this wizard session (`completedSteps`) with durable state the steps read
+ * on their own (a saved coordination model, paired fleet nodes) — so a
+ * reopened wizard shows what is already true.
+ */
+function buildSteps(
+  completedSteps: Set<SetupStep>,
+  hasCoordinatorModel: boolean,
+  hasWorkers: boolean,
+): ChecklistStep[] {
+  return [
+    {
+      id: "coordinator-model",
+      title: "Choose coordination model",
+      description:
+        "Select the AI model that will handle planning, steering, and project management",
+      complete: completedSteps.has("coordinator-model") || hasCoordinatorModel,
+    },
+    {
+      id: "work-model",
+      title: "Choose local worker model",
+      description: "Choose the model for executing work tasks (can be the same as coordinator)",
+      // No durable proxy exists for this choice: complete when the operator
+      // confirmed it in the wizard.
+      complete: completedSteps.has("work-model"),
+    },
+    {
+      id: "workers",
+      title: "Set up additional workers",
+      description: "Add cloud models or remote machines to execute work",
+      complete: completedSteps.has("workers") || hasWorkers,
+    },
+    {
+      id: "notifications",
+      title: "Set up notifications",
+      description:
+        "Optional: wire Telegram and other channels so key events reach you away from the keyboard",
+      complete: completedSteps.has("notifications"),
+    },
+    {
+      id: "grilling",
+      title: "Project grilling",
+      description: "Describe your project and let the coordinator shape it into a plan",
+      complete: completedSteps.has("grilling"),
+    },
+    {
+      id: "work-plan",
+      title: "Build work plan",
+      description: "Shape phases, features, priorities and estimates that populate the boards",
+      complete: completedSteps.has("work-plan"),
+    },
+  ];
+}
+
 export default function SetupChecklist({
   currentStep,
   completedSteps,
@@ -33,97 +88,16 @@ export default function SetupChecklist({
   useEffect(() => {
     void (async () => {
       try {
-        // Check coordinator model
+        // Durable state: a saved coordination model, paired fleet nodes.
         const orchestrator = await fetchOrchestratorSettings();
         const hasCoordinatorModel = orchestrator !== null && orchestrator.model.trim() !== "";
-
-        // Work model has no persisted setting yet: the step is complete only
-        // once the operator confirms it in the wizard (no misleading proxy).
-
-        // Check fleet workers
         const fleetNodes = await fetchFleetNodes();
-        const hasWorkers = fleetNodes.length > 0;
-
-        setSteps([
-          {
-            id: "coordinator-model",
-            title: "Choose coordination model",
-            description: "Select the AI model that will handle planning, steering, and project management",
-            complete: completedSteps.has("coordinator-model") || hasCoordinatorModel,
-          },
-          {
-            id: "work-model",
-            title: "Choose local worker model",
-            description: "Choose the model for executing work tasks (can be the same as coordinator)",
-            complete: completedSteps.has("work-model"),
-          },
-          {
-            id: "workers",
-            title: "Set up additional workers",
-            description: "Add cloud models or remote machines to execute work",
-            complete: completedSteps.has("workers") || hasWorkers,
-          },
-          {
-            id: "notifications",
-            title: "Set up notifications",
-            description:
-              "Optional: wire Telegram and other channels so key events reach you away from the keyboard",
-            complete: completedSteps.has("notifications"),
-          },
-          {
-            id: "grilling",
-            title: "Project grilling",
-            description: "Describe your project and let the coordinator shape it into a plan",
-            complete: completedSteps.has("grilling"),
-          },
-          {
-            id: "work-plan",
-            title: "Build work plan",
-            description: "Shape phases, features, priorities and estimates that populate the boards",
-            complete: completedSteps.has("work-plan"),
-          },
-        ]);
+        setSteps(buildSteps(completedSteps, hasCoordinatorModel, fleetNodes.length > 0));
       } catch (e) {
+        // A failed status load degrades to wizard-session state only —
+        // never a misleading "complete".
         console.error("Failed to load checklist status:", e);
-        setSteps([
-          {
-            id: "coordinator-model",
-            title: "Choose coordination model",
-            description: "Select the AI model that will handle planning, steering, and project management",
-            complete: false,
-          },
-          {
-            id: "work-model",
-            title: "Choose local worker model",
-            description: "Choose the model for executing work tasks (can be the same as coordinator)",
-            complete: false,
-          },
-          {
-            id: "workers",
-            title: "Set up additional workers",
-            description: "Add cloud models or remote machines to execute work",
-            complete: false,
-          },
-          {
-            id: "notifications",
-            title: "Set up notifications",
-            description:
-              "Optional: wire Telegram and other channels so key events reach you away from the keyboard",
-            complete: false,
-          },
-          {
-            id: "grilling",
-            title: "Project grilling",
-            description: "Describe your project and let the coordinator shape it into a plan",
-            complete: false,
-          },
-          {
-            id: "work-plan",
-            title: "Build work plan",
-            description: "Shape phases, features, priorities and estimates that populate the boards",
-            complete: false,
-          },
-        ]);
+        setSteps(buildSteps(completedSteps, false, false));
       }
     })();
   }, [completedSteps]);
