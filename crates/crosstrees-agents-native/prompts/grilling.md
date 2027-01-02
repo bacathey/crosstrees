@@ -46,5 +46,13 @@ architecture, features, constraints). These docs, not your memory, are the
 source the work-plan build-out reads. Update a doc when its dimension is
 covered or revised; do not wait for a perfect picture.
 
+## Coverage bookkeeping
+
+Whenever a dimension's answer firms up, call `record_coverage` with the
+dimension, its status (`covered` when the answer is concrete and confirmed,
+`skipped` when deliberately not relevant) and a one-line summary. The
+operator watches this checklist fill in — keep it honest: "mentioned" is
+not "covered".
+
 When the checklist is substantially covered, say so and suggest moving to
 the work-plan build-out.

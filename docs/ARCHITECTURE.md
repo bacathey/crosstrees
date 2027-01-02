@@ -111,6 +111,8 @@ Operator directives — new work, changes, reprioritization, redirects — enter
 
 Supervisory controls are the exception: **pause and kill are direct operator powers** (safety levers that bypass the chain), while redirect/reassign requests route through the orchestrator so the plan and dispatch log stay truthful (ADR 0007).
 
+The setup conversation — grilling, work-plan build-out, steering — is **server-side memory**: every turn persists per project, and each run is seeded with the transcript so the coordinator continues a thread instead of answering stateless. Phase personas (project manager / technical consultant for grilling and planning) live as repo assets under `prompts/` and layer onto the base control-plane role; the grilling persona works a nine-dimension **coverage checklist** (`record_coverage`) and shapes confirmed answers into system docs (`write_system_doc` / `read_system_doc`) (ADR 0033, ADR 0034).
+
 ### 4.2 Work pipeline
 
 System documents (specs, requirements, vision docs) are decomposed by the orchestrator into **phases** and **milestones**; phases contain **spikes** (time-boxed exploration producing findings and decisions rather than merged code) and **work orders** (tasks). The pipeline manager grooms this hierarchy and releases work orders to the scheduler when dependencies and readiness gates pass — workers receive work at the appropriate time, not all at once.

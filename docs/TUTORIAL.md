@@ -130,6 +130,17 @@ planning share **one conversation in one window** — the thread never breaks
 between the two steps. If the engine serving the coordination model is not
 running, crosstrees starts it for you when the conversation begins.
 
+The coordinator answers as a **project manager and senior technical
+consultant** (ADR 0034): one question at a time, reflecting your answers
+back before moving on, pushing past vague ones. The conversation is
+**server-side memory** — every turn persists with the project, so it
+survives a reload and the model always knows the thread it is continuing.
+Above the chat, a quiet **coverage checklist** counts the nine dimensions
+of the project description the interview must confirm (purpose, users,
+capabilities, domain & data, integrations, platform & constraints,
+non-functional requirements, risks, out of scope); open it to watch them
+fill in as the coordinator records them.
+
 > A small CLI that prints the weather for a city, using a public API, with tests.
 
 When the conversation feels right, the wizard moves on to **Build work plan**:

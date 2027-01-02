@@ -1483,6 +1483,7 @@ mod tests {
             "Risks",
             "Out of scope",
             "write_system_doc",
+            "record_coverage",
         ] {
             assert!(
                 GRILLING_PERSONA.contains(required),
@@ -1496,6 +1497,7 @@ mod tests {
             "estimate_work_order",
             "major_module",
             "acceptance criteria",
+            "read_system_doc",
         ] {
             assert!(
                 WORK_PLAN_PERSONA.contains(required),

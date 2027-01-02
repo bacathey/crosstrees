@@ -45,6 +45,9 @@ One home per term. Nautical-flavored names are intentional; definitions are not.
 - **Chain of command** — operator directives flow through the orchestrator agent and land as plans, work orders, or dispatches — never straight to a worker. Pause/kill remain direct safety levers (ADR 0007).
 - **Pipeline** — the orchestrator-maintained hierarchy: system documents → phases → milestones → spikes and work orders, groomed and released when dependencies and readiness gates pass (ADR 0008).
 - **System docs** — the markdown artifacts under `docs/system/` in the project sandbox that the grilling shapes and the work plan follows (ADR 0033).
+- **Setup conversation** — the server-side, per-project transcript of the grilling and work-plan build-out; each orchestrator run is seeded with it so the coordinator continues a thread (ADR 0034).
+- **Coordinator persona** — the role the orchestrator's model plays in a setup phase: project manager / senior technical consultant for grilling and planning, layered onto the base control-plane role from `prompts/` (ADR 0034).
+- **Coverage dimension** — one of the nine aspects of a project description the grilling must confirm (purpose, users, capabilities, domain & data, integrations, platform & constraints, non-functional requirements, risks, out of scope); the coordinator records coverage per dimension (ADR 0034).
 - **Architecture review gate** — the plan-level adversarial review of the solution as a whole (system docs plus plan) that must be approved — or explicitly overridden, audited — before the plan may be approved (ADR 0033).
 - **Adversarial-reviewer choice** — the operator's configured reviewer model for adversarial reviews (code, test, security, design, architecture, sizing): the chosen review model, defaulting to the coordinator's model (ADR 0033).
 - **Capability profile** — a worker's advertised skills and demonstrated strengths, used for strength-based routing.
