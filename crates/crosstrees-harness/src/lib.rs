@@ -9,6 +9,7 @@ pub mod anthropic;
 pub mod budgets;
 pub mod engine;
 pub mod error;
+pub mod gguf;
 pub mod hardware;
 pub mod hf;
 pub mod openai;
@@ -25,6 +26,9 @@ pub use engine::{
     StartEngineOptions, UpdateFeed, LLAMA_CPP_DEFAULT_PORT,
 };
 pub use error::HarnessError;
+pub use gguf::{
+    inspect as gguf_inspect, parse_header as gguf_parse_header, GgufError, ModelFingerprint,
+};
 pub use hardware::{collect as hardware_snapshot, GpuInfo, HardwareSnapshot};
 pub use hf::{HfClient, HfModel, HfModelFile};
 pub use openai::{OpenAiConfig, OpenAiProvider};
