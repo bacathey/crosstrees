@@ -167,10 +167,10 @@ describe("App", () => {
     // The coordinator model is already configured: step through the rest
     // (coordinator confirm, work model, workers, notifications) with the
     // footer Next until the grilling chat appears.
-    fireEvent.click(await screen.findByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
+    await clickWizardNext();
+    await clickWizardNext();
+    await clickWizardNext();
     // The grilling page names the model it runs against.
     expect(
       (await screen.findByTestId("grilling-model")).textContent,
@@ -245,14 +245,26 @@ describe("App", () => {
       await screen.findByRole("heading", { name: /Setting up “Alpha”/ }),
     ).toBeTruthy();
     // Step through to the grilling chat (the model is already configured).
-    fireEvent.click(await screen.findByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
+    await clickWizardNext();
+    await clickWizardNext();
+    await clickWizardNext();
     const log = await screen.findByTestId("chat-log");
     expect(log.textContent).toContain("we are building a game engine with ECS");
     expect(log.textContent).toContain("who runs the engine — you or a team?");
   });
+
+  // The footer Next honors the current step's gate: a step parks it until
+  // its readiness report lands (async model loads included). Clicking it
+  // before that can no-op under load, so every advance waits for the
+  // button to be enabled — exactly the state the gate controls.
+  async function clickWizardNext() {
+    const btn = await screen.findByTestId("wizard-next");
+    await waitFor(() =>
+      expect((btn as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(btn);
+  }
 
   it("the setup wizard walks through its steps with forward and back navigation", async () => {
     const projects: ProjectRow[] = [];
@@ -310,25 +322,25 @@ describe("App", () => {
         expect.objectContaining({ model: "gpt-4o" }),
       ),
     );
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
     expect(await screen.findByText(/Step 2 of 6/)).toBeTruthy();
     // Confirm the work model (same as the coordinator's): the choice is
     // persisted where the run console reads it when the footer advances.
     // Wait for the step's async coordinator-model load to land first, or
     // the persist stores nothing.
     expect((await screen.findAllByText("gpt-4o")).length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
     const runSettings = JSON.parse(
       localStorage.getItem("crosstrees.run-settings") ?? "null",
     );
     expect(runSettings?.model).toBe("gpt-4o");
     expect(await screen.findByText(/Step 3 of 6/)).toBeTruthy();
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
     // The optional notifications step: channel integrations are optional,
     // Next proceeds with whatever is configured.
     expect(await screen.findByText(/Step 4 of 6/)).toBeTruthy();
     expect(screen.getByTestId("notification-setup")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("wizard-next"));
+    await clickWizardNext();
     expect(await screen.findByText(/Step 5 of 6/)).toBeTruthy();
     // The penultimate step is the grilling chat.
     expect(await screen.findByTestId("chat-input")).toBeTruthy();
