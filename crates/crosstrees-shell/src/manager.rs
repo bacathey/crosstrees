@@ -8972,6 +8972,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn setup_transcript_rehydrates_the_active_projects_thread() {
+        // The chat steps rehydrate from manager.setup_transcript(): empty
+        // with no project, then the operator/coordinator pairs the moment
+        // an exchange lands in a setup phase.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE_DONE),
+            )
+            .mount(&server)
+            .await;
+
+        let (store, manager) = bare_manager().await;
+        assert!(
+            manager.setup_transcript().await.unwrap().is_empty(),
+            "no project yet: no transcript"
+        );
+
+        store.create_active_project("p").await.unwrap();
+        manager
+            .set_orchestrator_settings("openai", &server.uri(), None, "orch-model", None)
+            .await
+            .unwrap();
+
+        manager
+            .orchestrator_chat("we build widgets", Some("grilling"))
+            .await
+            .unwrap();
+
+        let turns = manager.setup_transcript().await.unwrap();
+        let pairs: Vec<(&str, &str)> = turns
+            .iter()
+            .map(|t| (t.speaker.as_str(), t.body.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("operator", "we build widgets"),
+                ("coordinator", "all done"),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn failed_run_triggers_rework_without_manual_triage() {
         // The orchestrator endpoint always 500s: the run fails, and the
         // re-evaluation falls through to the deterministic baseline, which
