@@ -1515,6 +1515,52 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_setup_prompts_only_name_tools_the_orchestrator_exposes() {
+        // Drift guard: every backtick-quoted tool reference in the persona
+        // assets must be a real orchestrator tool. A rename or removal that
+        // leaves a prompt naming a phantom tool fails here instead of the
+        // model hallucinating a tool call at runtime.
+        let store = Store::open_in_memory().await.unwrap();
+        let orch = Orchestrator::new(
+            Arc::new(FixedText("{}")),
+            store,
+            OrchestratorConfig::default(),
+        );
+        let names: Vec<String> = orch.tools().iter().map(|t| t.spec().name.clone()).collect();
+        // Backticked words that are not tool names (record_coverage status
+        // values).
+        const NOT_TOOLS: &[&str] = &["covered", "skipped"];
+        let mut checked = 0;
+        for prompt in [
+            ORCHESTRATOR_SYSTEM_PROMPT,
+            GRILLING_PERSONA,
+            WORK_PLAN_PERSONA,
+        ] {
+            for token in prompt.split('`').skip(1).step_by(2) {
+                let token = token.trim();
+                // Parameter mentions (`major_module=true`) and paths
+                // (`docs/system/`) are not bare tool names.
+                let is_bare_name = !token.is_empty()
+                    && token
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit());
+                if !is_bare_name || NOT_TOOLS.contains(&token) {
+                    continue;
+                }
+                assert!(
+                    names.iter().any(|n| n == token),
+                    "prompt names the tool {token:?} but the orchestrator does not expose it"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 5,
+            "expected several tool references, checked {checked}"
+        );
+    }
+
     #[test]
     fn phase_prompts_layer_the_persona_over_the_base_role() {
         assert_eq!(

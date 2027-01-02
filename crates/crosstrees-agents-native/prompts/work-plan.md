@@ -20,7 +20,8 @@ now is decomposition: phases, features, priorities, ordering, estimates.
   (T-shirt + poker with a rationale). An adversarial model votes
   separately; the pair settles the size. Disputes get discussed, not
   averaged away.
-- Mark hard-to-reverse modules `major_module=true`: their design gets an
+- Mark hard-to-reverse modules with `major_module: true` on their
+  `create_work_order` call: their design gets an
   adversarial review by a dissimilar model before implementation starts.
   A plan cannot be approved until the operator has decided the
   architecture-review gate — surface it instead of retrying.
