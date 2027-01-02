@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { modelNameFromPath } from "../modelName";
 import { ENGINE_LABELS, probeSummary } from "../probe";
+import ModelTuningCard from "./ModelTuningCard";
 
 /** Human-readable file size (GGUF quants span orders of magnitude). */
 function humanSize(bytes: number): string {
@@ -352,6 +353,7 @@ export default function LocalModelPicker({
           {probeMsg}
         </p>
       )}
+      <ModelTuningCard modelPath={path} />
     </div>
   );
 }

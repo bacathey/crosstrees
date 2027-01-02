@@ -1277,3 +1277,187 @@ export function disconnectEmail(): Promise<void> {
 export function testEmail(host?: string | null): Promise<void> {
   return invoke<void>("email_test", { host: host ?? null });
 }
+
+// ------------------------------------- intelligent model loading (ADR 0035)
+
+/** A graphics device with reported video memory. */
+export interface GpuInfo {
+  name: string;
+  vram_bytes: number;
+}
+
+/** One collection of the machine's facts. */
+export interface HardwareSnapshot {
+  cpu_model: string;
+  cpu_cores: number;
+  ram_bytes: number;
+  gpu: GpuInfo | null;
+  collected_at: string;
+}
+
+/** A model's identity as described by its GGUF header. */
+export interface ModelFingerprint {
+  path: string;
+  file_bytes: number;
+  tensor_count: number;
+  architecture: string;
+  context_length: number | null;
+  block_count: number | null;
+  embedding_length: number | null;
+  attention_head_count: number | null;
+  attention_key_length: number | null;
+  attention_value_length: number | null;
+  feed_forward_length: number | null;
+  rope_freq_base: number | null;
+}
+
+/** The Rust `GpuLayerSetting`, in serde's representation. */
+export type GpuLayerSettingSerde = "All" | { Count: number } | "Cpu";
+
+/** Map the serde form to the store dialect: `"all"` | `"none"` | N. */
+export function gpuLayerToDialect(
+  setting: GpuLayerSettingSerde | string,
+): string {
+  if (setting === "All") return "all";
+  if (setting === "Cpu") return "none";
+  if (typeof setting === "object" && "Count" in setting) {
+    return String(setting.Count);
+  }
+  return String(setting);
+}
+
+/** A friendly label for the serde form (or store dialect). */
+export function gpuLayerLabel(
+  setting: GpuLayerSettingSerde | string | number,
+): string {
+  if (typeof setting === "number") return String(setting);
+  if (setting === "All" || setting === "all") return "all";
+  if (setting === "Cpu" || setting === "none") return "none (CPU)";
+  if (typeof setting === "object" && "Count" in setting) {
+    return String(setting.Count);
+  }
+  return String(setting);
+}
+
+/** The recommended runtime configuration for one model on one rig. */
+export interface Tuning {
+  ctx_size: number;
+  gpu_layers: GpuLayerSettingSerde;
+  threads: number;
+  flash_attn: boolean;
+  memory_lock: boolean;
+  mmap: boolean;
+  rationale: string[];
+}
+
+/** The full tuning advice for one model file. */
+export interface RuntimeAdvice {
+  fingerprint: ModelFingerprint;
+  hardware: HardwareSnapshot;
+  tuning: Tuning;
+}
+
+/** A model's stored runtime profile. */
+export interface ModelRuntimeProfile {
+  id: number;
+  model_path: string;
+  engine_kind: string;
+  ctx_size: number;
+  /** `"all"` | `"none"` | a bare layer count. */
+  gpu_layers: string;
+  threads: number;
+  flash_attn: boolean;
+  memory_lock: boolean;
+  mmap: boolean;
+  extra_flags: string[];
+  source: "auto" | "manual";
+  rationale: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+/** One recorded engine load attempt. */
+export interface ModelLoadRecord {
+  id: number;
+  model_path: string;
+  engine_kind: string;
+  outcome: "ok" | "failed";
+  duration_ms: number;
+  message: string;
+  flags: string[];
+  created_at: string;
+}
+
+/** A snapshot of this machine for the tuning math. */
+export function hardwareSnapshot(): Promise<HardwareSnapshot> {
+  return invoke<HardwareSnapshot>("hardware_snapshot");
+}
+
+/** A GGUF model file's fingerprint. */
+export function modelFingerprint(
+  modelPath: string,
+): Promise<ModelFingerprint> {
+  return invoke<ModelFingerprint>("model_fingerprint", { modelPath });
+}
+
+/** The full tuning advice for one model file. */
+export function recommendRuntimeConfig(
+  modelPath: string,
+): Promise<RuntimeAdvice> {
+  return invoke<RuntimeAdvice>("recommend_runtime_config", { modelPath });
+}
+
+/** A model's stored runtime profile, if one exists. */
+export function modelRuntimeProfile(
+  modelPath: string,
+): Promise<ModelRuntimeProfile | null> {
+  return invoke<ModelRuntimeProfile | null>("model_runtime_profile", {
+    modelPath,
+  });
+}
+
+/** Save a model's runtime profile as the operator's manual tuning. */
+export function saveModelRuntimeProfile(args: {
+  modelPath: string;
+  engineKind: string;
+  ctxSize: number;
+  gpuLayers: string;
+  threads: number;
+  flashAttn: boolean;
+  memoryLock: boolean;
+  mmap: boolean;
+}): Promise<ModelRuntimeProfile> {
+  return invoke<ModelRuntimeProfile>("save_model_runtime_profile", {
+    modelPath: args.modelPath,
+    engineKind: args.engineKind,
+    ctxSize: args.ctxSize,
+    gpuLayers: args.gpuLayers,
+    threads: args.threads,
+    flashAttn: args.flashAttn,
+    memoryLock: args.memoryLock,
+    mmap: args.mmap,
+  });
+}
+
+/** A model's load history, newest first. */
+export function modelLoadHistory(
+  modelPath: string,
+  limit?: number,
+): Promise<ModelLoadRecord[]> {
+  return invoke<ModelLoadRecord[]>("model_load_history", {
+    modelPath,
+    limit: limit ?? 20,
+  });
+}
+
+/** Load attempts across every model, newest first. */
+export function recentModelLoads(limit?: number): Promise<ModelLoadRecord[]> {
+  return invoke<ModelLoadRecord[]>("recent_model_loads", {
+    limit: limit ?? 10,
+  });
+}
+
+/** Every model with a stored runtime profile. */
+export function modelRuntimeProfiles(): Promise<ModelRuntimeProfile[]> {
+  return invoke<ModelRuntimeProfile[]>("model_runtime_profiles");
+}

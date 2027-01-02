@@ -1384,6 +1384,31 @@ async fn model_load_history(
         .map_err(|e| e.to_string())
 }
 
+/// Load attempts across every model, newest first — the engines panel feed.
+#[tauri::command]
+async fn recent_model_loads(
+    manager: State<'_, RunManager>,
+    limit: Option<i64>,
+) -> Result<Vec<crosstrees_store::runtime::ModelLoadRecord>, String> {
+    manager
+        .store()
+        .recent_model_loads(limit.unwrap_or(10))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Every model with a stored runtime profile — the settings inventory.
+#[tauri::command]
+async fn model_runtime_profiles(
+    manager: State<'_, RunManager>,
+) -> Result<Vec<crosstrees_store::runtime::ModelRuntimeProfile>, String> {
+    manager
+        .store()
+        .model_runtime_profiles()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The operator's local-engine choice (ADR 0029).
 #[tauri::command]
 async fn get_local_engine(
@@ -1535,6 +1560,8 @@ pub fn run() {
             model_runtime_profile,
             save_model_runtime_profile,
             model_load_history,
+            recent_model_loads,
+            model_runtime_profiles,
             reveal_path_in_folder,
             get_local_engine,
             set_local_engine

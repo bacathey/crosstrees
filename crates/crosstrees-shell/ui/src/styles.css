@@ -2156,3 +2156,113 @@ h1 {
   flex-direction: column;
   gap: 0.35rem;
 }
+
+/* ---- intelligent model loading (ADR 0035) ---- */
+
+.model-tuning-card {
+  margin-top: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.tuning-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.tuning-summary-config {
+  font-family: var(--mono, monospace);
+  font-size: 0.8rem;
+}
+
+.tuning-rationale {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: #8b949e;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.tuning-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.tuning-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tuning-field > span {
+  flex: 0 0 11rem;
+  color: #8b949e;
+  font-size: 0.78rem;
+}
+
+.tuning-field input {
+  width: 8rem;
+}
+
+.tuning-checks {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  color: #c9d1d9;
+  font-size: 0.82rem;
+}
+
+.tuning-checks label {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.hardware-card,
+.load-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  margin-top: 0.4rem;
+}
+
+.hardware-line {
+  font-size: 0.82rem;
+  color: #c9d1d9;
+}
+
+.load-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.load-history-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+}
+
+.load-model {
+  font-family: var(--mono, monospace);
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

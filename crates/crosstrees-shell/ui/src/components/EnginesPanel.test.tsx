@@ -94,6 +94,55 @@ describe("EnginesPanel", () => {
     expect(panel.textContent).toContain("LM Studio updates through its own application");
   });
 
+  it("shows the rig snapshot and the recent load feed (ADR 0035)", async () => {
+    defaultRoute({
+      hardware_snapshot: async () => ({
+        cpu_model: "AMD Ryzen 9 5950X 16-Core Processor",
+        cpu_cores: 16,
+        ram_bytes: 64 * 1024 * 1024 * 1024,
+        gpu: {
+          name: "NVIDIA GeForce RTX 4090",
+          vram_bytes: 24 * 1024 * 1024 * 1024,
+        },
+        collected_at: "2026-01-01 00:00:00",
+      }),
+      recent_model_loads: async () => [
+        {
+          id: 2,
+          model_path: "/models/bad.gguf",
+          engine_kind: "llama_cpp",
+          outcome: "failed",
+          duration_ms: 1200,
+          message: "engine died during load",
+          flags: [],
+          created_at: "2026-01-02 00:00:00",
+        },
+        {
+          id: 1,
+          model_path: "/models/qwen3-8b-q4_k_m.gguf",
+          engine_kind: "llama_cpp",
+          outcome: "ok",
+          duration_ms: 3400,
+          message: "",
+          flags: [],
+          created_at: "2026-01-02 00:00:00",
+        },
+      ],
+    });
+    render(<EnginesPanel />);
+    await screen.findByTestId("hardware-card");
+    expect(screen.getByTestId("hardware-cpu").textContent).toContain("5950X");
+    expect(screen.getByTestId("hardware-cpu").textContent).toContain("64 GiB RAM");
+    expect(screen.getByTestId("hardware-gpu").textContent).toContain("RTX 4090");
+    expect(screen.getByTestId("hardware-gpu").textContent).toContain("24 GiB VRAM");
+
+    const feed = screen.getByTestId("load-history");
+    expect(feed.textContent).toContain("bad");
+    expect(feed.textContent).toContain("failed");
+    expect(feed.textContent).toContain("qwen3-8b-q4_k_m");
+    expect(screen.getByTestId("load-row-2").textContent).toContain("1.2s");
+  });
+
   it("checks once on open and again on demand", async () => {
     render(<EnginesPanel />);
     await screen.findByTestId("engines-panel");

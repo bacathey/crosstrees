@@ -1,18 +1,38 @@
 // The engines surface (ADR 0029): every first-class engine on this machine —
 // installed version, running state, models served — plus advisory update
-// checks against upstream release feeds. Crosstrees never installs updates;
-// the operator takes them through the engine's own channel.
+// checks against upstream release feeds, this rig's hardware snapshot, and
+// the recent model-load activity feed (ADR 0035). Crosstrees never installs
+// updates; the operator takes them through the engine's own channel.
 import { useCallback, useEffect, useState } from "react";
 import {
   checkEngineUpdates,
+  hardwareSnapshot,
   localEnginesStatus,
+  recentModelLoads,
   type EngineStatus,
   type EngineUpdate,
+  type HardwareSnapshot,
+  type ModelLoadRecord,
 } from "../api";
+
+/** Human-readable byte count (GiB for RAM/VRAM). */
+function gib(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const g = bytes / (1024 ** 3);
+  return `${g >= 10 ? Math.round(g) : g.toFixed(1)} GiB`;
+}
+
+function modelName(path: string): string {
+  const stem = path.split("/").pop() ?? path;
+  const dot = stem.lastIndexOf(".");
+  return dot > 0 ? stem.slice(0, dot) : stem;
+}
 
 export default function EnginesPanel() {
   const [statuses, setStatuses] = useState<EngineStatus[]>([]);
   const [updates, setUpdates] = useState<EngineUpdate[]>([]);
+  const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
+  const [loads, setLoads] = useState<ModelLoadRecord[]>([]);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,9 +40,16 @@ export default function EnginesPanel() {
     setChecking(true);
     setError(null);
     try {
-      const [s, u] = await Promise.all([localEnginesStatus(), checkEngineUpdates()]);
+      const [s, u, hw, rl] = await Promise.all([
+        localEnginesStatus(),
+        checkEngineUpdates(),
+        hardwareSnapshot().catch(() => null),
+        recentModelLoads(10).catch(() => []),
+      ]);
       setStatuses(s);
       setUpdates(u);
+      setHardware(hw);
+      setLoads(rl);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -97,6 +124,43 @@ export default function EnginesPanel() {
           {checking ? "Checking…" : "Check for updates"}
         </button>
       </div>
+
+      {hardware !== null && (
+        <div className="hardware-card" data-testid="hardware-card">
+          <span className="view-note">This machine</span>
+          <span className="hardware-line" data-testid="hardware-cpu">
+            {hardware.cpu_model !== "" ? hardware.cpu_model : "CPU"} ·{" "}
+            {hardware.cpu_cores} cores · {gib(hardware.ram_bytes)} RAM
+          </span>
+          <span className="hardware-line" data-testid="hardware-gpu">
+            {hardware.gpu !== null
+              ? `${hardware.gpu.name} · ${gib(hardware.gpu.vram_bytes)} VRAM`
+              : "No GPU with reported VRAM"}
+          </span>
+        </div>
+      )}
+
+      {loads.length > 0 && (
+        <div className="load-history" data-testid="load-history">
+          <span className="view-note">Recent model loads</span>
+          <ul>
+            {loads.map((l) => (
+              <li key={l.id} className="load-history-row" data-testid={`load-row-${l.id}`}>
+                <span className="load-model" title={l.model_path}>
+                  {modelName(l.model_path)}
+                </span>
+                <span
+                  className={l.outcome === "ok" ? "badge engine-running" : "badge update-available"}
+                  title={l.message}
+                >
+                  {l.outcome}
+                </span>
+                <span className="view-note">{(l.duration_ms / 1000).toFixed(1)}s</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

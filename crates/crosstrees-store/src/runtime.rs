@@ -205,6 +205,36 @@ impl Store {
         })
     }
 
+    /// The most recent load attempts across every model, newest first — the
+    /// engines panel's activity feed.
+    pub async fn recent_model_loads(&self, limit: i64) -> Result<Vec<ModelLoadRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, model_path, engine_kind, outcome, duration_ms, message,
+                    flags, created_at
+             FROM model_load_history
+             ORDER BY id DESC
+             LIMIT ?1",
+        )
+        .bind(limit.max(1))
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(ModelLoadRecord {
+                    id: r.try_get("id")?,
+                    model_path: r.try_get("model_path")?,
+                    engine_kind: r.try_get("engine_kind")?,
+                    outcome: r.try_get("outcome")?,
+                    duration_ms: r.try_get("duration_ms")?,
+                    message: r.try_get("message")?,
+                    flags: serde_json::from_str(&r.try_get::<String, _>("flags")?)
+                        .unwrap_or_default(),
+                    created_at: r.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
     /// A model's most recent load records, newest first (the tuning surface's
     /// evidence trail).
     pub async fn model_load_history(
@@ -404,6 +434,43 @@ mod tests {
         assert_eq!(history[1].outcome, "failed");
         assert_eq!(history[1].message, "engine died during load");
         assert_eq!(history[1].flags, vec!["-c".to_string(), "8192".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn recent_loads_span_every_model_newest_first() {
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .record_model_load(&LoadOutcome {
+                model_path: "/models/a.gguf".into(),
+                engine_kind: "llama_cpp".into(),
+                ok: true,
+                duration_ms: 100,
+                message: String::new(),
+                flags: vec![],
+            })
+            .await
+            .unwrap();
+        store
+            .record_model_load(&LoadOutcome {
+                model_path: "/models/b.gguf".into(),
+                engine_kind: "llama_cpp".into(),
+                ok: false,
+                duration_ms: 200,
+                message: "oom".into(),
+                flags: vec![],
+            })
+            .await
+            .unwrap();
+
+        let recent = store.recent_model_loads(10).await.unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].model_path, "/models/b.gguf");
+        assert_eq!(recent[0].outcome, "failed");
+        assert_eq!(recent[1].model_path, "/models/a.gguf");
+        assert_eq!(recent[1].outcome, "ok");
+
+        // The limit trims from the oldest end of the feed.
+        assert_eq!(store.recent_model_loads(1).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
