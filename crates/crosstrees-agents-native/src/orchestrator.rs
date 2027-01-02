@@ -28,26 +28,17 @@ use crate::events::{AgentEvent, RunOutcome};
 use crate::planning::{settle_sizing, SizingOutcome};
 use crate::tools::{Tool, ToolContext, ToolError};
 
-/// The orchestrator's role.
-pub const ORCHESTRATOR_SYSTEM_PROMPT: &str = "You are the Crosstrees orchestrator, \
-the control plane of an autonomous coding pipeline. You turn the operator's directives \
-into plans and work orders, decompose work, route orders to capable workers, surface \
-blockers, and close items out with evidence. Rules: keep plans and work orders small \
-and verifiable; every work order needs concrete acceptance criteria; never move a work \
-order or plan to a status the control plane rejects; when work is blocked, raise a \
-structured blocker with the exact question instead of guessing; when a run fails, \
-file the defect and schedule rework; estimate every work order in working-hours \
-with a confidence label and revise estimates as evidence arrives. During project \
-setup the operator grills you: shape answers into markdown system docs with \
-write_system_doc (purpose, architecture, features, constraints — one doc per \
-concern under docs/system/), then build the work plan — phases as milestones, \
-features as small verifiable work orders with priorities, ordering and estimates. \
-Size every card with propose_sizing (T-shirt + poker with a rationale); an \
-adversarial model votes separately and the pair settles the size. \
-When the build-out exposes lower-level ambiguity, ask a clarifying question or \
-request the operator's direction instead of guessing. A plan cannot be approved \
-until the operator has approved (or overridden) the architecture-review gate — \
-surface that instead of retrying. Reply concisely; prefer tool calls over prose.";
+/// The orchestrator's base role — the control plane. Setup-phase personas
+/// ([`SetupPhase`]) layer on top of this. Repo asset: `prompts/orchestrator.md`.
+pub const ORCHESTRATOR_SYSTEM_PROMPT: &str = include_str!("../prompts/orchestrator.md");
+
+/// The project-manager persona for the grilling phase. Repo asset:
+/// `prompts/grilling.md`.
+pub const GRILLING_PERSONA: &str = include_str!("../prompts/grilling.md");
+
+/// The project-manager persona for the work-plan build-out. Repo asset:
+/// `prompts/work-plan.md`.
+pub const WORK_PLAN_PERSONA: &str = include_str!("../prompts/work-plan.md");
 
 /// The setup-conversation phase a directive belongs to. The phase selects
 /// the persona layered onto the orchestrator's base role, and is recorded
@@ -81,9 +72,18 @@ impl SetupPhase {
         }
     }
 
-    /// The system prompt for runs in this phase.
+    /// The system prompt for runs in this phase: the base control-plane
+    /// role with the phase's persona layered on.
     pub fn system_prompt(&self) -> String {
-        ORCHESTRATOR_SYSTEM_PROMPT.to_string()
+        let persona = match self {
+            Self::Grilling => Some(GRILLING_PERSONA),
+            Self::WorkPlan => Some(WORK_PLAN_PERSONA),
+            Self::Steer => None,
+        };
+        match persona {
+            Some(p) => format!("{ORCHESTRATOR_SYSTEM_PROMPT}\n{p}"),
+            None => ORCHESTRATOR_SYSTEM_PROMPT.to_string(),
+        }
     }
 }
 
@@ -1300,6 +1300,78 @@ mod tests {
             .find(|t| t.spec().name == name)
             .cloned()
             .expect("tool exists")
+    }
+
+    #[test]
+    fn prompt_assets_carry_their_required_sections() {
+        // The personas are repo assets; these tests fail loudly when an
+        // edit drops the guidance they exist to provide.
+        assert!(ORCHESTRATOR_SYSTEM_PROMPT.contains("Crosstrees orchestrator"));
+        assert!(ORCHESTRATOR_SYSTEM_PROMPT.contains("control plane"));
+        for required in [
+            "one question at a time",
+            "Reflect and confirm",
+            "Purpose & success criteria",
+            "Users",
+            "Capabilities",
+            "Domain & data",
+            "Integrations",
+            "Platform & constraints",
+            "Non-functional requirements",
+            "Risks",
+            "Out of scope",
+            "write_system_doc",
+        ] {
+            assert!(
+                GRILLING_PERSONA.contains(required),
+                "grilling.md missing {required:?}"
+            );
+        }
+        for required in [
+            "milestones",
+            "work order",
+            "propose_sizing",
+            "estimate_work_order",
+            "major_module",
+            "acceptance criteria",
+        ] {
+            assert!(
+                WORK_PLAN_PERSONA.contains(required),
+                "work-plan.md missing {required:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase_prompts_layer_the_persona_over_the_base_role() {
+        assert_eq!(
+            SetupPhase::Steer.system_prompt(),
+            ORCHESTRATOR_SYSTEM_PROMPT,
+            "steering is the base role alone"
+        );
+        let grilling = SetupPhase::Grilling.system_prompt();
+        assert!(grilling.starts_with(ORCHESTRATOR_SYSTEM_PROMPT));
+        assert!(grilling.contains("senior technical consultant"));
+        let work_plan = SetupPhase::WorkPlan.system_prompt();
+        assert!(work_plan.starts_with(ORCHESTRATOR_SYSTEM_PROMPT));
+        assert!(work_plan.contains("work-plan build-out"));
+    }
+
+    #[test]
+    fn phase_parse_roundtrips_with_its_persisted_name() {
+        assert_eq!(SetupPhase::parse("grilling"), SetupPhase::Grilling);
+        assert_eq!(SetupPhase::parse("work-plan"), SetupPhase::WorkPlan);
+        assert_eq!(SetupPhase::parse("work_plan"), SetupPhase::WorkPlan);
+        // Anything unrecognized is steering, not an error.
+        assert_eq!(SetupPhase::parse("nonsense"), SetupPhase::Steer);
+        assert_eq!(SetupPhase::parse(""), SetupPhase::Steer);
+        for phase in [
+            SetupPhase::Grilling,
+            SetupPhase::WorkPlan,
+            SetupPhase::Steer,
+        ] {
+            assert_eq!(SetupPhase::parse(phase.as_str()), phase);
+        }
     }
 
     /// A provider that captures every request's messages and replies with
